@@ -4,17 +4,51 @@ Welcome to OBY — a compact, statically typed scripting language engineered for
 
 ---
 
+## Quick Navigation / Table of Contents
+
+* [1. Philosophy & Core Principles](#1-philosophy--core-principles)
+* [2. Lexical Structure & Conventions](#2-lexical-structure--conventions)
+  * [2.1 File & Statement Rules](#21-file--statement-rules)
+  * [2.2 Naming Conventions](#22-naming-conventions)
+* [3. Variables, Scoping & Bindings](#3-variables-scoping--bindings)
+  * [3.1 Inferred & Explicit Local Bindings](#31-inferred--explicit-local-bindings)
+  * [3.2 Explicit Global Scoping ($name)](#32-explicit-global-scoping-name)
+* [4. Primitive & Value Types](#4-primitive--value-types)
+  * [4.1 Type Reference Table](#41-type-reference-table)
+  * [4.2 Literals & Interpolation](#42-literals--interpolation)
+  * [4.3 Null & Type Conversions](#43-null--type-conversions)
+* [5. Packed Aggregate Types](#5-packed-aggregate-types)
+* [6. Objects: Nominal & Structural](#6-objects-nominal--structural)
+  * [6.1 Nominal Types (type { ... })](#61-nominal-types-type----)
+  * [6.2 Structural Dynamic Objects ({ ... })](#62-structural-dynamic-objects----)
+* [7. Arrays & Collections](#7-arrays--collections)
+* [8. Functions, Methods, Closures & Function Types](#8-functions-methods-closures--function-types)
+  * [8.1 First-Class Functions](#81-first-class-functions)
+  * [8.2 Methods & Receivers](#82-methods--receivers)
+  * [8.3 Closures & Ownership](#83-closures--ownership)
+  * [8.4 Function Types & Type Aliases](#84-function-types--type-aliases)
+* [9. Operator Overloading & Bitwise Operations](#9-operator-overloading--bitwise-operations)
+* [10. Enums](#10-enums)
+* [11. Control Flow](#11-control-flow)
+  * [11.1 Conditionals (if, else)](#111-conditionals-if-else)
+  * [11.2 Loops (while, for, break, continue)](#112-loops-while-for-break-continue)
+  * [11.3 Pattern Matching & Switch](#113-pattern-matching--switch)
+* [12. Standard Prelude & System Libraries](#12-standard-prelude--system-libraries)
+
+---
+
 ## 1. Philosophy & Core Principles
 
 1. **Uniform Assignment-Centric Grammar:**
    Almost every declaration in OBY uses the `=` operator:
    ```oby
-   x = 42                                     // Variable
-   Point = type { x = 0, y = 0 }              // Nominal type
-   vec2i = packed int[2] { x = vec2i[0] }     // Packed aggregate
-   Color = enum { RED, GREEN, BLUE }          // Enum
-   add = (int a, int b) -> int { return a + b } // Function
-   Point::translate = ...                     // Method
+   x = 42                                         // Variable
+   Point = type { x = 0, y = 0 }                  // Nominal type
+   vec2i = packed int[2] { x = vec2i[0] }         // Packed aggregate
+   Color = enum { RED, GREEN, BLUE }              // Enum
+   add = (int a, int b) -> int { return a + b }   // Function
+   BinOp = (int, int) -> int                      // Function type alias
+   Point::translate = ...                         // Method
    ```
 
 2. **Static Typing with Local Type Inference:**
@@ -37,7 +71,7 @@ Welcome to OBY — a compact, statically typed scripting language engineered for
 
 ### 2.1 File & Statement Rules
 * Statements are terminated by **newlines**. There are no semicolons.
-* A newline is ignored if the preceding token cannot end a statement (e.g. `,`, `+`, `-`, `*`, `(`, `[`, `->`, `=`, `.`, `::`).
+* A newline is ignored if the preceding token cannot end a statement (e.g. `,`, `+`, `-`, `*`, `(`, `[`, `->`, `=`, `.`, `::`, `and`, `or`, `not`).
 * Comments start with `//` and extend to the end of the line.
 
 ### 2.2 Naming Conventions
@@ -50,14 +84,14 @@ Welcome to OBY — a compact, statically typed scripting language engineered for
 
 ## 3. Variables, Scoping & Bindings
 
-### 3.1 Local and Inferred Bindings
+### 3.1 Inferred & Explicit Local Bindings
 ```oby
 x = 10                // Inferred as int
 String name = "hero"  // Explicitly typed
 local temp = 20       // Block-scoped binding (shadows outer scopes)
 ```
 
-### 3.2 Global Scoping (`$name`)
+### 3.2 Explicit Global Scoping ($name)
 At file scope, `name = value` declares a global. Inside a function body:
 * A bare identifier is **always** a local variable, a parameter, or a global function.
 * To read or write a global variable inside a function, prefix it with `$`:
@@ -78,6 +112,8 @@ get_score = () -> int {
 
 ## 4. Primitive & Value Types
 
+### 4.1 Type Reference Table
+
 | Type | Description | Size | Representation |
 |---|---|---|---|
 | `byte` | Unsigned 8-bit integer ($0 \dots 255$) | 1 B | Inline (packed) |
@@ -91,11 +127,16 @@ get_score = () -> int {
 | `object` | Generic dynamic object reference | 16 B | Tagged reference |
 | `void` | Absence of a return value | 0 B | None |
 
-### 4.1 Literals
-* **Integers:** Decimal (`42`), Hexadecimal (`0x2A`), Binary (`0b101010`).
+### 4.2 Literals & Interpolation
+* **Integers:** Decimal (`42`), Hexadecimal (`0x2A`), Binary (`0b101010`), Digit separators (`1_000_000`).
 * **Characters:** Single-byte character literals `'A'`, `'\n'`, `'\x1B'` (type is `byte`).
 * **Floats:** `3.14`, `1.0e-3`.
 * **Strings & Interpolation:** Escaped strings `"hello\n"` and interpolated strings `"${player} scored ${score}!"`.
+
+### 4.3 Null & Type Conversions
+* `null` is assignable to any tagged type (`String`, `Array`, `{}` objects, and function types).
+* Crossing signedness is explicit via constructors: `uint(i)`, `int(u)`, `uint64(i64)`, `int64(u64)`.
+* Narrowing conversions are explicit: `byte(300)` wraps to `44`.
 
 ---
 
@@ -123,12 +164,12 @@ zero = vec2i()       // Zero-initialized intrinsic (0, 0)
 
 ## 6. Objects: Nominal & Structural
 
-### 6.1 Nominal Types (`type { ... }`)
-Nominal types have a fixed layout and field defaults:
+### 6.1 Nominal Types (type { ... })
+Nominal types have a fixed layout and declared field defaults:
 
 ```oby
 Player = type {
-    name = "Player 1" // Default value
+    name = "Player 1" // Declared default value
     hp = 100
     pos = vec2i(0, 0) // Packed field stored inline (8 bytes)
 
@@ -141,7 +182,7 @@ p1 = Player("Aria", 120)
 p2 = Player{}             // Takes declared field defaults (name="Player 1", hp=100)
 ```
 
-### 6.2 Structural Dynamic Objects (`{ ... }`)
+### 6.2 Structural Dynamic Objects ({ ... })
 Anonymous objects create standalone structural types:
 ```oby
 config = {
@@ -153,7 +194,7 @@ config.volume = 90
 
 ---
 
-## 7. Arrays
+## 7. Arrays & Collections
 
 OBY supports fixed-size (`T[n]`) and growable (`T[]`) arrays. Arrays have reference semantics.
 
@@ -164,7 +205,7 @@ nums.push(5)
 last = nums.pop()        // 5
 nums.insert(0, 99)       // Inserts at index 0
 removed = nums.remove(0) // Removes element at index 0
-len = nums.length        // Signed int
+len = nums.length        // Signed int length
 
 // Fixed-size array
 int[3] fixed_nums = [10, 20, 30]
@@ -175,7 +216,7 @@ grid = [0; 64]           // Array of 64 zeroes
 
 ---
 
-## 8. Functions, Methods & Closures
+## 8. Functions, Methods, Closures & Function Types
 
 ### 8.1 First-Class Functions
 ```oby
@@ -201,7 +242,7 @@ p = Player("Knight", 100)
 p.take_damage(25)     // Desugars to Player::take_damage(p, 25)
 ```
 
-### 8.3 Closures
+### 8.3 Closures & Ownership
 Functions capture enclosing local bindings **by value (read-only)**:
 
 ```oby
@@ -213,10 +254,67 @@ add5 = make_adder(5)
 result = add5(10)     // 15
 ```
 
+### 8.4 Function Types & Type Aliases
+
+A function type represents a callable signature `(param_types...) -> return_type`.
+
+#### A. Named Function-Type Aliases
+Define reusable function type names using standard `=` assignment:
+
+```oby
+// Syntax: Name = (param_types...) -> return_type
+Predicate  = (int) -> int
+Comparator = (int, int) -> int
+Callback   = (String) -> void
+Supplier   = () -> int
+
+// Used as parameter types:
+filter = (int[] arr, Predicate pred) -> int[] { ... }
+
+// Used in explicit variable bindings:
+Comparator cmp = (int a, int b) -> int { return a - b }
+
+// Used as return types:
+get_comparator = () -> Comparator {
+    return cmp
+}
+```
+
+#### B. Generic Function-Type Aliases
+Parameterize function types with generic arguments (`<T>`):
+
+```oby
+Comparator<T> = (T, T) -> int
+Mapper<T, R>  = (T) -> R
+
+// Concrete usage:
+sort_numbers = (int[] list, Comparator<int> cmp) { ... }
+sort_strings = (String[] list, Comparator<String> cmp) { ... }
+```
+
+#### C. Inline Anonymous Function Types
+Function types can also be written inline directly in parameter lists or return types:
+
+```oby
+// Inline parameter: ((params) -> ReturnType name)
+apply = ((int, int) -> int fn, int x) -> int {
+    return fn(x, x)
+}
+
+// Inline explicit variable declaration:
+(int) -> int double_fn = (int x) -> int { return x * 2 }
+
+// Function returning a function:
+make_multiplier = (int factor) -> (int) -> int {
+    return (int x) -> int { return x * factor }
+}
+```
+
 ---
 
-## 9. Operator Overloading
+## 9. Operator Overloading & Bitwise Operations
 
+### 9.1 Operator Overloading
 Types can overload binary and compound operators:
 
 ```oby
@@ -233,6 +331,10 @@ c = a + b             // vec2i(4, 6)
 
 Supported overloadable operators:
 `+`, `-`, `*`, `/`, `%`, `&`, `|`, `^`, `<<`, `>>`, `+=`, `-=`, `*=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`.
+
+### 9.2 Bitwise Operators
+`&` (AND), `|` (OR), `^` (XOR), `~` (NOT), `<<` (Left Shift), `>>` (Right Shift).
+* Bitwise operators bind tighter than comparisons: `flags & MASK != 0` evaluates as `(flags & MASK) != 0`.
 
 ---
 
@@ -263,7 +365,7 @@ Flags = enum {
 
 ## 11. Control Flow
 
-### 11.1 Conditionals (`if`, `else`)
+### 11.1 Conditionals (if, else)
 ```oby
 if score >= 100 {
     print("Victory!\n")
@@ -274,7 +376,7 @@ if score >= 100 {
 }
 ```
 
-### 11.2 Loops (`while`, `for`, `break`, `continue`)
+### 11.2 Loops (while, for, break, continue)
 ```oby
 // While loop
 i = 0
@@ -289,7 +391,9 @@ for (local k = 0; k < 10; k += 1) {
 }
 ```
 
-### 11.3 `switch` Statements
+### 11.3 Pattern Matching & Switch
+`switch` matches values without fallthrough:
+
 ```oby
 switch dir {
 case Direction::UP {
@@ -300,6 +404,19 @@ case Direction::DOWN {
 }
 default {
     stop()
+}
+}
+
+// Ranges and guards:
+switch val {
+case 1 .. 10 {
+    print("Small\n")
+}
+case 11 .. 100 if val % 2 == 0 {
+    print("Even medium\n")
+}
+default {
+    print("Other\n")
 }
 }
 ```
@@ -323,10 +440,14 @@ The prelude is automatically imported into every script (`core.oby`):
   * `Input::mouse_x()`, `Input::mouse_y()`, `Input::mouse_clicked(btn)`
 * **`Time`:**
   * `Time::sleep_ms(ms)`
-  * `Time::now_ms() -> int64` (monotonic millisecond timer)
+  * `Time::now_ms() -> int64` / `Time::now_us() -> int64` (monotonic clock)
+* **`Socket`:**
+  * `Socket::listen(host, port)` / `Socket::connect(host, port)` / `srv.accept()`
 * **`io` & `File`:**
   * `read_file(path) -> String` / `write_file(path, data) -> int`
   * `File::open_read(path)`, `File::open_write(path)`, `File::read_line()`
   * `io::exists(path)`, `io::mkdir(path)`, `io::read_dir(path)`
+* **`Collections`:**
+  * `List<T>`, `Map<K, V>`, `Set<T>`, `Pair<A, B>`
 * **`Memory`:**
-  * `object::free(heap_val)` (manual deallocation of strings, arrays, objects)
+  * `object::free(heap_val)` (manual deallocation of strings, arrays, objects, closures)
