@@ -63,6 +63,7 @@ level rather than behind a namespace: `print`, `args`, `rand`, `read_file`,
 | `uint::to_str(uint) -> String` | unsigned formatting (`extern uint_to_str`) |
 | `uint64::to_str(uint64) -> String` | `extern uint64_to_str` |
 | `int64::to_str(int64) -> String` | `extern int64_to_str` |
+| `double::to_str(double) -> String` | the shortest of 15/17 significant digits that reads back exactly, for JSON numbers (`extern double_to_str`) |
 | `print(String)` | buffered write to stdout (`io::print`); `io::flush()` makes it visible |
 | `args() -> String[]` | the process's command line: how the binary was invoked, then the script and its arguments (`extern io_args`) |
 
@@ -203,6 +204,29 @@ s.split(comma)         // ["hello", " world"]
 
 `String` already carries `buffer` (`byte[]`) and `length` (`int`), and `==` /
 `<` compare contents.
+
+`StringBuilder` builds text incrementally: `append` is amortized O(1) per byte
+and `to_string` copies once, so building N bytes is O(N) — unlike chained
+interpolation, which is O(N²). It is what `Json.oby` serializes with.
+
+```
+out = StringBuilder::new()
+out.append("x = ")
+out.append_int(42)
+out.append_byte('\n')
+out.to_string()          // "x = 42\n"
+```
+
+| Definition | Meaning |
+|------------|---------|
+| `StringBuilder::new() -> StringBuilder` | an empty builder |
+| `b.append(String)` | append every byte of `s` |
+| `b.append_byte(byte)` | append one byte |
+| `b.append_int(int64)` | append the decimal form (`to_str`) |
+| `b.append_float(double)` | append the double's text |
+| `b.length() -> int` | bytes so far |
+| `b.clear()` | drop everything |
+| `b.to_string() -> String` | a String copy of the bytes |
 
 ### `File.oby`
 
@@ -455,29 +479,54 @@ the held state, `mouse_dragged` is motion while a button is held, and
 
 ### `Json.oby`
 
-JSON, backed by the vendored public-domain `json.h` (`vendor/README.md`): one
-native allocation per parsed document, freed with `Json::free`.
+A `Json` is a tagged tree, built and read in OBY: a leaf (`NULL`, `BOOL`,
+`INT`, `FLOAT`, `STRING`) or a container (`ARRAY` with a `Json[]`, `OBJECT`
+with a `Map<String, Json>`); containers are created on first use. `Json::parse`
+is the one native step — the vendored public-domain `json.h`
+(`vendor/README.md`) reads the text and the tree is built from its handle — and
+a failed parse gives `null`, with `Json::last_error` explaining why.
+
+```
+doc = Json::parse("{\"name\":\"oby\",\"xs\":[1,2,3]}")
+if doc != null {
+    print(doc.get("name").as_string())               // oby
+    print(int::to_str(doc.get("xs").at(1).as_int()))  // 2
+    print(doc.to_pretty())
+}
+doc.free()
+```
 
 | Definition | Meaning |
 |------------|---------|
-| `Json::parse(String) -> Json` | parse a document; `valid()` is 0 when the text is not JSON |
+| `Json::parse(String) -> Json` | parse a document; `null` when the text is not JSON |
 | `Json::last_error() -> String` | why the last parse failed, with the byte, line and column; `""` after a success |
-| `Json::valid(Json) -> int` | 1 for a real document or value |
-| `Json::kind(Json) -> int` | the `Json::Kind` (`OBJECT`, `ARRAY`, `STRING`, `NUMBER`, `BOOL`, `NULL`, or `NONE` for handle 0) |
-| `Json::len(Json) -> int` | an object's member count or an array's element count |
-| `Json::key_at(Json, int) -> String` | a member's name by position |
-| `Json::at(Json, int) -> Json` | an array element (or an object's value) by position |
-| `Json::get(Json, String) -> Json` | a member by name; handle 0 when there is none |
-| `Json::as_string(Json) -> String` | a string's bytes, a number's text, `"true"`/`"false"`; else `""` |
-| `Json::as_int(Json) -> int64` | a number truncated toward zero; 0 out of range or for anything else |
-| `Json::as_float(Json) -> float` | a number, else 0.0 |
-| `Json::as_bool(Json) -> int` | 1 for `true`, else 0 |
-| `Json::to_minified(Json) -> String` | the document (or the value) as compact JSON |
-| `Json::to_pretty(Json) -> String` | the same, one field per line, indented with tabs |
-| `Json::free(Json)` | give the allocation back |
+| `Json::of_null()`, `::of_bool(int)`, `::of_int(int64)`, `::of_float(double)`, `::of_string(String)` | leaf constructors |
+| `Json::Object()`, `Json::Array() -> Json` | empty containers |
+| `j.kind` | the `Json::Kind`: `NONE`, `NULL`, `BOOL`, `INT`, `FLOAT`, `STRING`, `ARRAY`, `OBJECT` |
+| `j.length() -> int` | an array's element count or an object's member count; 0 for a leaf |
+| `j.has(String) -> int` | 1 when the object has that member |
+| `j.get(String) -> Json` | a member by name; `null` when there is none |
+| `j.at(int) -> Json` | an array element; `null` out of range |
+| `j.value_at(int) -> Json` | an object's value by position (with `key_at`); `null` out of range |
+| `j.key_at(int) -> String` | an object's key by position; `""` out of range |
+| `j.as_int() -> int64` | the number when `kind` is `INT`, else 0 |
+| `j.as_float() -> double` | the number (`INT` widens), else 0.0 |
+| `j.as_string() -> String` | the bytes when `kind` is `STRING`, else `""` |
+| `j.as_bool() -> int` | 1 for `true`, else 0 |
+| `j.set(String, int64/double/String/Json)` | set a member; an object is created on first use |
+| `j.set_bool(String, int)` | set a member to `true`/`false` |
+| `j.push(Json)` | append to the array |
+| `j.remove(String) -> int` | remove a member; 1 when it was there |
+| `j.to_string() -> String` | compact JSON |
+| `j.to_pretty() -> String` | one field per line, indented with tabs |
+| `Json::free(j)` | give the tree back (`j.free()` works; `null` is a no-op) |
 
-A JSON `null` is a real value — its kind is `Json::Kind::NULL` — distinct from
-a missing member, which is handle 0 (`Json::Kind::NONE`).
+A JSON `null` is a real value (`kind` is `Json::Kind::NULL`); the OBY value
+`null` is what a failed parse and a missing member give. Floats are written
+with the shortest form that reads back exactly (up to 17 significant digits);
+strings escape `"`, `\\`, the usual control escapes and `\u00XX` otherwise.
+There is no GC: free a tree once, after which everything taken from it is
+invalid — and a value placed in two trees would be freed twice.
 
 ## The natives behind the prelude
 
@@ -514,6 +563,7 @@ a missing member, which is handle 0 (`Json::Kind::NONE`).
 | `int64_to_str` | `(int64) -> String` | `src/core/numbers.c` |
 | `uint_to_str` | `(uint) -> String` | `src/core/numbers.c` |
 | `uint64_to_str` | `(uint64) -> String` | `src/core/numbers.c` |
+| `double_to_str` | `(double) -> String` | `src/core/numbers.c` |
 | `byte_from_int` | `(int) -> byte` | `src/core/numbers.c` |
 | `uint_from_int`, `uint_from_int64`, `uint_from_uint64` | `(int/int64/uint64) -> uint` | `src/core/numbers.c` |
 | `int_from_uint` | `(uint) -> int` | `src/core/numbers.c` |

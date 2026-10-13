@@ -1,26 +1,104 @@
-// JSON: parsing, reading members, writing back, and the error message.
+// JSON: parsing into a Json tree, reading it, building and mutating values,
+// serializing back, and the parse error message.
 
-doc = Json::parse("{\"name\":\"oby\",\"n\":3,\"f\":2.5,\"ok\":true,\"nil\":null,\"xs\":[1,2,3]}")
-print("valid: ${Json::valid(doc)}\n")
-print("kind: ${Json::kind(doc)}\n")
-print("len: ${Json::len(doc)}\n")
-print("name: ${Json::as_string(Json::get(doc, "name"))}\n")
-print("n: ${Json::as_int(Json::get(doc, "n"))}\n")
-print("f: ${Json::as_float(Json::get(doc, "f"))}\n")
-print("ok: ${Json::as_bool(Json::get(doc, "ok"))}\n")
-print("nil kind: ${Json::kind(Json::get(doc, "nil"))}\n")
-print("missing valid: ${Json::valid(Json::get(doc, "nope"))}\n")
-print("key at 2: ${Json::key_at(doc, 2)}\n")
+check = (int cond) {
+	print(int::to_str(1 / cond))
+}
 
-xs = Json::get(doc, "xs")
-print("xs len: ${Json::len(xs)}\n")
-print("xs[1]: ${Json::as_int(Json::at(xs, 1))}\n")
-print("xs min: ${Json::to_minified(xs)}\n")
-print("xs pretty:\n${Json::to_pretty(xs)}\n")
+// --- parsing and reading ---
+doc = Json::parse("{\"name\":\"oby\",\"n\":3,\"f\":2.5,\"ok\":true,\"nil\":null,\"xs\":[10,20,30]}")
+check(doc.kind == Json::Kind::OBJECT)
+check(doc.length() == 6)
+check(doc.has("name"))
+check(doc.has("nope") == 0)
 
+name = doc.get("name")
+check(name.kind == Json::Kind::STRING)
+print("${name.as_string()}\n")
+
+n = doc.get("n")
+check(n.kind == Json::Kind::INT)
+check(n.as_int() == 3)
+check(n.as_float() == 3.0)
+
+f = doc.get("f")
+check(f.kind == Json::Kind::FLOAT)
+print("${f.as_float()}\n")
+
+check(doc.get("ok").as_bool() == 1)
+check(doc.get("nil").kind == Json::Kind::NULL)
+check(doc.get("nope") == null)
+
+xs = doc.get("xs")
+check(xs.kind == Json::Kind::ARRAY)
+check(xs.length() == 3)
+check(xs.at(0).as_int() == 10)
+check(xs.at(3) == null)
+check(doc.key_at(5) == "xs")
+check(doc.value_at(5).kind == Json::Kind::ARRAY)
+check(doc.value_at(6) == null)
+print("${xs.at(2).as_int()} ${doc.key_at(0)} ${doc.key_at(1)}\n")
+
+// --- building and mutating ---
+built = Json::Object()
+built.set("int", 7)
+built.set("float", 0.5)
+built.set("text", "hi")
+built.set_bool("yes", 1)
+built.set("child", Json::of_null())
+arr = Json::Array()
+arr.push(Json::of_int(1))
+arr.push(Json::of_string("two"))
+built.set("arr", arr)
+check(built.length() == 6)
+print("${built.to_string()}\n")
+
+built.set("int", 8)                        // overwrite, not append
+check(built.get("int").as_int() == 8)
+check(built.remove("float") == 1)
+check(built.remove("float") == 0)
+check(built.length() == 5)
+check(built.has("float") == 0)
+
+// --- nesting and pretty printing ---
+outer = Json::Object()
+inner = Json::Object()
+inner.set("k", "v")
+list = Json::Array()
+list.push(Json::of_int(1))
+inner.set("list", list)
+outer.set("inner", inner)
+print("${outer.to_string()}\n")
+print("${outer.to_pretty()}\n")
+
+check(Json::Object().to_string() == "{}")
+check(Json::Array().to_string() == "[]")
+check(Json::Object().to_pretty() == "{}")
+check(Json::Array().to_pretty() == "[]")
+check(Json::of_null().to_string() == "null")
+check(Json::of_bool(0).to_string() == "false")
+check(Json::of_int(-12).to_string() == "-12")
+check(Json::of_float(0.1).to_string() == "0.1")
+
+// --- string escapes survive a round trip ---
+esc = Json::of_string("a\"b\\c\nd\te\x01f")
+text = esc.to_string()
+print("${text}\n")
+check(text.find("\\u0001") >= 0)
+back = Json::parse(text)
+check(back.as_string() == "a\"b\\c\nd\te\x01f")
+
+// --- errors ---
 bad = Json::parse("{\"a\": [1, 2,]}")
-print("bad valid: ${Json::valid(bad)}\n")
-print("bad error: ${Json::last_error()}\n")
+check(bad == null)
+print("${Json::last_error()}\n")
+good = Json::parse("[]")
+check(good != null)
+check(Json::last_error() == "")
 
-Json::free(doc)
-print("freed\n")
+// --- freeing (freeing null is a no-op) ---
+doc.free()
+Json::free(built)
+good.free()
+Json::free(null)
+print("ok\n")

@@ -1,22 +1,16 @@
-valid: 1
-kind: 1
-len: 6
-name: oby
-n: 3
-f: 2.5
-ok: 1
-nil kind: 6
-missing valid: 0
-key at 2: f
-xs len: 3
-xs[1]: 2
-xs min: [1,2,3]
-xs pretty:
-[
-	1,
-	2,
-	3
-]
-bad valid: 0
-bad error: invalid value at byte 12 (line 1, column 13)
-freed
+11111oby
+11112.5
+111111111130 name n
+1{"int":7,"float":0.5,"text":"hi","yes":true,"child":null,"arr":[1,"two"]}
+11111{"inner":{"k":"v","list":[1]}}
+{
+	"inner": {
+		"k": "v",
+		"list": [
+			1
+		]
+	}
+}
+11111111"a\"b\\c\nd\te\u0001f"
+111invalid value at byte 12 (line 1, column 13)
+11ok

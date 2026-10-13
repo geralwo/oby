@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <inttypes.h>
 #include "core/numbers.h"
 #include "core/string.h"
@@ -98,6 +99,28 @@ static Value nat_uint64_to_str(Value *args, int argc) {
     return val_string(s);
 }
 
+/*
+ * double_to_str(double d) -> String
+ *
+ * Formats `d` for JSON output: the shortest of `%.15g`/`%.17g` that reads back
+ * exactly. The generic `to_str` uses `%g` (six significant digits) and would
+ * lose precision, while plain `%.17g` prints `0.1` as `0.10000000000000001`.
+ */
+static Value nat_double_to_str(Value *args, int argc) {
+    (void)argc;
+    char buf[32];
+    double d = args[0].as.f;
+    int n = snprintf(buf, sizeof(buf), "%.15g", d);
+    if (n < 0 || (size_t)n >= sizeof(buf)) return val_null();
+    if (strtod(buf, NULL) != d) {
+        n = snprintf(buf, sizeof(buf), "%.17g", d);
+        if (n < 0 || (size_t)n >= sizeof(buf)) return val_null();
+    }
+    String *s = string_new_len(buf, (size_t)n);
+    if (!s) return val_null();
+    return val_string(s);
+}
+
 void numbers_register_natives(void) {
     native_add("int_to_str", nat_int_to_str);
     native_add("int64_to_str", nat_int_to_str);   /* the same formatter */
@@ -110,4 +133,5 @@ void numbers_register_natives(void) {
     native_add("uint64_from_int64", nat_uint64_from_int64);
     native_add("uint_to_str", nat_uint_to_str);
     native_add("uint64_to_str", nat_uint64_to_str);
+    native_add("double_to_str", nat_double_to_str);
 }

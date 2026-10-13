@@ -213,6 +213,53 @@ String::chomp = (String s) -> String {
 	return s.slice(0, s.length - 1)
 }
 
+// ------------------------------------------------------------------ //
+// Building text incrementally. `append` is amortized O(1) per byte and
+// `to_string` copies once, so building N bytes is O(N) — unlike chained
+// interpolation, which is O(N²).
+// ------------------------------------------------------------------ //
+
+StringBuilder = type {
+	byte[] bytes = []
+
+	::new = () -> StringBuilder {
+		return {}
+	}
+
+	// Append the bytes of `s`.
+	append = (String s) {
+		for (local i = 0; i < s.length; i += 1) {
+			bytes.push(s.buffer[i])
+		}
+	}
+
+	append_byte = (byte b) {
+		bytes.push(b)
+	}
+
+	append_int = (int64 n) {
+		append(n.to_str())
+	}
+
+	append_float = (double x) {
+		append(x.to_str())
+	}
+
+	length = () -> int {
+		return bytes.length
+	}
+
+	clear = () {
+		while bytes.length > 0 {
+			bytes.pop()
+		}
+	}
+
+	to_string = () -> String {
+		return String::from_bytes(bytes, 0, bytes.length)
+	}
+}
+
 // The lines of `s`: split on `\n`, with a trailing `\r` dropped from each line
 // (LF and CRLF text give the same lines), and a final newline not counting as
 // an empty last line. Empty text has no lines.

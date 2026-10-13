@@ -18,6 +18,10 @@ int64::to_str = extern int64_to_str(int64 i) -> String
 uint::to_str = extern uint_to_str(uint u) -> String
 uint64::to_str = extern uint64_to_str(uint64 u) -> String
 
+// Round-trips a double (shortest of 15/17 significant digits), for JSON
+// numbers; the generic `to_str` keeps only six and would lose precision.
+double::to_str = extern double_to_str(double d) -> String
+
 uint::new = (uint n) -> uint {
 	return n
 }

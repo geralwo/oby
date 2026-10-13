@@ -1,9 +1,11 @@
-// JSON documents, backed by the vendored json.h (public domain — see
-// vendor/README.md). A handle is one native allocation; `Json::free` gives it
-// back.
+// JSON values, in the scripting language. A `Json` is a tagged tree: a leaf
+// (null, bool, int, float, string) or a container (array, object). It can be
+// built, read and mutated, then serialized back to text — a `Json` is an
+// ordinary recursive OBY value, not a handle into a native document.
 //
-// The natives sit at the top level as `json_*`; call the `Json::` methods
-// instead.
+// Parsing is the one native step: the vendored json.h (see vendor/README.md)
+// reads the text fast, `Json::parse` walks its handle into a `Json` tree, and
+// the handle is freed. Everything else is OBY.
 
 json_parse = extern json_parse(String text) -> int64
 json_free = extern json_free(int64 handle) -> void
@@ -11,104 +13,440 @@ json_kind = extern json_kind(int64 handle) -> int
 json_len = extern json_len(int64 handle) -> int
 json_key_at = extern json_key_at(int64 handle, int index) -> String
 json_at = extern json_at(int64 handle, int index) -> int64
-json_get = extern json_get(int64 handle, String key) -> int64
 json_as_string = extern json_as_string(int64 handle) -> String
 json_as_int = extern json_as_int(int64 handle) -> int64
-json_as_float = extern json_as_float(int64 handle) -> float
+json_as_float = extern json_as_float(int64 handle) -> double
 json_as_bool = extern json_as_bool(int64 handle) -> int
-json_to_minified = extern json_to_minified(int64 handle) -> String
-json_to_pretty = extern json_to_pretty(int64 handle, String indent, String newline) -> String
 json_error = extern json_error() -> String
 
-// A parsed document, or a value inside one. The handle is 0 for "nothing":
-// `Json::parse` returns that when the text is not JSON, and `get`/`at` when
-// there is no such member. A JSON `null` is a real value with a real handle —
-// its kind is `Json::Kind::NULL`, distinct from `NONE`.
+// A JSON value. The container fields are `null` until first used, so a leaf is
+// one object, not three.
 Json = type {
-	handle = int64(0)
+	Json::Kind kind = Json::Kind::NONE
+	b = 0
+	i = int64(0)
+	f = 0.0
+	s = ""
+	Json[] items = null
+	Map<String, Json> members = null
+
+	::new = () -> Json {
+		return {}
+	}
+
+	// A fresh member map (the object field is created on first use).
+	::new_members = () -> Map<String, Json> {
+		return Map<String, Json>::new()
+	}
+
+	// --- constructors ---
+
+	::of_null = () -> Json {
+		local j = Json()
+		j.kind = Json::Kind::NULL
+		return j
+	}
+
+	::of_bool = (int b) -> Json {
+		local j = Json()
+		j.kind = Json::Kind::BOOL
+		j.b = b
+		return j
+	}
+
+	::of_int = (int64 n) -> Json {
+		local j = Json()
+		j.kind = Json::Kind::INT
+		j.i = n
+		return j
+	}
+
+	::of_float = (double x) -> Json {
+		local j = Json()
+		j.kind = Json::Kind::FLOAT
+		j.f = x
+		return j
+	}
+
+	::of_string = (String s) -> Json {
+		local j = Json()
+		j.kind = Json::Kind::STRING
+		j.s = s
+		return j
+	}
+
+	::Object = () -> Json {
+		local j = Json()
+		j.kind = Json::Kind::OBJECT
+		j.members = Json::new_members()
+		return j
+	}
+
+	::Array = () -> Json {
+		local j = Json()
+		j.kind = Json::Kind::ARRAY
+		j.items = []
+		return j
+	}
+
+	// --- parsing ---
+
+	// Parse `text`; a `null` result means it was not JSON (`Json::last_error`
+	// explains). The native parser does the work; this walks its handle.
+	::parse = (String text) -> Json {
+		local h = json_parse(text)
+		if h == 0 {
+			return null
+		}
+		local v = Json::from_handle(h)
+		json_free(h)
+		return v
+	}
+
+	::from_handle = (int64 h) -> Json {
+		// The native's kind: 1 object, 2 array, 3 string, 4 number, 5 bool, 6 null.
+		local k = json_kind(h)
+		if k == 1 {
+			local j = Json::Object()
+			local n = json_len(h)
+			for (local idx = 0; idx < n; idx += 1) {
+				j.members.set(json_key_at(h, idx), Json::from_handle(json_at(h, idx)))
+			}
+			return j
+		}
+		if k == 2 {
+			local j = Json::Array()
+			local n = json_len(h)
+			for (local idx = 0; idx < n; idx += 1) {
+				j.items.push(Json::from_handle(json_at(h, idx)))
+			}
+			return j
+		}
+		if k == 3 {
+			return Json::of_string(json_as_string(h))
+		}
+		if k == 4 {
+			// A number is integral or fractional; the native stores its text.
+			local text = json_as_string(h)
+			if text.find(".") >= 0 or text.find("e") >= 0 or text.find("E") >= 0 {
+				return Json::of_float(json_as_float(h))
+			}
+			return Json::of_int(json_as_int(h))
+		}
+		if k == 5 {
+			return Json::of_bool(json_as_bool(h))
+		}
+		return Json::of_null()
+	}
+
+	// Why the last failed parse failed, including the byte, line and column;
+	// "" when it did not.
+	::last_error = () -> String {
+		return json_error()
+	}
+
+	// --- reading ---
+
+	as_bool = () -> int {
+		return b
+	}
+
+	as_int = () -> int64 {
+		return i
+	}
+
+	// An `INT` widens; any other kind gives 0.0.
+	as_float = () -> double {
+		if kind == Json::Kind::INT {
+			return i
+		}
+		return f
+	}
+
+	as_string = () -> String {
+		return s
+	}
+
+	has = (String key) -> int {
+		if members == null {
+			return 0
+		}
+		return members.has(key)
+	}
+
+	// The member `key`, or `null` when there is none.
+	get = (String key) -> Json {
+		if members == null {
+			return null
+		}
+		return members.get(key, null)
+	}
+
+	// The element at `index`, or `null` when out of range.
+	at = (int index) -> Json {
+		if items == null or index < 0 or index >= items.length {
+			return null
+		}
+		return items[index]
+	}
+
+	// An object's value by position, `null` when out of range. Pair it with
+	// `key_at` to walk an object without a lookup per member.
+	value_at = (int index) -> Json {
+		if members == null or index < 0 or index >= members.length() {
+			return null
+		}
+		return members.value_at(index)
+	}
+
+	// An array's element count, or an object's member count.
+	length = () -> int {
+		if items != null {
+			return items.length
+		}
+		if members != null {
+			return members.length()
+		}
+		return 0
+	}
+
+	// An object's key by position, "" when out of range.
+	key_at = (int index) -> String {
+		if members == null or index < 0 or index >= members.length() {
+			return ""
+		}
+		return members.key_at(index)
+	}
+
+	// --- writing ---
+
+	set = (String key, int64 v) {
+		set_value(key, Json::of_int(v))
+	}
+
+	set = (String key, double v) {
+		set_value(key, Json::of_float(v))
+	}
+
+	set = (String key, String v) {
+		set_value(key, Json::of_string(v))
+	}
+
+	set = (String key, Json v) {
+		set_value(key, v)
+	}
+
+	set_bool = (String key, int b) {
+		set_value(key, Json::of_bool(b))
+	}
+
+	// The shared body of the `set` overloads: an object is created on demand.
+	set_value = (String key, Json v) {
+		if members == null {
+			kind = Json::Kind::OBJECT
+			members = Json::new_members()
+		}
+		members.set(key, v)
+	}
+
+	push = (Json v) {
+		if items == null {
+			kind = Json::Kind::ARRAY
+			items = []
+		}
+		items.push(v)
+	}
+
+	remove = (String key) -> int {
+		if members == null {
+			return 0
+		}
+		return members.remove(key)
+	}
+
+	// --- serializing ---
+
+	// Compact JSON.
+	to_string = () -> String {
+		local out = StringBuilder::new()
+		write(out)
+		return out.to_string()
+	}
+
+	write = (StringBuilder out) {
+		switch kind {
+		case Json::Kind::NULL {
+			out.append("null")
+		}
+		case Json::Kind::BOOL {
+			if b != 0 {
+				out.append("true")
+			} else {
+				out.append("false")
+			}
+		}
+		case Json::Kind::INT {
+			out.append_int(i)
+		}
+		case Json::Kind::FLOAT {
+			out.append_float(f)
+		}
+		case Json::Kind::STRING {
+			out.append("\"")
+			Json::write_escaped(out, s)
+			out.append("\"")
+		}
+		case Json::Kind::ARRAY {
+			out.append("[")
+			for (local idx = 0; idx < items.length; idx += 1) {
+				if idx > 0 {
+					out.append(",")
+				}
+				items[idx].write(out)
+			}
+			out.append("]")
+		}
+		case Json::Kind::OBJECT {
+			out.append("{")
+			for (local idx = 0; idx < members.length(); idx += 1) {
+				if idx > 0 {
+					out.append(",")
+				}
+				out.append("\"")
+				Json::write_escaped(out, members.key_at(idx))
+				out.append("\":")
+				members.value_at(idx).write(out)
+			}
+			out.append("}")
+		}
+		default {
+		}
+		}
+	}
+
+	// One field per line, indented with tabs.
+	to_pretty = () -> String {
+		local out = StringBuilder::new()
+		write_pretty(out, 0)
+		return out.to_string()
+	}
+
+	write_pretty = (StringBuilder out, int depth) {
+		switch kind {
+		case Json::Kind::ARRAY {
+			if items.length == 0 {
+				out.append("[]")
+				return
+			}
+			out.append("[\n")
+			for (local idx = 0; idx < items.length; idx += 1) {
+				Json::indent(out, depth + 1)
+				items[idx].write_pretty(out, depth + 1)
+				if idx + 1 < items.length {
+					out.append(",")
+				}
+				out.append("\n")
+			}
+			Json::indent(out, depth)
+			out.append("]")
+		}
+		case Json::Kind::OBJECT {
+			if members.length() == 0 {
+				out.append("{}")
+				return
+			}
+			out.append("{\n")
+			for (local idx = 0; idx < members.length(); idx += 1) {
+				Json::indent(out, depth + 1)
+				out.append("\"")
+				Json::write_escaped(out, members.key_at(idx))
+				out.append("\": ")
+				members.value_at(idx).write_pretty(out, depth + 1)
+				if idx + 1 < members.length() {
+					out.append(",")
+				}
+				out.append("\n")
+			}
+			Json::indent(out, depth)
+			out.append("}")
+		}
+		default {
+			write(out)
+		}
+		}
+	}
+
+	::indent = (StringBuilder out, int depth) {
+		for (local idx = 0; idx < depth; idx += 1) {
+			out.append("\t")
+		}
+	}
+
+	::write_escaped = (StringBuilder out, String s) {
+		for (local idx = 0; idx < s.length; idx += 1) {
+			local c = s.buffer[idx]
+			if c == '"' {
+				out.append("\\\"")
+			} else if c == '\\' {
+				out.append("\\\\")
+			} else if c == '\n' {
+				out.append("\\n")
+			} else if c == '\r' {
+				out.append("\\r")
+			} else if c == '\t' {
+				out.append("\\t")
+			} else if c < 0x20 {
+				out.append("\\u00")
+				out.append_byte(Json::hex_digit(byte(c >> 4)))
+				out.append_byte(Json::hex_digit(byte(c & 0x0F)))
+			} else {
+				out.append_byte(c)
+			}
+		}
+	}
+
+	::hex_digit = (byte n) -> byte {
+		if n < 10 {
+			return byte('0' + n)
+		}
+		return byte('a' + (n - 10))
+	}
+
+	// --- freeing ---
+
+	// Give the whole tree back (the value and everything it holds). Freeing
+	// null is a no-op.
+	::free = (Json v) {
+		if v == null {
+			return
+		}
+		if v.items != null {
+			for (local idx = 0; idx < v.items.length; idx += 1) {
+				Json::free(v.items[idx])
+			}
+			object::free(v.items)
+		}
+		if v.members != null {
+			for (local idx = 0; idx < v.members.length(); idx += 1) {
+				object::free(v.members.key_at(idx))
+				Json::free(v.members.value_at(idx))
+			}
+			object::free(v.members.keys)
+			object::free(v.members.values)
+			object::free(v.members)
+		}
+		object::free(v)
+	}
 }
 
-// The kinds `kind` reports.
+// The kind a `Json` value is.
 Json::Kind = enum {
 	NONE = 0
-	OBJECT = 1
-	ARRAY = 2
-	STRING = 3
-	NUMBER = 4
-	BOOL = 5
-	NULL = 6
-}
-
-// Parse `text`. A failed parse gives a Json that `valid` rejects;
-// `Json::last_error` explains why.
-Json::parse = (String text) -> Json {
-	return { handle = json_parse(text) }
-}
-
-Json::valid = (Json j) -> int {
-	return j.handle != 0
-}
-
-Json::kind = (Json j) -> int {
-	return json_kind(j.handle)
-}
-
-// An object's member count, or an array's element count.
-Json::len = (Json j) -> int {
-	return json_len(j.handle)
-}
-
-// An object's key, or its value, by position — for iterating either.
-Json::key_at = (Json j, int index) -> String {
-	return json_key_at(j.handle, index)
-}
-
-Json::at = (Json j, int index) -> Json {
-	return { handle = json_at(j.handle, index) }
-}
-
-// A member by name; a handle-0 Json when there is no such member.
-Json::get = (Json j, String key) -> Json {
-	return { handle = json_get(j.handle, key) }
-}
-
-// A string's bytes, a number's text, `"true"`/`"false"`; `""` otherwise.
-Json::as_string = (Json j) -> String {
-	return json_as_string(j.handle)
-}
-
-// A number truncated toward zero; 0 for anything else, or out of int64 range.
-Json::as_int = (Json j) -> int64 {
-	return json_as_int(j.handle)
-}
-
-Json::as_float = (Json j) -> float {
-	return json_as_float(j.handle)
-}
-
-// 1 for `true`, 0 for everything else.
-Json::as_bool = (Json j) -> int {
-	return json_as_bool(j.handle)
-}
-
-// The document (or the value) as compact JSON.
-Json::to_minified = (Json j) -> String {
-	return json_to_minified(j.handle)
-}
-
-// The same, one field per line, indented with tabs.
-Json::to_pretty = (Json j) -> String {
-	return json_to_pretty(j.handle, "\t", "\n")
-}
-
-// Why the last failed parse failed, including the byte, line, and column; ""
-// when it did not.
-Json::last_error = () -> String {
-	return json_error()
-}
-
-// Give the allocation back. The document and everything taken from it become
-// invalid; freeing a handle-0 Json is fine.
-Json::free = (Json j) -> void {
-	json_free(j.handle)
+	NULL = 1
+	BOOL = 2
+	INT = 3
+	FLOAT = 4
+	STRING = 5
+	ARRAY = 6
+	OBJECT = 7
 }
