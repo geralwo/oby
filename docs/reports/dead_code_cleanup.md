@@ -15,7 +15,10 @@ Findings and decisions from the dead-code pass done on top of `8fc22ed`
 | `ARRAY_F_ZEROED` | `include/core/array.h` | Never set or queried |
 | `array_at`, `array_front`, `array_is_empty`, `array_clear` | `src/core/array.c` | No callers anywhere |
 | `array_push_int`, `array_push_ptr` | `include/core/array.h` | Unused macros |
-| `array_new_fixed` | `src/core/array.c` | No callers; the VM creates fixed arrays via `OP_NEWARRAY` + `OP_ARRAY_FIXED` |
+| `json_parse_flags_deprecated` | `vendor/json.h` | Unused flag in `vendor/json.h`; no callers in `src/` |
+| `json_parse_flags_allow_c_style_comments` | `vendor/json.h` | Unused flag in `vendor/json.h`; no callers in `src/` |
+| `json_buf_init`, `json_buf_free`, `json_buf_printf`, `json_buf_escape` | `src/lsp/json.c` | No callers in `src/` |
+| `frame_read`, `frame_write`, `frame_writef` | `src/lsp/json.c` | No callers in `src/` |
 
 ## Kept — load-bearing or covered (do not re-remove)
 
