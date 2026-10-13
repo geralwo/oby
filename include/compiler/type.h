@@ -46,6 +46,7 @@ struct Symbol {
     int def_func;       /* function nesting id that declared this local, -1 otherwise */
     bool is_global;     /* defined at global scope or a static member */
     bool is_generic;    /* a generic function declaration: a template with no storage */
+    const char *decl_file; /* a generic template's file: its body is checked there */
     bool is_alias;      /* a function-type alias declaration (`plans/done/function_type_aliases.md`) */
     ASTNode *decl;      /* that declaration: a generic function literal, or the alias statement */
     bool has_const;     /* integer compile-time constant (enum item) */

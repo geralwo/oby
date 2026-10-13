@@ -585,14 +585,15 @@ static Type *resolve_path(Sema *s, ASTNode *node, Scope *scope, bool type_pos) {
     /* `$name` is an explicit global: it resolves in the global scope only. */
     Symbol *sym = node->as.path.is_global ? scope_lookup_local(s->global, first->name)
                                           : scope_lookup(scope, first->name);
-    /* A type name wins over a value of the same name: the only collision is a
-       method's implicit receiver, named after its type. A type is meant in
+    /* A type name wins over a value of the same name in exactly one case: a
+       method's implicit receiver is named after its type, so inside the type's
+       own methods the type would otherwise be unreachable. A type is meant in
        type position (`(Foo x)`, `Map<String, Foo>`) and in a `::` path
-       (`Json::Kind::NULL`, `Json::of_int`) — neither can address the
-       receiver — so the receiver cannot shadow the type there. A `.` or a
-       bare name still names the receiver, which is how a method body reaches
-       it (`return vec2i`, `vec2i.x`). */
-    if (!node->as.path.is_global) {
+       (`Json::Kind::NULL`, `Json::of_int`); both still address the receiver
+       through `.` and a bare name (`return vec2i`, `vec2i.x`). Any other
+       symbol — a local, a parameter, a global — resolves to itself: only the
+       receiver may be shadowed by the type. */
+    if (!node->as.path.is_global && sym == s->cur_receiver) {
         bool wants_type = type_pos ||
                           (n >= 2 && ((PathSegment *)array_get(parts, 1))->is_static);
         if (wants_type) {
@@ -891,6 +892,7 @@ static void load_resolved(Sema *s, const char *resolved, Token from_tok) {
     /* Collect this file's types first: that loads its `use`s, which are pushed
        ahead of it, so a file is compiled after everything it imports. */
     collect_types(s, prog, path_dir(resolved, s->arena));
+    u->type_count = array_length(s->global->symbols);
     array_push(s->programs, &u);
 
     diag_set_source(s->diag, saved_file, saved_src);
@@ -1446,6 +1448,7 @@ static void collect_member_assign(Sema *s, ASTNode *node, Type *owner, Scope *sc
                own (its instantiations own the globals). */
             sym->is_generic = true;
             sym->decl = value;
+            sym->decl_file = s->diag->file;
         }
     }
     node->sym = sym;
@@ -1520,6 +1523,7 @@ static void collect_table_members(Sema *s, ASTNode *table, Type *owner, Scope *s
                                    "take a receiver");
                     sym->is_generic = true;
                     sym->decl = value;
+                    sym->decl_file = s->diag->file;
                 } else {
                     assign_member_slot(s, owner, sym, false);
                 }
@@ -1679,6 +1683,7 @@ static void collect_defs(Sema *s, ASTNode *program) {
                         sym->is_global = false;   /* a template holds no value */
                         sym->is_generic = true;
                         sym->decl = value;
+                        sym->decl_file = s->diag->file;
                     }
                     stmt->sym = sym;
                 } else if (value && value->kind == AST_FUNC_LITERAL) {
@@ -1778,6 +1783,36 @@ static Type *lookup_builtin(Sema *s, const char *name) {
 static Symbol *lookup_type_name(Scope *scope, const char *name) {
     for (Scope *sc = scope; sc; sc = sc->parent) {
         for (size_t i = array_length(sc->symbols); i > 0; i--) {
+            Symbol *sym = *(Symbol **)array_get(sc->symbols, i - 1);
+            if (sym && sym->kind == SYM_TYPE && sym->name && strcmp(sym->name, name) == 0)
+                return sym;
+        }
+    }
+    return NULL;
+}
+
+/* The unit that owns `file`, or NULL. */
+static ProgramUnit *unit_for_file(Sema *s, const char *file) {
+    if (!file) return NULL;
+    for (size_t i = 0; i < array_length(s->programs); i++) {
+        ProgramUnit *u = *(ProgramUnit **)array_get(s->programs, i);
+        if (u && u->file && strcmp(u->file, file) == 0) return u;
+    }
+    return NULL;
+}
+
+/* The type named `name` that the unit being checked could itself see when its
+   types were collected (its own declarations and its imports'). The prelude
+   and the script share one global scope, so a script's type must not turn a
+   prelude binding into an error the prelude could not mean; a binding that
+   hides a type of its own unit (or an import) is still rejected. */
+static Symbol *lookup_type_name_own_unit(Sema *s, Scope *scope, const char *name) {
+    ProgramUnit *unit = unit_for_file(s, s->diag->file);
+    size_t limit = unit ? unit->type_count : array_length(s->global->symbols);
+    for (Scope *sc = scope; sc; sc = sc->parent) {
+        bool global = (sc == s->global);
+        for (size_t i = array_length(sc->symbols); i > 0; i--) {
+            if (global && i > limit) continue;   /* a later unit's type */
             Symbol *sym = *(Symbol **)array_get(sc->symbols, i - 1);
             if (sym && sym->kind == SYM_TYPE && sym->name && strcmp(sym->name, name) == 0)
                 return sym;
@@ -1995,9 +2030,11 @@ static Type *resolve_call_overload(Sema *s, ASTNode *callee, Array *args,
        A packed type is the exception: `T()` with no matching `::new` is its
        intrinsic zero value. */
     Symbol *callee_sym = resolve_path_symbol(parts, n, scope);
-    /* A bare name that is a type is a constructor (`Node()`), even inside the
-       type's own methods, where the receiver has the same name. */
-    if (n == 1 && !callee->as.path.is_global && !first->type_args) {
+    /* A bare name that is a type is a constructor (`Node()`) — including inside
+       the type's own methods, where the receiver has the same name. A local
+       or parameter of the same name still calls itself. */
+    if (n == 1 && !callee->as.path.is_global && !first->type_args &&
+        callee_sym == s->cur_receiver) {
         Symbol *ty = lookup_type_name(scope, first->name);
         if (ty) callee_sym = ty;
     }
@@ -2419,7 +2456,7 @@ static void check_func_body(Sema *s, ASTNode *func, Scope *parent) {
         if (p->as.param.name) {
             /* A bare name that names a type is a receiver (bound on purpose);
                an explicit-type parameter may not reuse a type name. */
-            if (p->as.param.type && lookup_type_name(scope, p->as.param.name))
+            if (p->as.param.type && lookup_type_name_own_unit(s, scope, p->as.param.name))
                 sema_error(s, p->token, "cannot reuse the type name '%s' as a parameter",
                            p->as.param.name);
             p->sym = define_value(s, scope, p->as.param.name, pt, p->token);
@@ -3047,6 +3084,15 @@ static Symbol *instantiate_func(Sema *s, Symbol *tmpl, Array *args, Type *owner_
         scope_define(s->arena, subst, pn, a, SYM_TYPE, false);
     }
 
+    /* The instantiation belongs to the unit that declared the template: its
+       signature and body are checked against that unit's view of the scope,
+       and an error in the body points into the template's own file, not the
+       call site. */
+    const char *saved_file = s->diag->file;
+    const char *saved_source = s->diag->source;
+    ProgramUnit *decl_unit = unit_for_file(s, tmpl->decl_file);
+    if (decl_unit) diag_set_source(s->diag, decl_unit->file, decl_unit->source);
+
     /* The signature comes first: a call inside the body (recursion) needs it. */
     clone->type = func_type_from_params(s, clone->as.func.params,
                                         clone->as.func.ret_type, subst);
@@ -3060,6 +3106,7 @@ static Symbol *instantiate_func(Sema *s, Symbol *tmpl, Array *args, Type *owner_
     check_func_body(s, clone, subst);
     s->inst_depth--;
     s->cur_owner = saved_owner;
+    diag_set_source(s->diag, saved_file, saved_source);
 
     return sym;
 }
@@ -3733,10 +3780,13 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
 static void check_member_assign(Sema *s, ASTNode *node, Scope *scope) {
     ASTNode *target = node->as.member_assign.target;
     const char *member = node->as.member_assign.member;
-    /* A path target names the owner directly; any other target is a value
-       expression whose type is the owner. */
     Type *owner = NULL;
-    if (target && target->kind == AST_PATH) {
+    /* A `::` target names the owner type (`T::m = v`); any other target is a
+       value — a path like `v.m = x` or an expression — whose type is the
+       owner. A value target must resolve as a value: a local or parameter of
+       the same name as a type is still that local, and codegen needs the
+       target's own storage, not the type's. */
+    if (target && target->kind == AST_PATH && node->as.member_assign.is_static) {
         owner = resolve_type_node(s, target, scope);
     } else if (target) {
         owner = check_expr(s, target, scope);
@@ -3888,7 +3938,7 @@ static void check_stmt(Sema *s, ASTNode *node, Scope *scope) {
             }
             node->type = declared;
 
-            if (lookup_type_name(scope, node->as.bind.name))
+            if (lookup_type_name_own_unit(s, scope, node->as.bind.name))
                 sema_error(s, node->token,
                            "cannot reuse the type name '%s' as a variable", node->as.bind.name);
 
@@ -4465,6 +4515,7 @@ void sema_check(Sema *s, ASTNode *program, const char *path) {
     /* Imports are pushed ahead of the file that `use`s them, so a program is
        compiled after everything it depends on. */
     collect_types(s, program, import_dir);
+    main_unit->type_count = array_length(s->global->symbols);
     array_push(s->programs, &main_unit);
     if (s->had_error) return; /* a failed import is fatal */
 

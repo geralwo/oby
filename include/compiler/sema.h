@@ -11,6 +11,11 @@ typedef struct {
     ASTNode *program;
     const char *file;
     const char *source;
+    /* The number of global symbols when this unit's types finished
+       registering: the types this file (and its imports) can see. Files
+       loaded later — the script after the prelude — sit past this point, so
+       they are not part of this unit's view (`lookup_type_name_own_unit`). */
+    size_t type_count;
 } ProgramUnit;
 
 /* The semantic analysis (typecheck) pass.

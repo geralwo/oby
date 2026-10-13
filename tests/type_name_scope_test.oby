@@ -1,0 +1,64 @@
+// A script's type names must not disturb the prelude's own locals and
+// parameters: the prelude and the script share one global scope, so a binding
+// is only checked against the types its own unit can see.
+
+check = (int cond) {
+	print(int::to_str(1 / cond))
+}
+
+// Names the prelude uses as locals or parameters, declared as types here.
+t = type {
+	n = 0
+	::new = () -> t { return {} }
+}
+i = type {}
+j = type {}
+idx = type {}
+out = type {}
+c = type {}
+n = type {}
+x = type {}
+s = type {}
+l = type {}
+f = type {}
+v = type {}
+p = type {}
+k = type {}
+h = type {}
+acc = type {}
+keep = type {}
+start = type {}
+line = type {}
+count = type {}
+text = type {}
+
+a = t()
+a.n = 3
+a.n += 1
+check(a.n == 4)
+
+// The prelude's own bodies: a generic method's locals (`out`, `i`, `acc`) and
+// parameters (`f`, `keep`) keep their names when instantiated from here.
+xs = List<int>()
+xs.push(1)
+xs.push(2)
+doubled = xs.map((int e) -> int { return e * 2 })
+kept = xs.filter((int e) -> int { return e > 1 })
+total = xs.fold(0, (int sum, int e) -> int { return sum + e })
+check(doubled.at(0) == 2 and doubled.at(1) == 4)
+check(kept.length() == 1)
+check(total == 3)
+
+// A non-generic method's typed parameters (`s`) and a generic one's local (`c`).
+check("hello".slice(0, 2) == "he")
+words = List<String>()
+words.push("b")
+words.push("a")
+check(words.sorted().at(0) == "a")
+
+// A generic container's parameters (`k`, `v`) and locals (`i`).
+m = Map<String, int>()
+m.set("k", 7)
+check(m.get("k", 0) == 7)
+
+print("ok\n")

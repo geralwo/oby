@@ -641,9 +641,12 @@ warn.
 
 A binding may not reuse a **type** name — `int`, `String`, or a user type:
 `int int = 2` is an error (`cannot reuse the type name 'int' as a variable`),
-because it would hide the type. The one exception is a **receiver** parameter
-(`(vec2i) -> ...`), which binds the type's name on purpose. Member names are
-unaffected.
+because it would hide the type. The check looks at the types **the file can
+see** (its own declarations and the files it `use`s), so a binding in one file
+never collides with a type another file declares: the prelude's `local i` is
+not disturbed by a script that declares `i = type { ... }`. The one exception
+is a **receiver** parameter (`(vec2i) -> ...`), which binds the type's name on
+purpose. Member names are unaffected.
 
 A type name is not itself a value: using one in an expression — `x = int` — is
 an error (`'int' is a type, not a value`). It can still head a `::` path
