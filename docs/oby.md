@@ -156,7 +156,10 @@ error (`unknown global`). A type is not a value, so `$String` is rejected.
 `::` is a **static-access operator only**. There is no relative form: to name a
 static member you always write the full path (`Type::member`). Inside a type
 body, `::name = value` is a shorthand for declaring `Type::name = value` (see
-[§7](#7-statements)).
+[§7](#7-statements)). A `::` path and a type position both mean the **type**:
+inside a method, where the receiver is bound under the type's own name
+([§6](#6-functions)), `Counter::new(...)` and a `Counter` parameter type name
+the type, while `Counter.n` names the receiver.
 
 A segment in a **type** position may carry type arguments, `Name<...>` — that is
 how a generic type is written ([§4.7](#47-generic-types)):
@@ -717,12 +720,13 @@ vec2i::length2 = (vec2i) -> int {
 }
 ```
 
-Both forms reach the type's statics — `vec2i::new(...)` and `vec2i.x` work inside
-`(vec2i, int s) -> vec2i` just as they do with a named receiver — so the choice
-is style: the bare form keeps small arithmetic-like bodies short
-(`vec2i.x += b.x`), while naming the receiver (`(vec2i v)`) reads better once the
-body also constructs values, or when `v` says more than the type name. The
-prelude's `vec.oby` uses the bare form throughout ([`prelude.md`](prelude.md)).
+With the bare form the receiver is bound under the type's name, so the body
+reads `vec2i.x`; with a named receiver it reads `v.x`. Both reach the type's
+statics (`vec2i::new(...)`) — so the choice is style: the bare form keeps small
+arithmetic-like bodies short (`vec2i.x += b.x`), while naming the receiver
+(`(vec2i v)`) reads better once the body also constructs values, or when `v`
+says more than the type name. The prelude's `vec.oby` uses the bare form
+throughout ([`prelude.md`](prelude.md)).
 
 **Calling a method.** `value.method(args)` is sugar for
 `Type::method(value, args)`: when `value`'s type has a function member `method`
@@ -742,9 +746,12 @@ explicit `Type::method(value, args)` form always works.
 **Inside a method, a bare instance member is `self.name`.** A function member of
 a nominal `type { ... }` body gets the receiver as an implicit first parameter,
 named after the type: `bump = () { n += 1 }` means `self.n += 1`, and the
-receiver is also reachable by the type's name (`Counter.n`). The same method may
-be written out instead — `Counter::bump = (Counter c) { c.n += 1 }` — which is
-the only way to write one outside the type body.
+receiver is also reachable by the type's name (`Counter.n`). A parameter that
+names the owner's type is an ordinary parameter, so a method may take its own
+type: `add = (Counter other) { n += other.n }` is called `c.add(d)`. To write
+the receiver out instead, define the function as a static — `Counter::bump =
+(Counter c) { c.n += 1 }` — which works inside or outside the body and is
+still called `c.bump()`.
 
 ```
 Counter = type {

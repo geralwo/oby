@@ -1,0 +1,145 @@
+// Recursive types: a nominal type whose members refer to itself. A tree, a
+// linked list, a map of the enclosing type, and a generic self field. Methods
+// take the enclosing type as a parameter (the receiver stays implicit), name
+// the type for a generic instantiation (`Map<String, Doc>`), and name enum
+// items through it (`Doc::Kind::LEAF`) inside a switch.
+
+check = (int cond) {
+	print(int::to_str(1 / cond))
+}
+
+// --- a tree that builds itself and walks itself ---
+Node = type {
+	value = 0
+	Node[] children = []
+
+	::new = () -> Node { return {} }
+
+	add = (Node c) {
+		children.push(c)
+	}
+
+	sum = () -> int {
+		local total = value
+		for (local i = 0; i < children.length; i += 1) {
+			total += children[i].sum()
+		}
+		return total
+	}
+
+	build = (int depth) -> Node {
+		local n = Node()
+		n.value = depth
+		if depth > 0 {
+			n.add(build(depth - 1))
+			n.add(build(depth - 1))
+		}
+		return n
+	}
+}
+
+root = Node()
+tree = root.build(3)
+print("${tree.sum()}\n")
+check(tree.children.length == 2)
+check(tree.children[0].sum() == 4)
+
+// --- a linked list through a direct self field ---
+Link = type {
+	n = 0
+	Link next = null
+
+	::new = () -> Link { return {} }
+
+	length = () -> int {
+		local l = 1
+		local p = next
+		while p != null {
+			l += 1
+			p = p.next
+		}
+		return l
+	}
+}
+
+a = Link()
+b = Link()
+c = Link()
+a.n = 1
+b.n = 2
+c.n = 3
+a.next = b
+b.next = c
+check(a.length() == 3)
+print("${c.length()} ${a.next.next.n}\n")
+
+// --- the enclosing type named for a generic instantiation, and its enum ---
+Doc = type {
+	kind = 0
+	Map<String, Doc> members = null
+
+	::new = () -> Doc { return {} }
+
+	make_object = () {
+		kind = Doc::Kind::BRANCH
+		members = Map<String, Doc>::new()
+	}
+
+	set = (String key, Doc v) {
+		members.set(key, v)
+	}
+
+	get = (String key) -> Doc {
+		return members.get(key, null)
+	}
+
+	describe = () -> String {
+		switch kind {
+		case Doc::Kind::LEAF {
+			return "leaf"
+		}
+		case Doc::Kind::BRANCH {
+			return "branch"
+		}
+		}
+		return "?"
+	}
+}
+
+Doc::Kind = enum {
+	LEAF = 0
+	BRANCH = 1
+}
+
+d = Doc()
+check(d.describe() == "leaf")
+d.make_object()
+check(d.describe() == "branch")
+d.set("x", Doc())
+check(d.members.length() == 1)
+check(d.get("x").kind == Doc::Kind::LEAF)
+check(d.get("missing") == null)
+
+// --- a generic recursive type: a self-referential instance ---
+Box = type<T> {
+	T value = T()
+	Box<T> next = null
+
+	::new = () -> Box { return {} }
+
+	push = (T v) {
+		local tail = Box
+		while tail.next != null {
+			tail = tail.next
+		}
+		tail.next = Box<T>::new()
+		tail.next.value = v
+	}
+}
+
+xs = Box<int>()
+xs.push(7)
+xs.push(9)
+check(xs.next.value == 7)
+check(xs.next.next.value == 9)
+print("ok\n")

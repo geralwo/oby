@@ -24,11 +24,12 @@ print("${calls}\n")
 Bag = type {
 	int[] items = []
 
-	add = (Bag b, int x) {
+	// The receiver written out (a static), and an arity overload.
+	Bag::add = (Bag b, int x) {
 		b.items.push(x)
 	}
 
-	add = (Bag b, int x, int y) {
+	Bag::add = (Bag b, int x, int y) {
 		b.items.push(x)
 		b.items.push(y)
 	}

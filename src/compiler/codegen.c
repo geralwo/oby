@@ -23,6 +23,15 @@ typedef struct {
     Array *continues;/* positions of `continue` jumps, patched to the step (for) */
 } LoopEntry;
 
+/* One compiled `Function` per function literal: the same literal is reached
+   from several places (a method's default is applied by every `{}` literal of
+   its type), and its body must compile once — a body that constructs the type
+   again would otherwise recurse forever. */
+typedef struct {
+    ASTNode *node;
+    Function *fn;
+} FnCacheEntry;
+
 typedef struct {
     Sema        *sema;
     Arena       *arena;
@@ -36,6 +45,7 @@ typedef struct {
     size_t       locals_base;/* first index of the current function's locals */
     Array       *loops;      /* Array of LoopEntry (innermost last) */
     Array       *caps;       /* Array of Symbol*: the current function's upvalues */
+    Array       *fn_cache;   /* Array of FnCacheEntry: literal -> compiled function */
 } Codegen;
 
 /* Bytes a value of `node`'s type occupies. */
@@ -323,9 +333,12 @@ static void gen_path_to(Codegen *cg, ASTNode *node, size_t dest) {
     if (n == 0) { emit(cg, INSTR_ABC(OP_LOADNIL, dest, 0, 0)); return; }
 
     Symbol *first = *(Symbol **)array_get(syms, 0);
+    Symbol *last = *(Symbol **)array_get(syms, n - 1);
 
-    if (n == 1 || first->kind == SYM_TYPE) {
-        Symbol *last = *(Symbol **)array_get(syms, n - 1);
+    /* A path that begins at a type (`T::m`), or that ends at a static, a
+       constant or an enum item (`v::static_fn`, `ns::Enum::ITEM`), names
+       storage that is not part of any instance. */
+    if (n == 1 || first->kind == SYM_TYPE || last->has_const || last->is_static) {
         gen_symbol_to(cg, last, dest);
         return;
     }
@@ -926,9 +939,15 @@ static size_t gen_expr(Codegen *cg, ASTNode *node) {
 /* ------------------------------------------------------------------ */
 
 static Function *gen_function(Codegen *cg, ASTNode *func, const char *name) {
+    for (size_t i = 0; i < array_length(cg->fn_cache); i++) {
+        FnCacheEntry *e = (FnCacheEntry *)array_get(cg->fn_cache, i);
+        if (e->node == func) return e->fn;
+    }
     Function *fn = (Function *)malloc(sizeof(Function));
     function_init(fn, name);
     array_push(cg->functions, &fn);
+    FnCacheEntry entry = { func, fn };
+    array_push(cg->fn_cache, &entry);   /* before the body: a self-constructing body finds this entry */
 
     /* Captured state: give each upvalue a fixed byte range so the body (and the
        creation site) can agree on where it lives. */
@@ -1430,6 +1449,7 @@ CompiledProgram *codegen_run(Sema *sema, Arena *arena) {
     cg.locals_base = 0;
     cg.loops = array_new(sizeof(LoopEntry));
     cg.caps = NULL;
+    cg.fn_cache = array_new(sizeof(FnCacheEntry));
 
     Function *main = (Function *)malloc(sizeof(Function));
     function_init(main, "main");

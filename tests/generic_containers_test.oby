@@ -22,12 +22,12 @@ Box = type<T> {
 	push = (T x) { items.push(x) }
 	pop = () -> T { return items.pop() }
 
-	// The receiver written out, and an arity overload.
-	add = (Box b, T x) {
+	// The receiver written out (a static), and an arity overload.
+	Box::add = (Box b, T x) {
 		b.items.push(x)
 	}
 
-	add = (Box b, T x, T y) {
+	Box::add = (Box b, T x, T y) {
 		b.items.push(x)
 		b.items.push(y)
 	}

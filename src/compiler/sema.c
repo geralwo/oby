@@ -389,7 +389,7 @@ static bool source_exists(const char *path) {
 /* Type resolution                                                    */
 /* ------------------------------------------------------------------ */
 
-static Type *resolve_path(Sema *s, ASTNode *node, Scope *scope);
+static Type *resolve_path(Sema *s, ASTNode *node, Scope *scope, bool type_pos);
 static Symbol *lookup_type_name(Scope *scope, const char *name);
 
 /* Inside a method, a bare name that names one of the receiver's members means
@@ -547,7 +547,7 @@ static void note_capture(Sema *s, Symbol *sym) {
 
 static Type *resolve_type_node(Sema *s, ASTNode *node, Scope *scope) {
     if (!node) return s->types.void_type;
-    if (node->kind == AST_PATH) return resolve_path(s, node, scope);
+    if (node->kind == AST_PATH) return resolve_path(s, node, scope, true);
     if (node->kind == AST_ARRAY_TYPE) {
         Type *elem = resolve_type_node(s, node->as.array_type.element, scope);
         size_t len = node->as.array_type.has_length ? node->as.array_type.length : 0;
@@ -569,7 +569,7 @@ static Type *resolve_type_node(Sema *s, ASTNode *node, Scope *scope) {
     return s->types.unknown;
 }
 
-static Type *resolve_path(Sema *s, ASTNode *node, Scope *scope) {
+static Type *resolve_path(Sema *s, ASTNode *node, Scope *scope, bool type_pos) {
     Array *parts = node->as.path.parts;
     size_t n = array_length(parts);
     if (n == 0) return s->types.unknown;
@@ -585,6 +585,21 @@ static Type *resolve_path(Sema *s, ASTNode *node, Scope *scope) {
     /* `$name` is an explicit global: it resolves in the global scope only. */
     Symbol *sym = node->as.path.is_global ? scope_lookup_local(s->global, first->name)
                                           : scope_lookup(scope, first->name);
+    /* A type name wins over a value of the same name: the only collision is a
+       method's implicit receiver, named after its type. A type is meant in
+       type position (`(Foo x)`, `Map<String, Foo>`) and in a `::` path
+       (`Json::Kind::NULL`, `Json::of_int`) — neither can address the
+       receiver — so the receiver cannot shadow the type there. A `.` or a
+       bare name still names the receiver, which is how a method body reaches
+       it (`return vec2i`, `vec2i.x`). */
+    if (!node->as.path.is_global) {
+        bool wants_type = type_pos ||
+                          (n >= 2 && ((PathSegment *)array_get(parts, 1))->is_static);
+        if (wants_type) {
+            Symbol *ty = lookup_type_name(scope, first->name);
+            if (ty) sym = ty;
+        }
+    }
     if (sym && node->as.path.is_global && sym->kind == SYM_TYPE) {
         sema_error(s, node->token, "'%s' is a type, and '$' names a global value",
                    first->name);
@@ -1253,14 +1268,15 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
 /* Phase A1: register functions and members                           */
 /* ------------------------------------------------------------------ */
 
-/* True when `p` is written as the receiver (`(T t)` or just `(T)`). */
-static bool param_names_owner(ASTNode *p, Type *owner) {
+/* True when `p` is written as the receiver: a lone name that is the owner's
+   own name, `(T)`. A *named* parameter of the owner's type is an ordinary
+   parameter (`add = (T other)`), and the receiver stays implicit — a method
+   can take its own type. A method written outside the body with the receiver
+   named is a static (`T::m = (T c, ...)`). */
+static bool param_is_receiver(ASTNode *p, Type *owner) {
     const char *decl = owner_decl_name(owner);
-    if (!p || !p->as.param.type || !decl) return false;
-    ASTNode *t = p->as.param.type;
-    if (t->kind != AST_PATH || array_length(t->as.path.parts) != 1) return false;
-    PathSegment *seg = (PathSegment *)array_get(t->as.path.parts, 0);
-    return strcmp(seg->name, decl) == 0;
+    if (!p || !decl || p->as.param.type || !p->as.param.name) return false;
+    return strcmp(p->as.param.name, decl) == 0;
 }
 
 /* A nominal type's instance function members are **methods**: each gets the
@@ -1288,7 +1304,7 @@ static void add_implicit_receivers(Sema *s, ASTNode *table, Type *owner) {
         if (is_static || !value || value->kind != AST_FUNC_LITERAL) continue;
         Array *params = value->as.func.params;
         if (array_length(params) > 0 &&
-            param_names_owner(*(ASTNode **)array_get(params, 0), owner))
+            param_is_receiver(*(ASTNode **)array_get(params, 0), owner))
             continue;   /* the receiver is written out */
         ASTNode *self = ast_node_new(s->arena, AST_PARAM, field->token);
         self->as.param.type = NULL;
@@ -1979,6 +1995,12 @@ static Type *resolve_call_overload(Sema *s, ASTNode *callee, Array *args,
        A packed type is the exception: `T()` with no matching `::new` is its
        intrinsic zero value. */
     Symbol *callee_sym = resolve_path_symbol(parts, n, scope);
+    /* A bare name that is a type is a constructor (`Node()`), even inside the
+       type's own methods, where the receiver has the same name. */
+    if (n == 1 && !callee->as.path.is_global && !first->type_args) {
+        Symbol *ty = lookup_type_name(scope, first->name);
+        if (ty) callee_sym = ty;
+    }
     Type *ctor_owner = inst
                            ? inst
                            : ((callee_sym && callee_sym->kind == SYM_TYPE) ? callee_sym->type
@@ -2763,8 +2785,10 @@ static Array *resolve_type_arg_list(Sema *s, const char *what, Array *param_name
         if (arg && arg->kind == AST_PATH && array_length(arg->as.path.parts) == 1) {
             PathSegment *seg0 = (PathSegment *)array_get(arg->as.path.parts, 0);
             if (!seg0->type_args) {
-                Symbol *asym = scope_lookup(scope, seg0->name);
-                if (!asym || asym->kind != SYM_TYPE) {
+                /* A type argument names a type, so a type wins over a value of
+                   the same name (the enclosing method's receiver). */
+                Symbol *asym = lookup_type_name(scope, seg0->name);
+                if (!asym) {
                     const char *pname = (param_names && i < array_length(param_names))
                                             ? *(char **)array_get(param_names, i)
                                             : "T";
@@ -3364,7 +3388,7 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
         }
 
         case AST_PATH: {
-            Type *t = resolve_path(s, node, scope);
+            Type *t = resolve_path(s, node, scope, false);
             /* A lone type name is not a value: it is only meaningful in a type,
                as a constructor callee (`T()`), or followed by `::member`. */
             if (node->sym && node->sym->kind == SYM_TYPE &&
