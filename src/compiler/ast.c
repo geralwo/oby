@@ -326,6 +326,7 @@ ASTNode *ast_clone(Arena *arena, ASTNode *node) {
 
 typedef struct {
     size_t violations;
+    bool report;         /* print each violation to stderr */
 } AstCheck;
 
 static void validate_node(AstCheck *v, const ASTNode *node);
@@ -336,8 +337,9 @@ static void v_report(AstCheck *v, const ASTNode *node, const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
-    fprintf(stderr, "ast_validate: line %d: %s: %s\n",
-            node->token.line, ast_kind_name((int)node->kind), msg);
+    if (v->report)
+        fprintf(stderr, "ast_validate: line %d: %s: %s\n",
+                node->token.line, ast_kind_name((int)node->kind), msg);
     v->violations++;
 }
 
@@ -695,8 +697,17 @@ static void validate_node(AstCheck *v, const ASTNode *node) {
     }
 }
 
-size_t ast_validate(const ASTNode *node) {
+static size_t validate_impl(const ASTNode *node, bool report) {
     AstCheck v = { 0 };
+    v.report = report;
     validate_node(&v, node);
     return v.violations;
+}
+
+size_t ast_validate(const ASTNode *node) {
+    return validate_impl(node, true);
+}
+
+size_t ast_validate_quiet(const ASTNode *node) {
+    return validate_impl(node, false);
 }

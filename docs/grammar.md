@@ -126,7 +126,9 @@ Notes:
 
 `T[]` is a growable array, `T[N]` a fixed one. A parenthesised function type
 takes the suffixes any type does, so `((int) -> int)[]` is an array of
-functions. A `Name<>` (empty type-argument list) is an error.
+functions. A `Name<>` (empty type-argument list) is an error, and so is a
+list with a missing argument (`Name<int, >`); a function type needs a result
+(`(int) ->` alone is not a type).
 
 ### Expressions
 

@@ -5,6 +5,11 @@ Alpha = type {
 	String s
 }
 
+// A field that is not a member form at all.
+Delta = type {
+	x
+}
+
 // The declared type is checked against the value.
 Beta = type {
 	int n = "not an int"

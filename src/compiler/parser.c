@@ -272,7 +272,15 @@ static void parse_type_args(Parser *p, PathSegment *seg) {
     } else if (!check(p, TOKEN_EOF)) {
         for (;;) {
             ASTNode *arg = parse_type_ref(p);
-            if (arg) array_push(args, &arg);
+            if (!arg) {
+                /* `Name<, ...>` or `Name<int, >`: a comma with no argument
+                   after it. Silently reading a shorter list would invent a
+                   type the source never named. */
+                if (!check(p, TOKEN_EOF))
+                    parser_report(p, p->current, "expected a type argument");
+                break;
+            }
+            array_push(args, &arg);
             if (!match(p, TOKEN_COMMA)) break;
         }
     }
@@ -567,7 +575,19 @@ static ASTNode *parse_primary(Parser *p) {
             int before = p->diag ? p->diag->error_count : 0;
             p->in_table_stmt = true;
             ASTNode *field = parse_stmt(p);
-            if (field) array_push(node->as.table.fields, &field);
+            if (field) {
+                /* A table body holds member forms only (`docs/grammar.md`):
+                   a bare expression or a statement used to be passed on for
+                   sema to complain about; it is a parse mistake. */
+                if (field->kind == AST_ASSIGN || field->kind == AST_BIND ||
+                    field->kind == AST_MEMBER_ASSIGN) {
+                    array_push(node->as.table.fields, &field);
+                } else {
+                    parser_report(p, field->token,
+                                  "expected 'name = value' or 'Type name = value' "
+                                  "in a table member");
+                }
+            }
             if (p->diag && p->diag->error_count > before) synchronize(p);
             skip_terminators(p);
         }
@@ -1442,8 +1462,16 @@ static ASTNode *parse_type_ref(Parser *p) {
             ASTNode *inner = *(ASTNode **)array_get(node->as.func_type.params, 0);
             return parse_type_suffix(p, inner);
         }
-        expect(p, TOKEN_ARROW, "before the function type's return type");
+        bool had_arrow = match(p, TOKEN_ARROW);
+        if (!had_arrow)
+            parser_report(p, p->current,
+                          "expected '->' before the function type's return type, found %s",
+                          token_kind_name(p->current.kind));
         node->as.func_type.ret = parse_type_ref(p);
+        /* A function type without a result is not a type: `(int) -> >`
+           used to keep a node with no return type. */
+        if (had_arrow && !node->as.func_type.ret)
+            parser_report(p, p->current, "expected a return type after '->'");
         return node;
     }
 

@@ -272,6 +272,10 @@ ASTNode *ast_node_new(Arena *arena, NodeType type, Token token);
    parse corpus after every error-free parse. */
 size_t ast_validate(const ASTNode *node);
 
+/* The same check without printing, for callers that only need the count
+   (the parser fuzzer shrinks a failing input with it). */
+size_t ast_validate_quiet(const ASTNode *node);
+
 /* A deep copy of `node` (children included) in `arena`. Sema's annotations are
    not carried over — `type`/`sym`, a path's `syms`, a function literal's
    `upvalues` and `func_id` start clear — so the copy can be checked

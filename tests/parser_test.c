@@ -150,6 +150,10 @@ int main(void) {
         "tests/parse/terminators.oby",
         /* A malformed number is one lexer error. */
         "tests/parse/malformed_number.oby",
+        /* Slice 6, found by the fuzzer: a table body holds member forms, and
+           a type-argument list cannot drop an argument. */
+        "tests/parse/table_non_member.oby",
+        "tests/parse/type_args_hole.oby",
     };
     size_t n = sizeof cases / sizeof cases[0];
     for (size_t i = 0; i < n; i++) run_case(cases[i]);
