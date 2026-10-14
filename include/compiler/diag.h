@@ -57,6 +57,11 @@ void diag_pop_include(Diagnostics *d);
 void diag_error(Diagnostics *d, Token tok, const char *fmt, ...);
 void diag_warning(Diagnostics *d, Token tok, const char *fmt, ...);
 
+/* A context line under the diagnostic it follows: `note: <text> (file:line)`.
+   In capture mode it is folded into the preceding entry's message, so
+   structured consumers (the language server) keep the context. */
+void diag_note(Diagnostics *d, const char *file, int line, const char *fmt, ...);
+
 /* Print a one-line summary if any diagnostics were emitted. */
 void diag_summary(Diagnostics *d);
 

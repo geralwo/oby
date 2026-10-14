@@ -92,6 +92,12 @@ struct Type {
     const char *src_source;
     bool is_template;
     Token decl_tok;     /* the declaration's name token, for tooling; zeroed = unknown */
+    /* instance: where it was instantiated. The body check can be deferred
+       (`pending_insts`), so the use site has to travel with the type — an
+       error in the body is reported there, with the body as a note. */
+    Token use_tok;
+    const char *use_file;
+    const char *use_source;
 };
 
 /* Owns the built-in types. User types are interned through the same arena. */

@@ -144,6 +144,27 @@ void diag_warning(Diagnostics *d, Token tok, const char *fmt, ...) {
     va_end(ap);
 }
 
+void diag_note(Diagnostics *d, const char *file, int line, const char *fmt, ...) {
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+
+    if (d->capturing) {
+        /* Fold it into the entry it follows, so structured consumers keep the
+           context without a new severity level. */
+        if (d->entries && array_length(d->entries) > 0) {
+            DiagEntry *e = (DiagEntry *)array_back(d->entries);
+            size_t used = strlen(e->message);
+            snprintf(e->message + used, sizeof e->message - used,
+                     " [note: %s at %s:%d]", buf, file ? file : "<input>", line);
+        }
+        return;
+    }
+    fprintf(stderr, "  note: %s (%s:%d)\n", buf, file ? file : "<input>", line);
+}
+
 void diag_summary(Diagnostics *d) {
     if (d->capturing) return;
     if (d->error_count == 0 && d->warning_count == 0) return;

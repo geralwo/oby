@@ -65,13 +65,47 @@ static Symbol *resolve_generic_call(Sema *s, Symbol *tmpl, Array *written_args,
                                     Type **arg_types, size_t argc,
                                     Scope *scope, Token at, Type *owner_inst);
 
+/* One instantiated body being checked: where the instantiation was asked for,
+   so an error in the body can be reported there. */
+typedef struct {
+    Token tok;
+    const char *file;
+    const char *source;
+    const char *name;   /* display name of the instance, for the note */
+} InstFrame;
+
+/* Report through the diag, but inside an instantiated body an error belongs to
+   the use site: report it at the outermost frame's token and keep the body's
+   own position as a context note — the generic's file is context, not the
+   location. */
+static void sema_report(Sema *s, int severity, Token tok, const char *msg) {
+    size_t n = s->inst_frames ? array_length(s->inst_frames) : 0;
+    InstFrame *outer = n ? (InstFrame *)array_get(s->inst_frames, 0) : NULL;
+    if (outer && outer->file) {
+        InstFrame *inner = (InstFrame *)array_back(s->inst_frames);
+        const char *body_file = s->diag->file;
+        int body_line = tok.line;
+        const char *saved_file = s->diag->file;
+        const char *saved_source = s->diag->source;
+        diag_set_source(s->diag, outer->file, outer->source);
+        if (severity == 1) diag_error(s->diag, outer->tok, "%s", msg);
+        else diag_warning(s->diag, outer->tok, "%s", msg);
+        diag_set_source(s->diag, saved_file, saved_source);
+        diag_note(s->diag, body_file, body_line, "in '%s'",
+                  inner && inner->name ? inner->name : "?");
+        return;
+    }
+    if (severity == 1) diag_error(s->diag, tok, "%s", msg);
+    else diag_warning(s->diag, tok, "%s", msg);
+}
+
 static void sema_error(Sema *s, Token tok, const char *fmt, ...) {
     char buf[512];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    diag_error(s->diag, tok, "%s", buf);
+    sema_report(s, 1, tok, buf);
     s->had_error = true;
 }
 
@@ -81,7 +115,7 @@ static void sema_warning(Sema *s, Token tok, const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    diag_warning(s->diag, tok, "%s", buf);
+    sema_report(s, 2, tok, buf);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2781,10 +2815,13 @@ static void check_instance_body(Sema *s, Type *tmpl, Type *inst) {
     const char *saved_source = s->diag->source;
     if (tmpl->src_file) diag_set_source(s->diag, tmpl->src_file, tmpl->src_source);
 
+    InstFrame frame = { inst->use_tok, inst->use_file, inst->use_source, inst->name };
     s->inst_depth++;
+    array_push(s->inst_frames, &frame);
     add_implicit_receivers(s, body, inst);
     collect_table_members(s, body, inst, subst);
     check_table(s, body, inst, subst);
+    array_pop(s->inst_frames, NULL);
     s->inst_depth--;
 
     if (tmpl->src_file) diag_set_source(s->diag, saved_file, saved_source);
@@ -2815,6 +2852,11 @@ static Type *instantiate_template(Sema *s, Type *tmpl, Array *args, Token at) {
 
     Type *inst = type_instance(&s->types, tmpl, args, name);
     if (!inst) return s->types.unknown;
+    /* Remember where it was created: the body check may be deferred, long
+       after the use site's source has been swapped out. */
+    inst->use_tok = at;
+    inst->use_file = s->diag->file;
+    inst->use_source = s->diag->source;
 
     /* While definitions are still being registered the body has to wait: it
        may name a global declared later in the program. */
@@ -3124,8 +3166,13 @@ static Symbol *instantiate_func(Sema *s, Symbol *tmpl, Array *args, Type *owner_
        so bare sibling names mean the receiver's members. */
     Type *saved_owner = s->cur_owner;
     if (owner_inst) s->cur_owner = owner_inst;
+    /* `saved_file`/`saved_source` are the use site's: a body error is reported
+       there, with the body as a note. */
+    InstFrame frame = { at, saved_file, saved_source, name };
     s->inst_depth++;
+    array_push(s->inst_frames, &frame);
     check_func_body(s, clone, subst);
+    array_pop(s->inst_frames, NULL);
     s->inst_depth--;
     s->cur_owner = saved_owner;
     diag_set_source(s->diag, saved_file, saved_source);
@@ -4371,6 +4418,7 @@ void sema_init(Sema *s, Arena *arena, Diagnostics *diag) {
     s->func_stack = arena_array_new(s->arena, sizeof(ASTNode *));
     s->field_enclosing = NULL;
     s->inst_depth = 0;
+    s->inst_frames = arena_array_new(s->arena, sizeof(InstFrame));
     s->defer_inst = false;
     s->pending_insts = arena_array_new(s->arena, sizeof(Type *));
     /* `extern` names are resolved against the native registry, so make sure

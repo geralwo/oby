@@ -53,6 +53,7 @@ typedef struct {
     Type *cur_owner;        /* type whose member function body is being checked */
     Symbol *cur_receiver;   /* that method's receiver parameter, or NULL */
     int inst_depth;         /* >0 while checking an instantiated generic body */
+    Array *inst_frames;     /* Array of InstFrame: bodies being checked, innermost last */
     bool defer_inst;        /* while registering: instances queue for checking */
     Array *pending_insts;   /* Array of Type* whose body has not been checked */
     SourceReadFn read_source; /* optional `use` lookup (NULL: embedded + disk) */

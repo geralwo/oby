@@ -574,13 +574,15 @@ replaced by its argument, and compiled concretely. So:
   `Box<String>::count` are separate globals, and `::new = () -> Box { ... }`
   builds that instantiation only;
 - a body is checked **when it is instantiated**, so a body that holds for one
-  argument and not another is an error only where it is wrong, reported on the
-  line inside the template:
+  argument and not another is an error only where it is wrong. The error is
+  reported **at the instantiation site**, with the line inside the template as
+  a note:
 
 ```
 Opt = type<T> { T v = null }    // `null` fits String (tagged), not int
 Opt<String> s = {}
 Opt<int> i = {}                 // error: cannot bind 'null' to 'int'
+                                //   note: in 'Opt<int>' (src.oby:1)
 ```
 
 **Inside the body** the type's own name means *this* instantiation (a return
@@ -594,7 +596,9 @@ Notes:
   `Map<String, vec2i>` — `>>` closes two nested lists.
 - A body may use whatever its parameters offer (`xs[i] < x`, `k == key`,
   `x.burn()`); using a type the body does not hold for is an error at that
-  instantiation. There are no bounds to declare yet.
+  instantiation — the whole body is checked there, so it is an error even if
+  the offending member is never called (`List<object>` fails at
+  `List<object>()`, not at `sort`). There are no bounds to declare yet.
 - A member of a parameter type needs a default valid for **every** argument, so
   container members are arrays (`T[] items = []`), which work for all `T`.
 - Instantiation is capped (64 levels of nesting), so a type whose arguments grow
@@ -857,7 +861,8 @@ pick<int>(9)     // ok
 
 Like a generic type, each instantiation is its own function: the body is checked
 with the parameters replaced, so a body that holds for one argument and not
-another fails only where it is wrong
+another fails only where it is wrong — reported at the call that instantiated
+it, with the body as a note
 (`scale = <T>(T x, int n) -> T { return x * n }` works for `int` and is an error
 for `String`), and a generic function may call itself. A generic function is a
 **template, not a value**: naming it without a call is an error, and it cannot
