@@ -9,6 +9,9 @@
 /* Array flags */
 #define ARRAY_F_FIXED     (1u << 0)  /* Fixed-size: cannot grow or shrink */
 #define ARRAY_F_OWNED     (1u << 1)  /* Owns the buffer (can free it) */
+/* Bit 2 is the String's constant marker, which lives in its embedded view's
+   flags word (`STRING_F_CONST`, core/string.h). */
+#define ARRAY_F_READONLY  (1u << 3)  /* A borrowed buffer: elements cannot be written */
 
 /* Array structure */
 typedef struct {

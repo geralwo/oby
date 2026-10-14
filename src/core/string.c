@@ -10,10 +10,12 @@ static size_t calculate_hash(const char *data, size_t length) {
     return hash;
 }
 
-/* Point the embedded view at `bytes`. `array_init` leaves `flags` 0, so the
-   view does not own the bytes and cannot grow. */
+/* Point the embedded view at `bytes`. The view does not own the bytes, cannot
+   grow, and marks itself read-only: a write through `s.buffer[i] = x` must
+   fail (the bytes are the String's, and its cached hash depends on them). */
 static void init_view(String *str, char *bytes) {
     array_init(&str->view, 1);
+    str->view.flags |= ARRAY_F_READONLY;
     str->view.buffer = bytes;
     str->view.capacity = str->length;
     array_set_length(&str->view, str->length);

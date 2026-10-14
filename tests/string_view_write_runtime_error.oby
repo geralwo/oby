@@ -1,0 +1,5 @@
+// A view of a string is read-only: writing through `s.buffer[i] = x` would
+// change the bytes behind the cached hash (`docs/string.md`, issue 14).
+s = "abc"
+s.buffer[0] = 65
+print("${s}\n")

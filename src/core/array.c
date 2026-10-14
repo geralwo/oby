@@ -57,7 +57,7 @@ int array_reserve(Array *arr, size_t new_capacity) {
         return 0;  /* Already sufficient capacity */
     }
     
-    if (arr->flags & ARRAY_F_FIXED) {
+    if (arr->flags & (ARRAY_F_FIXED | ARRAY_F_READONLY)) {
         return -1;  /* Cannot resize fixed-size arrays */
     }
     
@@ -81,7 +81,7 @@ int array_shrink_to_fit(Array *arr) {
         return 0;
     }
     
-    if (arr->flags & ARRAY_F_FIXED) {
+    if (arr->flags & (ARRAY_F_FIXED | ARRAY_F_READONLY)) {
         return 0;  /* Cannot shrink fixed-size arrays */
     }
     
@@ -108,6 +108,8 @@ void *array_data(const Array *arr) {
 int array_set(Array *arr, size_t index, const void *value) {
     assert(arr != NULL);
     assert(index < arr->length);
+    if (arr->flags & ARRAY_F_READONLY)
+        return -1;   /* the bytes belong to a String, not to this array */
     memcpy((char *)arr->buffer + (index * arr->size_of_element), value, arr->size_of_element);
     return 0;
 }
@@ -115,7 +117,7 @@ int array_set(Array *arr, size_t index, const void *value) {
 int array_push(Array *arr, const void *value) {
     assert(arr != NULL);
     if (arr->length == arr->capacity) {
-        if (arr->flags & ARRAY_F_FIXED) {
+        if (arr->flags & (ARRAY_F_FIXED | ARRAY_F_READONLY)) {
             return -1;  /* Cannot grow fixed-size arrays */
         }
         size_t new_capacity = arr->capacity ? arr->capacity * 2 : 4;
@@ -147,7 +149,7 @@ int array_insert(Array *arr, size_t index, const void *value) {
     
     if (arr->length == arr->capacity) {
         size_t new_capacity = arr->capacity ? arr->capacity * 2 : 4;
-        if (arr->flags & ARRAY_F_FIXED) {
+        if (arr->flags & (ARRAY_F_FIXED | ARRAY_F_READONLY)) {
             return -1;  /* Cannot grow fixed-size arrays */
         }
         if (array_reserve(arr, new_capacity) != 0) {
@@ -194,7 +196,7 @@ int array_append(Array *arr, const void *values, size_t count) {
         while (new_capacity < needed) {
             new_capacity *= 2;
         }
-        if (arr->flags & ARRAY_F_FIXED) {
+        if (arr->flags & (ARRAY_F_FIXED | ARRAY_F_READONLY)) {
             return -1;  /* Cannot grow fixed-size arrays */
         }
         if (array_reserve(arr, new_capacity) != 0) {
@@ -254,6 +256,7 @@ void array_swap(Array *arr, size_t i, size_t j) {
     assert(arr != NULL);
     assert(i < arr->length);
     assert(j < arr->length);
+    if (arr->flags & ARRAY_F_READONLY) return;
     
     if (i == j) {
         return;

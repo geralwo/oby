@@ -750,6 +750,11 @@ int vm_run(VM *vm, Function *program) {
                     return 1;
                 }
                 Array *arr = v.as.arr;
+                if (arr->flags & ARRAY_F_READONLY) {
+                    fprintf(stderr,
+                            "vm error: cannot write a string's bytes through its view\n");
+                    return 1;
+                }
                 int32_t i = *(const int32_t *)(vm->stack + f->base + OP_B(ins));
                 if (i < 0 || (size_t)i >= arr->length) {
                     fprintf(stderr, "vm error: index %d out of bounds (length %zu)\n",

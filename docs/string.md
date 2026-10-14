@@ -25,7 +25,7 @@ the bytes and the view together.
 
 ## Design Philosophy
 
-1.  **Immutability**: OBY strings are treated as immutable. Once created, they are not modified — the cached hash and hash-table keys depend on it.
+1.  **Immutability**: OBY strings are treated as immutable. Once created, they are not modified — the cached hash and hash-table keys depend on it. A write through a view (`s.buffer[i] = x`) is therefore a runtime error, not a silent change of the bytes.
 2.  **Performance**: By storing the length and hash, we avoid repeated `strlen()` or re-hashing calls during VM execution, and one allocation keeps a string's bytes next to its header.
 3.  **Ownership**: The `String` owns its bytes and its view; one `free` releases everything. A script frees what it builds with `object::free`; a string in a function's constant pool (a literal) is program-owned and ignored by `object::free`.
 
