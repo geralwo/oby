@@ -2061,10 +2061,38 @@ static Symbol *pick_overload(Sema *s, Array *cands, Array *args, Type **arg_type
     return NULL;
 }
 
+/* Record the resolved symbol of every part of a call's callee, the way a value
+   path records them (`resolve_path`): a call resolves the chain itself, and
+   the language server colours and follows each name from what is recorded.
+   Only a chain resolved to its end is kept, so a partial answer never looks
+   like a resolved one. */
+static void record_callee_syms(Sema *s, ASTNode *callee, Scope *scope) {
+    if (!callee || callee->kind != AST_PATH || callee->sema.syms) return;
+    Array *parts = callee->as.path.parts;
+    size_t n = array_length(parts);
+    if (n == 0) return;
+
+    PathSegment *first = (PathSegment *)array_get(parts, 0);
+    Symbol *sym = callee->as.path.is_global
+                      ? scope_lookup_local(s->global, first->name)
+                      : scope_lookup(scope, first->name);
+    Array *syms = arena_array_new(s->arena, sizeof(Symbol *));
+    for (size_t i = 0; i < n && sym; i++) {
+        array_push(syms, &sym);
+        if (i + 1 < n) {
+            PathSegment *next = (PathSegment *)array_get(parts, i + 1);
+            if (!sym->type || !sym->type->members) { sym = NULL; break; }
+            sym = scope_lookup_local(sym->type->members, next->name);
+        }
+    }
+    if (sym) callee->sema.syms = syms;
+}
+
 /* Pick the overload of a called path that matches the argument types.
    `T(args)` is sugar for `T::new(args)` when the callee names a type. */
 static Type *resolve_call_overload(Sema *s, ASTNode *callee, Array *args,
                                    Type **arg_types, size_t argc, Scope *scope) {
+    record_callee_syms(s, callee, scope);
     Array *parts = callee->as.path.parts;
     size_t n = array_length(parts);
     if (n == 0) return NULL;

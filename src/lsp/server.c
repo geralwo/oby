@@ -701,6 +701,12 @@ static void handle_initialize(LspServer *s, const char *id, size_t id_len,
                  "\"definitionProvider\":true,"
                  "\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]},"
                  "\"documentSymbolProvider\":true,"
+                 "\"semanticTokensProvider\":{\"legend\":{"
+                 "\"tokenTypes\":[\"type\",\"parameter\",\"variable\",\"property\","
+                 "\"function\",\"method\",\"enumMember\"],"
+                 "\"tokenModifiers\":[\"declaration\",\"static\",\"readonly\","
+                 "\"defaultLibrary\"]},"
+                 "\"full\":true},"
                  "\"positionEncoding\":\"%s\"},"
                  "\"serverInfo\":{\"name\":\"oby\",\"version\":\"%s\"}}}",
                  (int)id_len, id, s->encoding, oby_version_str);
@@ -1295,6 +1301,270 @@ static void handle_document_symbols(LspServer *s, const char *id, size_t id_len,
     json_buf_free(&out);
 }
 
+/* ------------------------------------------------------------------ */
+/* Semantic tokens                                                    */
+/* ------------------------------------------------------------------ */
+
+/* Indices into the legend `handle_initialize` advertises: the wire carries
+   them, so the order is the contract. */
+enum {
+    SEM_TYPE,
+    SEM_PARAMETER,
+    SEM_VARIABLE,
+    SEM_PROPERTY,
+    SEM_FUNCTION,
+    SEM_METHOD,
+    SEM_ENUM_MEMBER
+};
+
+#define SEM_MOD_DECLARATION (1u << 0)
+#define SEM_MOD_STATIC      (1u << 1)
+#define SEM_MOD_DEFAULT_LIB (1u << 3)   /* bit 2, `readonly`, is unused so far */
+
+typedef struct {
+    size_t start;      /* byte offsets into the document */
+    size_t end;
+    int type;
+    unsigned mods;
+} SemToken;
+
+typedef struct {
+    LspDocument *doc;
+    Array *tokens;     /* SemToken */
+} SemPass;
+
+/* Where `sym` was declared, when that is known: the same sources
+   `lsp_target_decl_token` reads. */
+static bool sem_decl_token(Symbol *sym, Token *out) {
+    if (!sym) return false;
+    if (sym->decl) { *out = sym->decl->token; return true; }
+    if (sym->decl_tok.start) { *out = sym->decl_tok; return true; }
+    if (sym->type && sym->type->decl_tok.start) { *out = sym->type->decl_tok; return true; }
+    return false;
+}
+
+/* The token type a resolved symbol gets; -1 to leave the token to the
+   grammar. */
+static int sem_sym_type(Symbol *sym) {
+    if (!sym) return -1;
+    switch (sym->kind) {
+        case SYM_TYPE:  return SEM_TYPE;
+        case SYM_FUNC:  return SEM_FUNCTION;
+        case SYM_VALUE: return SEM_VARIABLE;
+        case SYM_MEMBER:
+            if (sym->is_enum_item) return SEM_ENUM_MEMBER;
+            return (sym->type && sym->type->kind == TYPE_FUNC) ? SEM_METHOD
+                                                               : SEM_PROPERTY;
+        default:        return -1;
+    }
+}
+
+/* The modifiers a symbol reference earns: `static` from the syntax,
+   `defaultLibrary` when its declaration is another buffer (the prelude, an
+   import) or when it has no declaration token at all (a builtin like `int`)
+   — the signal a grammar cannot produce. */
+static unsigned sem_sym_mods(LspDocument *doc, Symbol *sym, bool is_static) {
+    unsigned mods = is_static ? SEM_MOD_STATIC : 0;
+    Token decl;
+    if (!sem_decl_token(sym, &decl) ||
+        !lsp_token_in_source(doc->source, doc->source_len, decl))
+        mods |= SEM_MOD_DEFAULT_LIB;
+    return mods;
+}
+
+/* True when this token is where the symbol was declared: a top-level
+   assignment declares its target, and its syntax is a path like any other. */
+static bool sem_is_declaration(Symbol *sym, Token tok) {
+    Token decl;
+    return sem_decl_token(sym, &decl) && decl.start == tok.start;
+}
+
+static void sem_add(SemPass *pass, Token tok, int type, unsigned mods) {
+    size_t start = 0, end = 0;
+    if (!token_span(pass->doc, tok, &start, &end)) return;   /* another file's */
+    SemToken t;
+    t.start = start;
+    t.end = end;
+    t.type = type;
+    t.mods = mods;
+    array_push(pass->tokens, &t);
+}
+
+/* One walk collects both declarations and references; the sort below puts
+   them in document order and drops what overlaps. */
+static void sem_visit(ASTNode *node, void *raw) {
+    SemPass *pass = (SemPass *)raw;
+    if (!node) return;
+
+    switch (node->kind) {
+        case AST_BIND: {
+            int type = (node->sym && node->sym->kind == SYM_FUNC) ? SEM_FUNCTION
+                                                                  : SEM_VARIABLE;
+            if (node->as.bind.name)
+                sem_add(pass, node->token, type,
+                        SEM_MOD_DECLARATION | sem_sym_mods(pass->doc, node->sym, false));
+            break;
+        }
+
+        case AST_PARAM:
+            /* A named parameter's token is the name; a receiver-type
+               parameter has none, and its type reads as a reference. */
+            if (node->as.param.name)
+                sem_add(pass, node->token, SEM_PARAMETER, SEM_MOD_DECLARATION);
+            break;
+
+        case AST_TYPE_DEF:
+        case AST_PACKED_DEF:
+        case AST_ENUM_DEF:
+            /* The defined type's own name: sema kept the declaration token, and
+               `sem_add` refuses tokens from other buffers, so this one is the
+               declaration and nothing else. */
+            if (node->type && node->type->decl_tok.start)
+                sem_add(pass, node->type->decl_tok, SEM_TYPE, SEM_MOD_DECLARATION);
+            if (node->kind == AST_ENUM_DEF) {
+                Array *items = node->as.enum_def.items;
+                for (size_t i = 0; items && i < array_length(items); i++) {
+                    EnumItem *item = (EnumItem *)array_get(items, i);
+                    if (item->name)
+                        sem_add(pass, item->tok, SEM_ENUM_MEMBER, SEM_MOD_DECLARATION);
+                }
+            }
+            break;
+
+        case AST_PATH: {
+            Array *parts = node->as.path.parts;
+            Array *syms = node->sema.syms;
+            for (size_t i = 0; i < array_length(parts); i++) {
+                PathSegment *seg = (PathSegment *)array_get(parts, i);
+                Symbol *sym = (syms && i < array_length(syms))
+                                  ? *(Symbol **)array_get(syms, i)
+                                  : NULL;
+                /* Sema sometimes records the symbol on the path itself
+                   instead, and only the last segment can carry it. */
+                if (!sym && i + 1 == array_length(parts)) sym = node->sym;
+                int type = sem_sym_type(sym);
+                if (type < 0) continue;
+                unsigned mods = sem_sym_mods(pass->doc, sym, seg->is_static);
+                if (sem_is_declaration(sym, seg->tok)) mods |= SEM_MOD_DECLARATION;
+                sem_add(pass, seg->tok, type, mods);
+            }
+            break;
+        }
+
+        case AST_ASSIGN: {
+            /* `name = value`: a write, and at the top level a declaration of a
+               global (or of a table member inside a type body). The path it
+               writes may carry no symbols of its own, so the statement's
+               symbol and the target's name token are the way in. */
+            ASTNode *target = node->as.assign.target;
+            int type = sem_sym_type(node->sym);
+            if (type < 0 || !target || target->kind != AST_PATH) break;
+            Array *parts = target->as.path.parts;
+            if (array_length(parts) != 1) break;   /* a member write is a MEMBER_ASSIGN */
+            PathSegment *seg = (PathSegment *)array_get(parts, 0);
+            unsigned mods = sem_sym_mods(pass->doc, node->sym, false);
+            if (sem_is_declaration(node->sym, seg->tok)) mods |= SEM_MOD_DECLARATION;
+            sem_add(pass, seg->tok, type, mods);
+            break;
+        }
+
+        case AST_MEMBER_ACCESS:
+        case AST_MEMBER_ASSIGN: {
+            /* Member syntax keeps only the name, so it resolves through the
+               owner type's members scope — as `resolve_hit` does. */
+            bool access = node->kind == AST_MEMBER_ACCESS;
+            const char *name = access ? node->as.member_access.member
+                                      : node->as.member_assign.member;
+            Token tok = access ? node->as.member_access.member_tok
+                               : node->as.member_assign.member_tok;
+            ASTNode *owner_node = access ? node->as.member_access.object
+                                         : node->as.member_assign.target;
+            bool is_static = access ? node->as.member_access.is_static
+                                    : node->as.member_assign.is_static;
+            Type *owner = owner_node ? owner_node->type : NULL;
+            Symbol *sym = (owner && owner->members && name)
+                              ? scope_lookup_local(owner->members, name)
+                              : NULL;
+            if (!sym) sym = node->sym;
+            int type = sem_sym_type(sym);
+            if (type < 0) break;
+            unsigned mods = sem_sym_mods(pass->doc, sym, is_static);
+            /* `::name = value` is the member's own declaration; a write through
+               a target (`value::name = x`) is not. */
+            if (sem_is_declaration(sym, tok) || (!access && !owner_node))
+                mods |= SEM_MOD_DECLARATION;
+            sem_add(pass, tok, type, mods);
+            break;
+        }
+
+        default:
+            break;
+    }
+
+    ast_for_each_child(node, raw, sem_visit);
+}
+
+/* Document order; at one start the declaration wins, so a definition's name
+   keeps its `declaration` modifier and the reference for the same span is
+   dropped as an overlap. */
+static int sem_token_cmp(const void *a, const void *b) {
+    const SemToken *x = (const SemToken *)a;
+    const SemToken *y = (const SemToken *)b;
+    if (x->start != y->start) return x->start < y->start ? -1 : 1;
+    bool xd = (x->mods & SEM_MOD_DECLARATION) != 0;
+    bool yd = (y->mods & SEM_MOD_DECLARATION) != 0;
+    if (xd != yd) return xd ? -1 : 1;
+    if (x->end != y->end) return x->end < y->end ? -1 : 1;
+    return 0;
+}
+
+static void handle_semantic_tokens(LspServer *s, const char *id, size_t id_len,
+                                   JValue *params) {
+    JValue *td = jmem(params, "textDocument");
+    const char *uri = jstr(jmem(td, "uri"));
+    LspDocument *doc = uri ? doc_find(s, uri) : NULL;
+    if (!doc || !doc->fe.program) {
+        send_result(s, id, id_len, "{\"data\":[]}");
+        return;
+    }
+
+    Array *tokens = array_new(sizeof(SemToken));
+    if (!tokens) {
+        send_result(s, id, id_len, "{\"data\":[]}");
+        return;
+    }
+    SemPass pass = { doc, tokens };
+    sem_visit(doc->fe.program, &pass);
+    if (array_length(tokens) > 1)
+        qsort(array_data(tokens), array_length(tokens), sizeof(SemToken), sem_token_cmp);
+
+    JsonBuf out;
+    json_buf_init(&out);
+    json_buf_printf(&out, "{\"data\":[");
+    LspPosition prev = { 0, 0 };
+    size_t covered = 0;
+    bool first = true;
+    for (size_t i = 0; i < array_length(tokens); i++) {
+        SemToken *t = (SemToken *)array_get(tokens, i);
+        if (t->start < covered) continue;      /* overlaps the token before it */
+        LspPosition a = lsp_position_of(doc->source, doc->source_len, t->start, s->encoding);
+        LspPosition z = lsp_position_of(doc->source, doc->source_len, t->end, s->encoding);
+        if (z.line != a.line) continue;        /* identifiers do not span lines */
+        int dline = a.line - prev.line;
+        int dchar = dline ? a.character : a.character - prev.character;
+        json_buf_printf(&out, "%s%d,%d,%d,%d,%u", first ? "" : ",", dline, dchar,
+                        z.character - a.character, t->type, t->mods);
+        first = false;
+        prev = a;
+        covered = t->end;
+    }
+    json_buf_printf(&out, "]}");
+    array_destroy(tokens);
+
+    if (!out.oom) send_result(s, id, id_len, out.data);
+    json_buf_free(&out);
+}
+
 /* Handle one parsed message. Returns true when `exit` arrived. */
 static bool handle_message(LspServer *s, JValue *msg) {
     JValue *method_value = jmem(msg, "method");
@@ -1361,6 +1631,8 @@ static bool handle_message(LspServer *s, JValue *msg) {
         if (is_request) handle_completion(s, id, id_len, jmem(msg, "params"));
     } else if (strcmp(method, "textDocument/documentSymbol") == 0) {
         if (is_request) handle_document_symbols(s, id, id_len, jmem(msg, "params"));
+    } else if (strcmp(method, "textDocument/semanticTokens/full") == 0) {
+        if (is_request) handle_semantic_tokens(s, id, id_len, jmem(msg, "params"));
     } else if (is_request) {
         /* `$/`-prefixed requests included, the spec insists. */
         char note[256];

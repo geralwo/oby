@@ -13,6 +13,7 @@ an install script for them.)
 | Go to definition | `textDocument/definition` | Declarations in this file or an import; the embedded prelude has no file to jump to |
 | Completion | `textDocument/completion` | Members after `.`, statics and enum constants after `::`, names elsewhere |
 | Document symbols | `textDocument/documentSymbol` | Outline: types, functions, globals; members and enum constants as children |
+| Semantic tokens | `textDocument/semanticTokens/full` | Whole-file, identifiers only: declarations, references and members, with `declaration`, `static` and `defaultLibrary` |
 
 What the client needs to know:
 

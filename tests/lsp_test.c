@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include "core/array.h"
+#include "core/embed.h"
 #include "core/version.h"
 #include "lsp/json.h"
 #include "lsp/query.h"
@@ -131,6 +132,76 @@ static void write_file_at(const char *path, const char *text) {
     fclose(f);
 }
 
+/* ---- semantic tokens: one document, decoded back into spans ---- */
+
+typedef struct {
+    int line, character, length, type, mods;
+} SemSpan;
+
+/* The legend's order, as `initialize` advertises it. */
+enum { SEM_TYPE, SEM_PARAMETER, SEM_VARIABLE, SEM_PROPERTY,
+       SEM_FUNCTION, SEM_METHOD, SEM_ENUM_MEMBER };
+#define SEM_DECLARATION (1u << 0)
+#define SEM_STATIC      (1u << 1)
+#define SEM_DEFAULT_LIB (1u << 3)
+
+/* Append `text` as a JSON string body: these documents are written inline, and
+   a real newline inside a JSON string is not JSON. */
+static void json_escape_into(char *out, size_t cap, const char *text) {
+    size_t n = 0;
+    for (; *text && n + 7 < cap; text++) {
+        unsigned char c = (unsigned char)*text;
+        if (c == '"' || c == '\\') { out[n++] = '\\'; out[n++] = (char)c; }
+        else if (c == '\n') { out[n++] = '\\'; out[n++] = 'n'; }
+        else if (c == '\t') { out[n++] = '\\'; out[n++] = 't'; }
+        else if (c == '\r') { out[n++] = '\\'; out[n++] = 'r'; }
+        else out[n++] = (char)c;
+    }
+    out[n] = '\0';
+}
+
+/* Decode a semanticTokens `data` array: the wire carries deltas, so run them
+   back into absolute positions. Returns the token count. */
+static size_t decode_tokens(const char *json, SemSpan *out, size_t cap) {
+    const char *at = strstr(json, "\"data\":[");
+    if (!at) return 0;
+    at = strchr(at, '[');
+    if (!at) return 0;
+    at++;
+
+    size_t n = 0;
+    int line = 0, character = 0;
+    while (n < cap) {
+        while (*at == ' ' || *at == ',') at++;
+        if (*at == ']' || !*at) break;
+        int dl = 0, dc = 0, len = 0, type = 0, mods = 0, used = 0;
+        if (sscanf(at, "%d,%d,%d,%d,%d%n", &dl, &dc, &len, &type, &mods, &used) != 5)
+            break;
+        line += dl;
+        character = dl ? dc : character + dc;
+        out[n].line = line;
+        out[n].character = character;
+        out[n].length = len;
+        out[n].type = type;
+        out[n].mods = mods;
+        n++;
+        at += used;
+    }
+    return n;
+}
+
+/* The text a decoded token covers (the documents here are ASCII, so a utf-16
+   column is a byte offset). */
+static void span_text(const char *doc, const SemSpan *t, char *out, size_t cap) {
+    int line = 0;
+    const char *at = doc;
+    while (*at && line < t->line) {
+        if (*at == '\n') line++;
+        at++;
+    }
+    snprintf(out, cap, "%.*s", t->length, at + t->character);
+}
+
 int main(void) {
     const char *init_request =
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","
@@ -141,6 +212,11 @@ int main(void) {
              "\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,"
              "\"completionProvider\":{\"triggerCharacters\":[\".\",\":\"]},"
              "\"documentSymbolProvider\":true,"
+             "\"semanticTokensProvider\":{\"legend\":{"
+             "\"tokenTypes\":[\"type\",\"parameter\",\"variable\",\"property\","
+             "\"function\",\"method\",\"enumMember\"],"
+             "\"tokenModifiers\":[\"declaration\",\"static\",\"readonly\","
+             "\"defaultLibrary\"]},\"full\":true},"
              "\"positionEncoding\":\"utf-16\"},"
              "\"serverInfo\":{\"name\":\"oby\",\"version\":\"%s\"}}}",
              oby_version_str);
@@ -743,6 +819,200 @@ int main(void) {
     remove("/tmp/oby_lsp_xfile/def_main.oby");
     remove("/tmp/oby_lsp_xfile/def_lib.oby");
     rmdir("/tmp/oby_lsp_xfile");
+
+    /* ---- semantic tokens: the legend's types on real syntax, decoded ---- */
+    {
+        static const char *doc =
+            "Point = type {\n"
+            "\tx = 0\n"
+            "\ty = 0\n"
+            "\t::new = () -> Point { return {} }\n"
+            "}\n"
+            "Kind = enum { A, B = 2 }\n"
+            "add = (int a, int b) -> int { return a + b }\n"
+            "p = Point::new()\n"
+            "p.x = add(1, 2)\n"
+            "switch p.x {\n"
+            "\tcase 1 { print(\"one\") }\n"
+            "\tdefault { print(\"other\") }\n"
+            "}\n";
+        char escaped[2048];
+        json_escape_into(escaped, sizeof escaped, doc);
+
+        char open[4096];
+        snprintf(open, sizeof open,
+                 "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":"
+                 "{\"textDocument\":{\"uri\":\"file:///tmp/oby_lsp_sem.oby\","
+                 "\"languageId\":\"oby\",\"version\":1,\"text\":\"%s\"}}}", escaped);
+
+        Session s = {0};
+        session_add(&s, init_request);
+        session_add(&s, open);
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":7,"
+                        "\"method\":\"textDocument/semanticTokens/full\","
+                        "\"params\":{\"textDocument\":"
+                        "{\"uri\":\"file:///tmp/oby_lsp_sem.oby\"}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"shutdown\"}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
+
+        Array *frames;
+        int status = run_session(&s, &frames);
+        check(status == 0, "the semantic tokens session shuts down cleanly");
+
+        const char *answer = NULL;
+        for (size_t i = 0; i < array_length(frames); i++) {
+            const char *f = frame_at(frames, i);
+            if (f && strstr(f, "\"id\":7")) { answer = f; break; }
+        }
+        check(answer != NULL, "semanticTokens/full is answered");
+
+        SemSpan spans[128];
+        size_t n = answer ? decode_tokens(answer, spans, 128) : 0;
+        check(n >= 16, "the answer carries the identifiers");
+
+        /* Sorted and non-overlapping: both are silent when broken. */
+        int sorted = 1, disjoint = 1;
+        for (size_t i = 0; i + 1 < n; i++) {
+            const SemSpan *a = &spans[i], *b = &spans[i + 1];
+            if (b->line < a->line || (b->line == a->line && b->character <= a->character))
+                sorted = 0;
+            if (a->line == b->line && a->character + a->length > b->character)
+                disjoint = 0;
+        }
+        check(sorted, "the tokens are in document order");
+        check(disjoint, "no token overlaps the next");
+
+        /* A few spots, by the text they cover and what they are. */
+        typedef struct {
+            int line, col;
+            const char *text;
+            int type;
+            int decl, is_static, lib;
+        } Want;
+        static const Want wants[] = {
+            { 0, 0, "Point", SEM_TYPE, 1, 0, 0 },
+            { 1, 1, "x", SEM_PROPERTY, 1, 0, 0 },
+            { 3, 3, "new", SEM_METHOD, 1, 1, 0 },
+            { 3, 15, "Point", SEM_TYPE, 0, 0, 0 },
+            { 5, 0, "Kind", SEM_TYPE, 1, 0, 0 },
+            { 5, 14, "A", SEM_ENUM_MEMBER, 1, 0, 0 },
+            { 5, 17, "B", SEM_ENUM_MEMBER, 1, 0, 0 },
+            { 6, 0, "add", SEM_FUNCTION, 1, 0, 0 },
+            { 6, 7, "int", SEM_TYPE, 0, 0, 1 },
+            { 6, 11, "a", SEM_PARAMETER, 1, 0, 0 },
+            { 6, 18, "b", SEM_PARAMETER, 1, 0, 0 },
+            { 6, 24, "int", SEM_TYPE, 0, 0, 1 },
+            { 6, 37, "a", SEM_VARIABLE, 0, 0, 0 },
+            { 7, 0, "p", SEM_VARIABLE, 1, 0, 0 },
+            { 7, 4, "Point", SEM_TYPE, 0, 0, 0 },
+            { 7, 11, "new", SEM_METHOD, 0, 1, 0 },
+            { 8, 0, "p", SEM_VARIABLE, 0, 0, 0 },
+            { 8, 2, "x", SEM_PROPERTY, 0, 0, 0 },
+            { 8, 6, "add", SEM_FUNCTION, 0, 0, 0 },
+            { 10, 10, "print", SEM_FUNCTION, 0, 0, 1 },
+            { 11, 11, "print", SEM_FUNCTION, 0, 0, 1 },
+        };
+        for (size_t w = 0; w < sizeof wants / sizeof wants[0]; w++) {
+            const SemSpan *found = NULL;
+            for (size_t i = 0; i < n; i++) {
+                if (spans[i].line == wants[w].line && spans[i].character == wants[w].col) {
+                    found = &spans[i];
+                    break;
+                }
+            }
+            char got_text[64] = "(none)";
+            char what[192];
+            snprintf(what, sizeof what, "%d:%d is %s", wants[w].line, wants[w].col,
+                     wants[w].text);
+            if (!found) {
+                printf("FAIL: %s has no token\n", what);
+                failures++;
+                continue;
+            }
+            span_text(doc, found, got_text, sizeof got_text);
+            if (strcmp(got_text, wants[w].text) != 0 || found->type != wants[w].type ||
+                ((found->mods & SEM_DECLARATION) != 0) != wants[w].decl ||
+                ((found->mods & SEM_STATIC) != 0) != wants[w].is_static ||
+                ((found->mods & SEM_DEFAULT_LIB) != 0) != wants[w].lib) {
+                printf("FAIL: %s: covers '%s', type %d, mods %u\n", what, got_text,
+                       found->type, found->mods);
+                failures++;
+            }
+        }
+
+        free_frames(frames);
+        free(s.data);
+    }
+
+    /* ---- semantic tokens over real, complex code: the invariants only ---- */
+    {
+        const EmbeddedFile *file = embed_lookup("src/prelude/String.oby");
+        check(file != NULL, "the prelude string kit is embedded");
+        if (file) {
+            char *text = (char *)malloc(file->len + 1);
+            check(text != NULL, "room for the document");
+            if (text) {
+                memcpy(text, file->data, file->len);
+                text[file->len] = '\0';
+                char *escaped = (char *)malloc(file->len * 2 + 16);
+                check(escaped != NULL, "room for the escaping");
+                if (escaped) {
+                    json_escape_into(escaped, file->len * 2 + 16, text);
+                    size_t need = strlen(escaped) + 512;
+                    char *open = (char *)malloc(need);
+                    check(open != NULL, "room for the message");
+                    if (open) {
+                        snprintf(open, need,
+                                 "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\","
+                                 "\"params\":{\"textDocument\":{"
+                                 "\"uri\":\"file:///tmp/oby_lsp_sem2.oby\","
+                                 "\"languageId\":\"oby\",\"version\":1,"
+                                 "\"text\":\"%s\"}}}", escaped);
+
+                        Session s = {0};
+                        session_add(&s, init_request);
+                        session_add(&s, open);
+                        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":9,"
+                                        "\"method\":\"textDocument/semanticTokens/full\","
+                                        "\"params\":{\"textDocument\":"
+                                        "{\"uri\":\"file:///tmp/oby_lsp_sem2.oby\"}}}");
+                        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"shutdown\"}");
+                        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
+
+                        Array *frames;
+                        check(run_session(&s, &frames) == 0,
+                              "the prelude session shuts down cleanly");
+                        const char *answer = NULL;
+                        for (size_t i = 0; i < array_length(frames); i++) {
+                            const char *f = frame_at(frames, i);
+                            if (f && strstr(f, "\"id\":9")) { answer = f; break; }
+                        }
+
+                        SemSpan spans[512];
+                        size_t n = answer ? decode_tokens(answer, spans, 512) : 0;
+                        check(n >= 40, "the prelude's document carries many tokens");
+                        int sorted = 1, disjoint = 1;
+                        for (size_t i = 0; i + 1 < n; i++) {
+                            const SemSpan *a = &spans[i], *b = &spans[i + 1];
+                            if (b->line < a->line ||
+                                (b->line == a->line && b->character <= a->character))
+                                sorted = 0;
+                            if (a->line == b->line && a->character + a->length > b->character)
+                                disjoint = 0;
+                        }
+                        check(sorted, "the prelude's tokens are in document order");
+                        check(disjoint, "the prelude's tokens do not overlap");
+
+                        free_frames(frames);
+                        free(s.data);
+                        free(open);
+                    }
+                    free(escaped);
+                }
+                free(text);
+            }
+        }
+    }
 
     if (failures) {
         printf("%d failure(s)\n", failures);
