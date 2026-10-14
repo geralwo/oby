@@ -159,8 +159,6 @@ static bool cmp_float(OpCode op, double x, double y) {
     }
 }
 
-/* A non-owning `byte[]` view over a String's bytes, so `io::write` can read it.
-   The view struct leaks for now (no GC); the bytes are not owned. */
 /* Write an intrinsic field value (String/Array) into `dst`, which holds `n`
    bytes: a tagged field takes the whole `Value`, a packed one is unboxed. */
 static void store_intrinsic(uint8_t *dst, size_t n, Value v) {
@@ -171,21 +169,6 @@ static void store_intrinsic(uint8_t *dst, size_t n, Value v) {
         case 8: *(int64_t *)dst = v.as.i; break;
         default: break;
     }
-}
-
-/* A `byte[]` view of the string's bytes. Created once and cached on the String;
-   the view shares `data` and is not owned by the caller. */
-static Value string_buffer_view(String *s) {
-    if (!s->view) {
-        Array *arr = (Array *)malloc(sizeof(Array));
-        if (!arr) return val_null();
-        array_init(arr, 1);
-        arr->buffer = s->data;
-        arr->capacity = s->length;
-        array_set_length(arr, s->length);
-        s->view = arr;
-    }
-    return val_array(s->view);
 }
 
 /* ------------------------------------------------------------------ */
@@ -568,7 +551,7 @@ int vm_run(VM *vm, Function *program) {
                         else if (x.tag == VAL_STRING && y.tag == VAL_STRING) {
                             size_t n = x.as.str->length < y.as.str->length
                                            ? x.as.str->length : y.as.str->length;
-                            int cmp = memcmp(x.as.str->data, y.as.str->data, n);
+                            int cmp = memcmp(string_data(x.as.str), string_data(y.as.str), n);
                             if (cmp == 0) cmp = (x.as.str->length > y.as.str->length)
                                                     - (x.as.str->length < y.as.str->length);
                             res = op == OP_LT ? cmp < 0
@@ -625,9 +608,10 @@ int vm_run(VM *vm, Function *program) {
                 size_t n = (size_t)OP_N(ins);
                 Value obj = R(b);
                 if (obj.tag == VAL_STRING) {
-                    /* String's intrinsic fields, by index. */
+                    /* String's intrinsic fields, by index. `buffer` is the
+                       embedded view, so handing it out allocates nothing. */
                     String *s = obj.as.str;
-                    Value v = (c == 0) ? string_buffer_view(s)
+                    Value v = (c == 0) ? val_array(&s->view)
                             : (c == 1) ? val_int((int64_t)s->length) : val_null();
                     store_intrinsic(vm->stack + f->base + a, n, v);
                 } else if (obj.tag == VAL_ARRAY) {

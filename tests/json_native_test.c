@@ -35,7 +35,7 @@ static Value call2(int id, Value a, Value b) {
 
 /* The C string of a String value (the test's own strings are NUL-terminated). */
 static const char *text_of(Value v) {
-    return v.tag == VAL_STRING ? v.as.str->data : "";
+    return v.tag == VAL_STRING ? string_data(v.as.str) : "";
 }
 
 int main(void) {
@@ -77,7 +77,7 @@ int main(void) {
     Value s_text = call1(as_string, s);
     check("a string keeps its length", (long long)s_text.as.str->length, 3);
     check("... and its embedded NUL",
-          (long long)(memcmp(s_text.as.str->data, "a\0b", 3) == 0), 1);
+          (long long)(memcmp(string_data(s_text.as.str), "a\0b", 3) == 0), 1);
     check("the writer escapes the NUL",
           (long long)(strcmp(text_of(call1(minified, s)), "\"a\\u0000b\"") == 0), 1);
 

@@ -896,13 +896,18 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
         }
 
         case AST_INTERPOLATED_STRING: {
-            /* Concatenate the parts, converting each to a String first. An
-               unsigned part formats with its own native: the generic `to_str`
-               sees a boxed value and would print a high-bit uint64 signed. */
-            int to_str_id = native_find("to_str");
-            int uint_str_id = native_find("uint_to_str");
-            int uint64_str_id = native_find("uint64_to_str");
-            int concat_id = native_find("str_concat");
+            /* Build the result in a byte buffer, part by part: each part is
+               formatted straight into it, so nothing is allocated per part and
+               the result is one String. `str_buf_build` copies the bytes out
+               and frees the builder. The add native is chosen by the part's
+               static kind (a boxed value cannot tell a uint64 from an int64). */
+            int add_str_id = native_find("str_buf_add_str");
+            int add_int_id = native_find("str_buf_add_int");
+            int add_uint32_id = native_find("str_buf_add_uint32");
+            int add_uint64_id = native_find("str_buf_add_uint64");
+            int add_float_id = native_find("str_buf_add_float");
+            int add_any_id = native_find("str_buf_add_any");
+            int build_id = native_find("str_buf_build");
             Array *parts = node->as.interpolated.parts;
             size_t n = array_length(parts);
 
@@ -912,29 +917,42 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
                 break;
             }
 
-            size_t base = reg_alloc(cg, VSLOT);   /* accumulator */
-            reg_alloc(cg, VSLOT);                 /* reserved 2nd concat argument */
+            /* Room for the literal parts up front, so the common
+               "text ${x} text" shape never grows the buffer. The capacity
+               field is 8 bits; a longer result grows as it is appended. */
+            int estimate = 0;
             for (size_t i = 0; i < n; i++) {
                 ASTNode *part = *(ASTNode **)array_get(parts, i);
-                size_t slot = (i == 0) ? base : base + VSLOT;
+                if (part->kind == AST_LITERAL) estimate += (int)part->as.literal.len;
+            }
+            if (estimate > 255) estimate = 255;
+
+            size_t builder = reg_alloc(cg, VSLOT);
+            reg_alloc(cg, VSLOT);                 /* reserved part slot */
+            emit(cg, INSTR_ABC(OP_NEWARRAY, builder, 1, estimate));
+            for (size_t i = 0; i < n; i++) {
+                ASTNode *part = *(ASTNode **)array_get(parts, i);
                 int k = kind_of(part->type);
-                if (k == KIND_TAGGED) {
-                    gen_expr_to(cg, part, slot);
+                int add = add_any_id;
+                if (part->type && part->type->kind == TYPE_STRING) {
+                    gen_expr_to(cg, part, builder + VSLOT);
+                    add = add_str_id;
+                } else if (k == KIND_TAGGED) {
+                    gen_expr_to(cg, part, builder + VSLOT);
                 } else {
                     size_t tmp = reg_alloc(cg, node_size(part));
                     gen_expr_to(cg, part, tmp);
-                    emit(cg, INSTR_ABCN(OP_BOX, slot, tmp, 0, k));
+                    emit(cg, INSTR_ABCN(OP_BOX, builder + VSLOT, tmp, 0, k));
                     reg_free(cg, node_size(part));
+                    if (k == KIND_UINT32) add = add_uint32_id;
+                    else if (k == KIND_UINT64) add = add_uint64_id;
+                    else if (k == KIND_FLOAT32 || k == KIND_FLOAT64) add = add_float_id;
+                    else add = add_int_id;
                 }
-                if (!part->type || part->type->kind != TYPE_STRING) {
-                    int fmt = to_str_id;
-                    if (k == KIND_UINT32 && uint_str_id >= 0) fmt = uint_str_id;
-                    else if (k == KIND_UINT64 && uint64_str_id >= 0) fmt = uint64_str_id;
-                    emit(cg, INSTR_ABC(OP_CALLNATIVE, slot, fmt, 1));
-                }
-                if (i > 0) emit(cg, INSTR_ABC(OP_CALLNATIVE, base, concat_id, 2));
+                emit(cg, INSTR_ABC(OP_CALLNATIVE, builder, add, 2));
             }
-            if (base != dest) emit(cg, INSTR_ABC(OP_MOVE, dest, base, 0));
+            emit(cg, INSTR_ABC(OP_CALLNATIVE, builder, build_id, 1));
+            if (builder != dest) emit(cg, INSTR_ABC(OP_MOVE, dest, builder, 0));
             reg_free(cg, 2 * VSLOT);
             break;
         }
@@ -1254,6 +1272,7 @@ static void gen_stmt(Codegen *cg, ASTNode *node) {
             LoopEntry *cur = (LoopEntry *)array_back(cg->loops);
             for (size_t i = 0; i < array_length(cur->breaks); i++)
                 patch_jump(cg, *(int *)array_get(cur->breaks, i));
+            array_destroy(cur->breaks);   /* `continues` stays NULL for `while` */
             array_pop(cg->loops, NULL);
 
             patch_jump(cg, j_end);
@@ -1294,6 +1313,8 @@ static void gen_stmt(Codegen *cg, ASTNode *node) {
             }
             for (size_t i = 0; i < array_length(cur->breaks); i++)
                 patch_jump(cg, *(int *)array_get(cur->breaks, i));
+            array_destroy(cur->continues);
+            array_destroy(cur->breaks);
             array_pop(cg->loops, NULL);
 
             patch_jump(cg, j_end);
@@ -1396,10 +1417,12 @@ static void gen_stmt(Codegen *cg, ASTNode *node) {
                 array_push(ends, &j_end);
                 for (size_t k = 0; k < array_length(misses); k++)
                     patch_jump(cg, *(int *)array_get(misses, k));
+                array_destroy(misses);
             }
             gen_stmt(cg, node->as.switch_stmt.default_body);
             for (size_t i = 0; i < array_length(ends); i++)
                 patch_jump(cg, *(int *)array_get(ends, i));
+            array_destroy(ends);
             reg_free(cg, csize);
             break;
         }
@@ -1485,6 +1508,11 @@ CompiledProgram *codegen_run(Sema *sema, Arena *arena) {
 
     emit(&cg, INSTR_ABC(OP_HALT, 0, 0, 0));
     main->frame_size = cg.frame_size;
+
+    /* The working arrays are done; `functions` is handed to the program. */
+    array_destroy(cg.locals);
+    array_destroy(cg.loops);
+    array_destroy(cg.fn_cache);
 
     CompiledProgram *p = (CompiledProgram *)malloc(sizeof(CompiledProgram));
     p->main = main;

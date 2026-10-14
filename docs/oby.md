@@ -1095,8 +1095,9 @@ compiler and any binary built from it work from any working directory.
 `object::free(v)` frees a heap value (array, string, or `{}` object). There is no
 GC, so this is how memory is reclaimed. The value must not be used afterwards,
 and must not be freed twice or through an alias. Values that are not heap
-allocated (numbers, functions) are ignored. A view such as `s.buffer` is owned
-by its string and is not freed.
+allocated (numbers, functions) are ignored, and so is a string constant (a
+literal): the program owns it, not the script. A view such as `s.buffer` is
+owned by its string and is not freed.
 
 `args()` is the command line as the process saw it: `args()[0]` is how the binary
 was invoked — `./build/oby`, or the executable itself when the program is bundled

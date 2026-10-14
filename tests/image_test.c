@@ -18,12 +18,9 @@ static void check(const char *what, int ok) {
     if (!ok) fails++;
 }
 
-/* Free a function the test built by hand: its name is a string literal, so
-   only the constant strings, the arrays and the struct go. */
+/* Free a function the test built by hand: `name` is a string literal, and
+   `function_free` releases the constant strings, the arrays and the rest. */
 static void free_built(Function *fn) {
-    for (size_t i = 0; i < fn->const_count; i++) {
-        if (fn->consts[i].tag == VAL_STRING) string_free(fn->consts[i].as.str);
-    }
     function_free(fn);
     free(fn);
 }
@@ -101,7 +98,7 @@ int main(void) {
         check("float const", m->consts[1].tag == VAL_FLOAT && m->consts[1].as.f == 2.5);
         check("string const",
               m->consts[2].tag == VAL_STRING && m->consts[2].as.str->length == 2 &&
-                  memcmp(m->consts[2].as.str->data, "hi", 2) == 0);
+                  memcmp(string_data(m->consts[2].as.str), "hi", 2) == 0);
         check("function const resolves forward",
               m->consts[3].tag == VAL_FUNC && m->consts[3].as.fn == h);
         check("empty string const",

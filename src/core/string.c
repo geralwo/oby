@@ -10,21 +10,27 @@ static size_t calculate_hash(const char *data, size_t length) {
     return hash;
 }
 
+/* Point the embedded view at `bytes`. `array_init` leaves `flags` 0, so the
+   view does not own the bytes and cannot grow. */
+static void init_view(String *str, char *bytes) {
+    array_init(&str->view, 1);
+    str->view.buffer = bytes;
+    str->view.capacity = str->length;
+    array_set_length(&str->view, str->length);
+}
+
 String *string_new_len(const char *data, size_t length) {
-    String *str = (String *)malloc(sizeof(String));
+    /* One allocation for the struct, the bytes and the embedded view. */
+    String *str = (String *)malloc(sizeof(String) + length + 1);
     if (!str) return NULL;
 
-    str->data = (char *)malloc(length + 1);
-    if (!str->data) {
-        free(str);
-        return NULL;
-    }
+    char *bytes = (char *)(str + 1);
+    memcpy(bytes, data, length);
+    bytes[length] = '\0';
 
-    memcpy(str->data, data, length);
-    str->data[length] = '\0';
     str->length = length;
     str->hash = calculate_hash(data, length);
-    str->view = NULL;
+    init_view(str, bytes);
     return str;
 }
 
@@ -33,25 +39,32 @@ String *string_new(const char *data) {
 }
 
 void string_free(String *str) {
-    if (str) {
-        /* The view shares `data`; free the view struct, not its buffer. */
-        if (str->view) array_free(str->view);
-        free(str->data);
-        free(str);
-    }
+    /* The struct, the bytes and the view are one block; a `s.buffer` view is
+       not freed separately (it is not a heap array). */
+    free(str);
 }
 
 String *string_concat(const String *a, const String *b) {
-    size_t new_len = a->length + b->length;
-    char *new_data = (char *)malloc(new_len + 1);
-    if (!new_data) return NULL;
+    size_t length = a->length + b->length;
+    String *res = (String *)malloc(sizeof(String) + length + 1);
+    if (!res) return NULL;
 
-    memcpy(new_data, a->data, a->length);
-    memcpy(new_data + a->length, b->data, b->length);
-    new_data[new_len] = '\0';
+    char *bytes = (char *)(res + 1);
+    memcpy(bytes, string_data(a), a->length);
+    memcpy(bytes + a->length, string_data(b), b->length);
+    bytes[length] = '\0';
 
-    String *res = string_new_len(new_data, new_len);
-    free(new_data);
+    res->length = length;
+    /* DJB2 is a rolling hash: continuing `a`'s over `b` gives the hash of the
+       concatenation, so the result is hashed exactly once, here. The
+       expression mirrors `calculate_hash` (including `char`'s signedness). */
+    size_t hash = a->hash;
+    const char *pb = string_data(b);
+    for (size_t i = 0; i < b->length; i++) {
+        hash = ((hash << 5) + hash) + pb[i];
+    }
+    res->hash = hash;
+    init_view(res, bytes);
     return res;
 }
 
@@ -59,7 +72,7 @@ bool string_equal(const String *a, const String *b) {
     if (a == b) return true;
     if (a->length != b->length) return false;
     if (a->hash != b->hash) return false;
-    return memcmp(a->data, b->data, a->length) == 0;
+    return memcmp(string_data(a), string_data(b), a->length) == 0;
 }
 
 size_t string_hash(const String *str) {

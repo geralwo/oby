@@ -56,7 +56,7 @@ static Value nat_json_parse(Value *args, int argc) {
     const String *text = args[0].as.str;
 
     memset(&g_error, 0, sizeof g_error);
-    struct json_value_s *root = json_parse_ex(text->data, text->length,
+    struct json_value_s *root = json_parse_ex(string_data(text), text->length,
                                               json_parse_flags_default, NULL, NULL,
                                               &g_error);
     g_error_valid = root == NULL;
@@ -151,7 +151,7 @@ static Value nat_json_get(Value *args, int argc) {
     for (struct json_object_element_s *element = object->start; element;
          element = element->next) {
         if (element->name && element->name->string_size == key->length &&
-            memcmp(element->name->string, key->data, key->length) == 0)
+            memcmp(element->name->string, string_data(key), key->length) == 0)
             return val_int(handle_of(element->value));
     }
     return val_int(0);
@@ -227,8 +227,8 @@ static Value nat_json_to_pretty(Value *args, int argc) {
     /* The writer takes NUL-terminated strings (OBY's are). */
     size_t length = 0;
     char *text = (char *)json_write_pretty(value,
-                                           indent && indent->data ? indent->data : "\t",
-                                           newline && newline->data ? newline->data : "\n",
+                                           indent ? string_data(indent) : "\t",
+                                           newline ? string_data(newline) : "\n",
                                            &length);
     if (!text) return val_null();
     Value result = string_value(text, text_length(text, length));

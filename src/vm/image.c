@@ -174,7 +174,7 @@ unsigned char *image_write(Function *const *functions, size_t count,
                 put_u32(buf + off + 1, (uint32_t)str_len);
                 off += 5;
                 if (str_len) {
-                    memcpy(buf + off, v->as.str->data, str_len);
+                    memcpy(buf + off, string_data(v->as.str), str_len);
                     off += str_len;
                 }
                 break;
@@ -265,10 +265,9 @@ typedef struct {
 
 /* Free a function the loader allocated: its constant strings, its name copy,
    its code and up tables, and the struct itself. */
+/* An image-loaded function owns its name (a copy read from the image);
+   `function_free` releases the rest, constant strings included. */
 static void free_function(Function *fn) {
-    for (size_t i = 0; i < fn->const_count; i++) {
-        if (fn->consts[i].tag == VAL_STRING) string_free(fn->consts[i].as.str);
-    }
     free((char *)fn->name);
     function_free(fn);
     free(fn);

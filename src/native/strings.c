@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
+#include <inttypes.h>
 #include "native/strings.h"
 #include "native/native.h"
 #include "core/string.h"
@@ -63,7 +64,7 @@ static Value nat_str_slice(Value *args, int argc) {
     if (start < 0) start = 0;
     if (end < start) end = start;
     if (end > (int64_t)s->length) end = (int64_t)s->length;
-    String *out = string_new_len(s->data + start, (size_t)(end - start));
+    String *out = string_new_len(string_data(s) + start, (size_t)(end - start));
     return out ? val_string(out) : val_null();
 }
 
@@ -88,7 +89,7 @@ static bool number_text(const Value *v, char *buf, size_t cap) {
     if (v->tag != VAL_STRING) return false;
     const String *s = v->as.str;
     if (s->length >= cap) return false;
-    memcpy(buf, s->data, s->length);
+    memcpy(buf, string_data(s), s->length);
     buf[s->length] = '\0';
     return true;
 }
@@ -162,6 +163,115 @@ static Value nat_str_to_float(Value *args, int argc) {
     return val_float(v);
 }
 
+/* ------------------------------------------------------------------ */
+/* Byte builders, for `${...}` interpolation. Codegen makes an `Array<byte>`
+   (OP_NEWARRAY), appends each part with the `add` native that matches its
+   static kind, and hands the array to `str_buf_build`, which copies the bytes
+   into the result String and frees the builder. The `add` natives return the
+   builder: the VM stores a native's result in its first argument's slot.
+   Formatting mirrors `to_str` (%lld / PRIu32 / PRIu64 / %g, "true"/"false",
+   "<closure>", "null"), so interpolation output is unchanged. */
+/* ------------------------------------------------------------------ */
+
+/* Append `n` bytes to a builder, growing geometrically. */
+static bool buf_append(Array *a, const char *bytes, size_t n) {
+    size_t needed = a->length + n;
+    if (needed > a->capacity) {
+        size_t cap = a->capacity ? a->capacity : 32;
+        while (cap < needed) cap *= 2;
+        if (array_reserve(a, cap) != 0) return false;
+    }
+    if (n) memcpy((char *)a->buffer + a->length, bytes, n);
+    a->length = needed;
+    return true;
+}
+
+/* str_buf_add_str(byte[], String) -> byte[] */
+static Value nat_str_buf_add_str(Value *args, int argc) {
+    (void)argc;
+    if (args[0].tag == VAL_ARRAY && args[1].tag == VAL_STRING) {
+        const String *s = args[1].as.str;
+        buf_append(args[0].as.arr, string_data(s), s->length);
+    }
+    return args[0];
+}
+
+/* str_buf_add_int(byte[], any signed int) -> byte[] */
+static Value nat_str_buf_add_int(Value *args, int argc) {
+    (void)argc;
+    if (args[0].tag != VAL_ARRAY) return args[0];
+    char buf[48];
+    int n = snprintf(buf, sizeof buf, "%" PRId64, args[1].as.i);
+    if (n > 0 && (size_t)n < sizeof buf) buf_append(args[0].as.arr, buf, (size_t)n);
+    return args[0];
+}
+
+/* str_buf_add_uint32(byte[], uint) -> byte[] */
+static Value nat_str_buf_add_uint32(Value *args, int argc) {
+    (void)argc;
+    if (args[0].tag != VAL_ARRAY) return args[0];
+    char buf[48];
+    int n = snprintf(buf, sizeof buf, "%" PRIu32, (uint32_t)args[1].as.i);
+    if (n > 0 && (size_t)n < sizeof buf) buf_append(args[0].as.arr, buf, (size_t)n);
+    return args[0];
+}
+
+/* str_buf_add_uint64(byte[], uint64) -> byte[] */
+static Value nat_str_buf_add_uint64(Value *args, int argc) {
+    (void)argc;
+    if (args[0].tag != VAL_ARRAY) return args[0];
+    char buf[48];
+    int n = snprintf(buf, sizeof buf, "%" PRIu64, (uint64_t)args[1].as.i);
+    if (n > 0 && (size_t)n < sizeof buf) buf_append(args[0].as.arr, buf, (size_t)n);
+    return args[0];
+}
+
+/* str_buf_add_float(byte[], float) -> byte[] */
+static Value nat_str_buf_add_float(Value *args, int argc) {
+    (void)argc;
+    if (args[0].tag != VAL_ARRAY) return args[0];
+    char buf[48];
+    int n = snprintf(buf, sizeof buf, "%g", args[1].as.f);
+    if (n > 0 && (size_t)n < sizeof buf) buf_append(args[0].as.arr, buf, (size_t)n);
+    return args[0];
+}
+
+/* str_buf_add_any(byte[], any) -> byte[] : a tagged non-String part, formatted
+   the way `to_str` would. */
+static Value nat_str_buf_add_any(Value *args, int argc) {
+    (void)argc;
+    if (args[0].tag != VAL_ARRAY) return args[0];
+    Array *a = args[0].as.arr;
+    switch (args[1].tag) {
+        case VAL_STRING: {
+            const String *s = args[1].as.str;
+            buf_append(a, string_data(s), s->length);
+            break;
+        }
+        case VAL_BOOL:
+            buf_append(a, args[1].as.b ? "true" : "false", args[1].as.b ? 4 : 5);
+            break;
+        case VAL_CLOSURE:
+            buf_append(a, "<closure>", 9);
+            break;
+        default:   /* null, array, object, function: `to_str` prints "null" */
+            buf_append(a, "null", 4);
+            break;
+    }
+    return args[0];
+}
+
+/* str_buf_build(byte[]) -> String : copies the bytes out and frees the builder
+   (a compiler temporary, handed to this native exactly once). */
+static Value nat_str_buf_build(Value *args, int argc) {
+    (void)argc;
+    if (args[0].tag != VAL_ARRAY) return val_null();
+    Array *a = args[0].as.arr;
+    String *s = string_new_len(a->buffer ? (const char *)a->buffer : "", a->length);
+    if (a->flags & ARRAY_F_OWNED) array_free(a);
+    return s ? val_string(s) : val_null();
+}
+
 void strings_register_natives(void) {
     native_add("to_str", nat_to_str);
     native_add("str_concat", nat_str_concat);
@@ -169,4 +279,11 @@ void strings_register_natives(void) {
     native_add("str_from_bytes", nat_str_from_bytes);
     native_add("str_to_int", nat_str_to_int);
     native_add("str_to_float", nat_str_to_float);
+    native_add("str_buf_add_str", nat_str_buf_add_str);
+    native_add("str_buf_add_int", nat_str_buf_add_int);
+    native_add("str_buf_add_uint32", nat_str_buf_add_uint32);
+    native_add("str_buf_add_uint64", nat_str_buf_add_uint64);
+    native_add("str_buf_add_float", nat_str_buf_add_float);
+    native_add("str_buf_add_any", nat_str_buf_add_any);
+    native_add("str_buf_build", nat_str_buf_build);
 }

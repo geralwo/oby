@@ -177,7 +177,7 @@ static Value nat_print(Value *args, int argc) {
     (void)argc;
     if (args[0].tag == VAL_STRING) {
         const String *s = args[0].as.str;
-        io_out_write(s->data, s->length);
+        io_out_write(string_data(s), s->length);
     }
     return val_null();
 }
@@ -206,7 +206,7 @@ static char *path_copy(const Value *v) {
     const String *s = v->as.str;
     char *p = (char *)malloc(s->length + 1);
     if (!p) return NULL;
-    memcpy(p, s->data, s->length);
+    memcpy(p, string_data(s), s->length);
     p[s->length] = '\0';
     return p;
 }

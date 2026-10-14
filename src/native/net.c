@@ -52,7 +52,7 @@ static int gai_errno(int code) {
 /* The host argument: a String, or NULL when it is empty (see above). */
 static const char *host_arg(const Value *v) {
     if (v->tag != VAL_STRING || !v->as.str) return NULL;
-    return v->as.str->length > 0 ? v->as.str->data : NULL;
+    return v->as.str->length > 0 ? string_data(v->as.str) : NULL;
 }
 
 /* net_connect(String host, int port) -> int : a connected socket, or -1. */

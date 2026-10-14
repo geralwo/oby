@@ -15,7 +15,11 @@ static Value nat_free(Value *args, int argc) {
     (void)argc;
     Value v = args[0];
     switch (v.tag) {
-        case VAL_STRING: string_free(v.as.str); break;
+        case VAL_STRING:
+            /* A string constant (a literal) belongs to the program, not the
+               script — same as a number. */
+            if (!string_is_const(v.as.str)) string_free(v.as.str);
+            break;
         case VAL_ARRAY:
             /* A view (e.g. `s.buffer`) is owned by its parent, not the caller. */
             if (v.as.arr->flags & ARRAY_F_OWNED) array_free(v.as.arr);

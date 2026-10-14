@@ -1,5 +1,6 @@
 // Manual memory management: frees a heap value (array, string, object).
-// The value must not be used afterwards.
+// The value must not be used afterwards. A string constant (a literal) is
+// owned by the program, so freeing it is ignored, like a number.
 object::free = extern ob_free(object o) -> void
 
 byte::new = extern byte_from_int(int n) -> byte

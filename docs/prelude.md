@@ -571,6 +571,8 @@ invalid — and a value placed in two trees would be freed twice.
 | `uint64_from_int64` | `(int64) -> uint64` | `src/core/numbers.c` |
 | `to_str` | `(any) -> String` | `src/native/strings.c` |
 | `str_concat` | `(String, String) -> String` | `src/native/strings.c` |
+| `str_buf_add_str`, `str_buf_add_int`, `str_buf_add_uint32`, `str_buf_add_uint64`, `str_buf_add_float`, `str_buf_add_any` | `(byte[], T) -> byte[]` | `src/native/strings.c` |
+| `str_buf_build` | `(byte[]) -> String` (frees the builder) | `src/native/strings.c` |
 | `ob_free` | `(object) -> void` | `src/native/memory.c` |
 | `term_move_to` | `(int, int) -> void` | `src/native/terminal.c` |
 | `term_set_color` | `(int, int) -> void` | `src/native/terminal.c` |
@@ -605,9 +607,11 @@ invalid — and a value placed in two trees would be freed twice.
 | `json_error` | `() -> String` | `src/native/json.c` |
 | `ob_rand` | `(int) -> int` | `src/native/random.c` |
 
-`to_str` and `str_concat` are not declared in the prelude: the compiler emits
-them directly for `${...}` interpolation. `int_to_str` is what `int::to_str`
-binds to.
+`str_concat` and the `str_buf_*` builder are not declared in the prelude: the
+compiler emits them for `+` on two `String`s and for `${...}` interpolation
+(each part is formatted into one byte buffer, which `str_buf_build` turns into
+the result). `int_to_str` is what `int::to_str` binds to, and the generic
+`to_str` is a value formatter for `extern` users.
 
 ## Extending the prelude
 

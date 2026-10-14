@@ -11,13 +11,41 @@
  *
  * A String is a built-in primitive, not an Obj; a `Value` holds it under
  * `VAL_STRING`.
+ *
+ * The bytes live in the tail of the String's own allocation (see
+ * `string_data`), so a string costs one `malloc`/`free` pair: the struct, the
+ * bytes and the embedded `byte[]` view are a single block.
  */
 typedef struct {
     size_t length;
     size_t hash;
-    char  *data;
-    Array *view;   /* lazily-created `byte[]` view of `data`; owned by the String */
+    /* The `byte[]` handed out for `s.buffer`: `buffer` points at the string's
+       bytes and `flags` is 0, so the view never owns them (`ob_free` on it is
+       a no-op) and cannot grow. It is materialized with the string, so
+       `s.buffer` never allocates. */
+    Array  view;
 } String;
+
+/* The String's bytes: NUL-terminated, `length` bytes (an embedded NUL is
+   allowed). They sit right after the struct, in the same allocation — there is
+   no separate `data` pointer to free or to dangle. */
+static inline const char *string_data(const String *str) {
+    return (const char *)(str + 1);
+}
+
+/* A String's own flags live in its embedded view's `flags` word (the struct has
+   no room of its own; the array flags only use bits 0 and 1). Bit 2 marks an
+   image constant: the program owns it, so `object::free` ignores it, like a
+   number. The constant pool releases it when the program does. */
+#define STRING_F_CONST  (1u << 2)
+
+static inline void string_mark_const(String *str) {
+    str->view.flags |= STRING_F_CONST;
+}
+
+static inline bool string_is_const(const String *str) {
+    return (str->view.flags & STRING_F_CONST) != 0;
+}
 
 /* Lifecycle */
 String *string_new(const char *data);
