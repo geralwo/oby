@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,6 +69,7 @@ static bool continues_line(Token t) {
         case TOKEN_AMP:
         case TOKEN_PIPE:
         case TOKEN_CARET:
+        case TOKEN_TILDE:
         case TOKEN_SHIFT_LEFT:
         case TOKEN_SHIFT_RIGHT:
         case TOKEN_AMP_EQUAL:
@@ -485,9 +487,11 @@ static ASTNode *parse_primary(Parser *p) {
         node->as.table.fields = arena_array_new(p->arena, sizeof(ASTNode *));
         skip_newlines(p);
         while (!check(p, TOKEN_RIGHT_BRACE) && !check(p, TOKEN_EOF)) {
+            int before = p->diag ? p->diag->error_count : 0;
             p->in_table_stmt = true;
             ASTNode *field = parse_stmt(p);
             if (field) array_push(node->as.table.fields, &field);
+            if (p->diag && p->diag->error_count > before) synchronize(p);
             skip_newlines(p);
         }
         expect(p, TOKEN_RIGHT_BRACE, "to close the table literal");
@@ -503,7 +507,9 @@ static ASTNode *parse_primary(Parser *p) {
         node->as.array.count = 0;
         node->as.array.count_const = false;
         if (!check(p, TOKEN_RIGHT_BRACKET) && !check(p, TOKEN_EOF)) {
-            ASTNode *first = parse_stmt(p);
+            /* Elements are expressions, not statements: `[x = 1]` used to
+               parse and then be dropped silently. */
+            ASTNode *first = parse_expr(p);
             /* `[expr; n]` is n copies of expr. */
             if (match(p, TOKEN_SEMICOLON)) {
                 node->as.array.repeat = first;
@@ -513,7 +519,7 @@ static ASTNode *parse_primary(Parser *p) {
             }
             if (first) array_push(node->as.array.elements, &first);
             while (match(p, TOKEN_COMMA)) {
-                ASTNode *elem = parse_stmt(p);
+                ASTNode *elem = parse_expr(p);
                 if (elem) array_push(node->as.array.elements, &elem);
             }
         }
@@ -1074,6 +1080,11 @@ static ASTNode *parse_stmt(Parser *p) {
         return node;
     }
 
+    /* `extern NAME(...)` — a native declaration. Tried before the binding
+       guess: `extern f() -> R` has the shape of `Type name` without `=`, and
+       only parsed through the expression fallback because of it. */
+    if (is_keyword(p->current, "extern")) return parse_extern_def(p);
+
     /* Explicit binding: `Type name = value`. */
     ASTNode *explicit_bind = try_parse_explicit_bind(p, in_table);
     if (explicit_bind) return explicit_bind;
@@ -1288,6 +1299,38 @@ static ASTNode *parse_stmt(Parser *p) {
 /* Array type suffix: `T[n]` (fixed) or `T[]` (growable). Shared by the path and
    grouped-type readings so a parenthesized function type can be suffixed
    (`((int) -> int)[]`). */
+/* Decode the length of a fixed array type: decimal, `0x` hex, `0b` binary,
+   with `_` separators (the lexer validated them). Reports and yields 0 when a
+   digit is out of range for the base or the value does not fit a size_t; the
+   parse has failed either way, so the shape is still an array. */
+static size_t parse_type_length(Parser *p, Token num) {
+    const char *s = num.start;
+    const char *end = num.start + num.length;
+    unsigned base = 10;
+    if (num.length > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) { base = 16; s += 2; }
+    else if (num.length > 2 && s[0] == '0' && (s[1] == 'b' || s[1] == 'B')) { base = 2; s += 2; }
+
+    size_t value = 0;
+    for (; s < end; s++) {
+        if (*s == '_') continue;
+        unsigned d;
+        if (*s >= '0' && *s <= '9') d = (unsigned)(*s - '0');
+        else if (*s >= 'a' && *s <= 'f') d = (unsigned)(*s - 'a' + 10);
+        else if (*s >= 'A' && *s <= 'F') d = (unsigned)(*s - 'A' + 10);
+        else d = base;   /* not a digit at all */
+        if (d >= base) {
+            parser_report(p, num, "invalid array length");
+            return 0;
+        }
+        if (value > (SIZE_MAX - d) / base) {
+            parser_report(p, num, "array length is too large");
+            return 0;
+        }
+        value = value * base + d;
+    }
+    return value;
+}
+
 static ASTNode *parse_type_suffix(Parser *p, ASTNode *element) {
     if (!check(p, TOKEN_LEFT_BRACKET)) return element;
     Token lb = p->current;
@@ -1299,7 +1342,7 @@ static ASTNode *parse_type_suffix(Parser *p, ASTNode *element) {
     if (check(p, TOKEN_NUMBER)) {
         Token num = p->current;
         advance(p);
-        arr->as.array_type.length = (size_t)atoi(num.start);
+        arr->as.array_type.length = parse_type_length(p, num);
         arr->as.array_type.has_length = true;
     }
     expect(p, TOKEN_RIGHT_BRACKET, "to close the array type");
@@ -1349,8 +1392,13 @@ static ASTNode *parse_type_ref(Parser *p) {
 
     while (check(p, TOKEN_COLON_COLON) || check(p, TOKEN_DOT)) {
         bool is_static = check(p, TOKEN_COLON_COLON);
+        Token sep = p->current;
         advance(p);
-        if (!check(p, TOKEN_IDENTIFIER)) break;
+        if (!check(p, TOKEN_IDENTIFIER)) {
+            parser_report(p, sep, "expected a type name after '%s'",
+                          is_static ? "::" : ".");
+            break;
+        }
         Token n = p->current;
         advance(p);
         PathSegment s = { arena_strndup(p->arena, n.start, n.length), is_static, NULL, n };
@@ -1451,15 +1499,20 @@ static ASTNode *parse_param(Parser *p) {
 static ASTNode *parse_block(Parser *p) {
     skip_newlines(p);
     Token t = p->current;
-    if (!match(p, TOKEN_LEFT_BRACE)) return NULL;
+    if (!match(p, TOKEN_LEFT_BRACE)) {
+        parser_report(p, t, "expected '{' to open a block");
+        return NULL;
+    }
 
     ASTNode *node = ast_node_new(p->arena, AST_BLOCK, t);
     node->as.block.stmts = arena_array_new(p->arena, sizeof(ASTNode *));
 
     skip_newlines(p);
     while (!check(p, TOKEN_RIGHT_BRACE) && !check(p, TOKEN_EOF)) {
+        int before = p->diag ? p->diag->error_count : 0;
         ASTNode *stmt = parse_stmt(p);
         if (stmt) array_push(node->as.block.stmts, &stmt);
+        if (p->diag && p->diag->error_count > before) synchronize(p);
         skip_newlines(p);
     }
     expect(p, TOKEN_RIGHT_BRACE, "to close the block");

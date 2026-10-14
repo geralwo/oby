@@ -1,0 +1,4 @@
+// error: expected ']' to close the array literal, found '='
+f = () {
+	y = [x = 1]
+}

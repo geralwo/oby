@@ -1,0 +1,2 @@
+// error: array length is too large
+Wide = packed int[99999999999999999999999] { }

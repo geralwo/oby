@@ -1,0 +1,127 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "compiler/lexer.h"
+#include "compiler/parser.h"
+#include "compiler/diag.h"
+#include "core/arena.h"
+#include "util.h"
+
+/* Parser-only corpus: the files under `tests/parse/`. One with no
+expectations must parse cleanly; a malformed one declares the exact messages
+it expects, in order, as `// error: <message>` lines. No sema, no VM — this
+pins the parser's own contract (slice 1 of `plans/parser_ast_stabilization.md`). */
+
+#define MAX_EXPECT 16
+#define MAX_MSG 256
+
+static int failures = 0;
+
+static void check(int cond, const char *what) {
+    if (!cond) {
+        printf("FAIL: %s\n", what);
+        failures++;
+    }
+}
+
+/* Collect the `// error: ...` lines of `source`, in order. */
+static size_t expected_errors(const char *source, char out[][MAX_MSG]) {
+    size_t n = 0;
+    const char *p = source;
+    while (*p && n < MAX_EXPECT) {
+        const char *line_end = strchr(p, '\n');
+        size_t len = line_end ? (size_t)(line_end - p) : strlen(p);
+        const char *line = p;
+        while (len > 0 && (*line == ' ' || *line == '\t')) { line++; len--; }
+        if (len >= 9 && memcmp(line, "// error:", 9) == 0) {
+            line += 9;
+            len -= 9;
+            while (len > 0 && (*line == ' ' || *line == '\t')) { line++; len--; }
+            while (len > 0 && (line[len - 1] == ' ' || line[len - 1] == '\t' ||
+                               line[len - 1] == '\r')) len--;
+            if (len >= MAX_MSG) len = MAX_MSG - 1;
+            memcpy(out[n], line, len);
+            out[n][len] = '\0';
+            n++;
+        }
+        if (!line_end) break;
+        p = line_end + 1;
+    }
+    return n;
+}
+
+static void run_case(const char *path) {
+    char *source = read_file(path);
+    if (!source) {
+        printf("FAIL: cannot read %s\n", path);
+        failures++;
+        return;
+    }
+
+    char want[MAX_EXPECT][MAX_MSG];
+    size_t want_n = expected_errors(source, want);
+
+    Diagnostics diag;
+    diag_init(&diag);
+    diag_set_source(&diag, path, source);
+    diag_set_capture(&diag, true);
+
+    Arena arena;
+    arena_init(&arena);
+    Lexer lex;
+    lexer_init(&lex, source);
+    Parser parser;
+    parser_init(&parser, &lex, &arena, &diag);
+    parse_program(&parser);
+
+    size_t got = 0;
+    if (diag.entries) {
+        for (size_t i = 0; i < array_length(diag.entries); i++) {
+            DiagEntry *e = (DiagEntry *)array_get(diag.entries, i);
+            if (!e || e->severity != 1) continue;
+            if (got < want_n && strcmp(e->message, want[got]) == 0) {
+                got++;
+                continue;
+            }
+            if (got < want_n) {
+                printf("FAIL %s: error %zu is \"%s\", expected \"%s\"\n",
+                       path, got + 1, e->message, want[got]);
+            } else {
+                printf("FAIL %s: unexpected error \"%s\"\n", path, e->message);
+            }
+            failures++;
+            got++;
+        }
+    }
+    if (got < want_n) {
+        printf("FAIL %s: %zu error(s) reported, %zu expected (missing \"%s\")\n",
+               path, got, want_n, want[got]);
+        failures++;
+    }
+    check(parser.had_error == (want_n > 0), path);
+
+    diag_free(&diag);
+    arena_free(&arena);
+    free(source);
+}
+
+int main(void) {
+    static const char *cases[] = {
+        "tests/parse/missing_block.oby",
+        "tests/parse/array_element_assign.oby",
+        "tests/parse/block_recovery.oby",
+        "tests/parse/table_recovery.oby",
+        "tests/parse/array_length_overflow.oby",
+        "tests/parse/type_ref_missing_name.oby",
+        "tests/parse/tilde_continue.oby",
+    };
+    size_t n = sizeof cases / sizeof cases[0];
+    for (size_t i = 0; i < n; i++) run_case(cases[i]);
+
+    if (failures) {
+        printf("%d failure(s)\n", failures);
+        return 1;
+    }
+    printf("parser corpus ok (%zu cases)\n", n);
+    return 0;
+}

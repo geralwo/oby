@@ -1,0 +1,5 @@
+// error: expected a name after '::', found '+'
+Holder = type {
+	x = 0
+	::+ = 5
+}
