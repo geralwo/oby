@@ -34,13 +34,16 @@ implemented are listed in [§13](#13-not-yet-implemented).
 
 ## 2. Lexical structure
 
+The grammar is written out as EBNF in `docs/grammar.md` — the source of truth
+for syntax; this chapter describes it in prose.
+
 ### 2.1 Tokens
 
 | Token | Form |
 |-------|------|
 | Identifier | `[A-Za-z_][A-Za-z0-9_]*` |
 | Integer | `[0-9]+` decimal, `0x1F` hex, `0b1010` binary (no octal); `_` between digits is a separator (`1_000_000`) |
-| Float | `[0-9]+ '.' [0-9]+` or with an exponent `[eE][+-]?[0-9]+`; separators allowed too |
+| Float | `[0-9]+ '.' [0-9]+` or with an exponent `[eE][+-]?[0-9]+`; separators allowed; always a `float` (4-byte) — a lowercase `f` suffix (`1f`) is optional, and a `double` is explicit (`double d = 1.5`, `double(x)`) |
 | String | `"` … `"` — characters up to the next `"` |
 | Character | `'` … `'` — one character or escape, a `byte` |
 | Comment | `//` … end of line |
@@ -55,6 +58,8 @@ Notes:
   also `x = 0 y = 0` — a second statement needs no separator when the text
   cannot continue the first).
 - A `.` only joins a number when a digit follows, so `1.method` is `1` `.` `method`.
+- A number followed by an identifier character is one malformed number
+  (`1foo`, `1F`); only a lowercase `f` ends a valid float literal.
 - **Integer literals** are `0x` hex or `0b` binary only when they start with `0`;
   digits must fit the base (`0x1Fg` and `0b2` are errors), and there is no octal
   (`010` is ten).
@@ -206,9 +211,10 @@ A **single uppercase letter** is reserved for generic parameters (`Box<T>`,
 
 The native numeric types are built in so the compiler knows their
 representation. `float` (4 bytes) and `double` (8 bytes) additionally carry
-floating-point semantics that a `packed` declaration cannot express. The
-prelude attaches their constructors and methods (see
-[§11](#11-standard-library)).
+floating-point semantics that a `packed` declaration cannot express. A float
+literal is a `float`; to build a `double`, name the type — `double d = 1.5`
+(the literal takes it whole) or `double(x)`. The prelude attaches their
+constructors and methods (see [§11](#11-standard-library)).
 
 ### 4.1 Packed types
 
@@ -981,8 +987,9 @@ with a non-String operand is an error — there is no implicit `to_str`, so writ
 
 Unary `-` negates; it widens `byte` to `int`, and negating an unsigned value is
 an error (convert to a signed type first). Unary `+` is **not** part of the
-language — `x =+ 1` reads as `= (+1)` — and neither is any other reversed
-assignment spelling (see **Compound assignment** in §7).
+language: `x =+ 1` is an error (`'+' cannot start an expression; did you mean
+'+='?`), and so is every other reversed assignment spelling (see **Compound
+assignment** in §7).
 
 **Bitwise operators** need integer operands (`&`, `|`, `^`, and `~` reject
 floating point). `&`, `|`, and `^` promote like `+`: the wider operand's type
@@ -1197,8 +1204,8 @@ than calling into the wrong function. `chmod 0755` is applied on Unix.
 
 The following appear in the older design but are **not** part of OBY today:
 
-- Implicit narrowing conversions (`int(int64)`, `float` → `int`); only `byte(x)`
-  is explicit.
+- Implicit narrowing conversions (`int(int64)`, `float` → `int`); `byte(x)`,
+  `float(x)` and `double(x)` are explicit.
 - Packed values crossing tagged boundaries (object fields, natives,
   interpolation).
 - Dynamic (non-constant) indexing of packed values.

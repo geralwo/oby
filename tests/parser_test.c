@@ -124,6 +124,8 @@ int main(void) {
         "tests/parse/empty_type_args.oby",
         /* Decision 6: `;` terminates like a newline. */
         "tests/parse/terminators.oby",
+        /* A malformed number is one lexer error. */
+        "tests/parse/malformed_number.oby",
     };
     size_t n = sizeof cases / sizeof cases[0];
     for (size_t i = 0; i < n; i++) run_case(cases[i]);

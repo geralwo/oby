@@ -470,8 +470,14 @@ static void gen_call_to(Codegen *cg, ASTNode *node, size_t dest) {
         return;
     }
 
-    /* `T()` on a packed type with no matching `::new` zero-initializes. */
+    /* A packed type with no matching `::new`: `T()` zero-initializes, and
+       `float(x)` / `double(x)` is the conversion itself (sema has checked the
+       argument, and a literal argument already has the target type). */
     if (!target && ft && ft->kind == TYPE_PACKED) {
+        if (argc == 1) {
+            gen_expr_as(cg, *(ASTNode **)array_get(args, 0), dest, node->type);
+            return;
+        }
         emit(cg, INSTR_ABC(OP_ZERO, dest, (int)node_size(node), 0));
         return;
     }

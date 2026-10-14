@@ -104,10 +104,13 @@ static bool scan_digit_run(Lexer *l, int base) {
     }
 }
 
-/* number ::= digit ( '_'? digit )* ( '.' digit… )? ( [eE] [+-]? digit… )?
+/* number ::= digit ( '_'? digit )* ( '.' digit… )? ( [eE] [+-]? digit… )? 'f'?
    An integer may also be written `0x` (hex) or `0b` (binary); there is no
    octal. A '.' only joins the number when a digit follows, so `1.method` still
-   lexes as `1` `.` `method`. A `_` between two digits is a separator. */
+   lexes as `1` `.` `method`. A `_` between two digits is a separator, and a
+   lowercase `f` makes a `float` literal (`1f` is 1.0 as a `float`). Anything
+   else that reads as an identifier makes the run one malformed number: `1foo`
+   is not `1f` and `oo`, and `1F` is not a `float`. */
 static Token number(Lexer *l) {
     /* The first digit was consumed by the scanner, so the prefix is checked at
        the current position; `l->start[0]` is that first digit. */
@@ -148,6 +151,17 @@ static Token number(Lexer *l) {
             if (peek(l) == '+' || peek(l) == '-') advance(l);
             if (!scan_digit_run(l, 10)) return error_token(l, BAD_SEPARATOR);
         }
+    }
+
+    /* A lowercase `f` marks a `float`; anything else that reads as an
+       identifier makes the whole run one malformed number. */
+    if (peek(l) == 'f') {
+        is_float = true;
+        advance(l);
+    }
+    if (isalnum(peek(l)) || peek(l) == '_') {
+        while (isalnum(peek(l)) || peek(l) == '_') advance(l);
+        return error_token(l, "malformed number");
     }
 
     return make_token(l, is_float ? TOKEN_FLOAT : TOKEN_NUMBER);

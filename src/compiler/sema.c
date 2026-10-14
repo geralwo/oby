@@ -241,6 +241,14 @@ static bool literal_fits(Type *t, bool neg, unsigned long long mag) {
    NULL when this is not an integer literal or `expect` is not an integer
    type — the ordinary rules then apply. */
 static Type *adapt_literal_to(Sema *s, ASTNode *node, Type *expect) {
+    /* A float literal takes the expected float type: `double d = 1.5` is a
+       real double (the constant is stored 64-bit, so no float round trip),
+       and `float f = 1.5` keeps the 4-byte meaning (decision 10). */
+    if (node && node->kind == AST_LITERAL && node->token.kind == TOKEN_FLOAT &&
+        expect && is_float_type(expect)) {
+        node->type = expect;
+        return expect;
+    }
     bool neg;
     unsigned long long mag;
     if (!literal_int_value(node, &neg, &mag)) return NULL;
@@ -2131,6 +2139,21 @@ static Type *resolve_call_overload(Sema *s, ASTNode *callee, Array *args,
             return ctor->type;
         }
         if (tt->kind == TYPE_PACKED && argc == 0) return tt; /* zero-init */
+        /* `float(x)` / `double(x)`: an explicit conversion of one numeric
+           value (decision 10). A float literal argument takes the target type
+           whole, so `double(0.1)` does not round through `float`. */
+        if (tt->kind == TYPE_PACKED && argc == 1 && is_float_type(tt)) {
+            Type *at = arg_types[0];
+            if (!at || at->kind == TYPE_UNKNOWN) return s->types.unknown;
+            if (!is_numeric(at)) {
+                char got[64];
+                type_str(at, got, sizeof(got));
+                sema_error(s, callee->token, "cannot convert '%s' to '%s'", got, tname);
+                return s->types.unknown;
+            }
+            adapt_literal_to(s, *(ASTNode **)array_get(args, 0), tt);
+            return tt;
+        }
         if (array_length(ctors) == 0) {
             sema_error(s, callee->token, "type '%s' has no constructor", tname);
         } else {
@@ -3354,6 +3377,8 @@ static void coerce_call_args(Sema *s, Scope *scope, Array *args, Type *ft) {
             unsigned long long mag;
             if (literal_int_value(arg, &neg, &mag))   /* an integer literal */
                 check_expr_as(s, arg, scope, ft->params[i]);
+            else if (arg->kind == AST_LITERAL && arg->token.kind == TOKEN_FLOAT)
+                adapt_literal_to(s, arg, ft->params[i]);   /* a float literal */
         }
     }
 }
@@ -3488,7 +3513,11 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
     switch (node->kind) {
         case AST_LITERAL:
             if (node->token.kind == TOKEN_FLOAT) {
-                node->type = s->types.double_type;
+                /* A float literal is a `float`; the lowercase `f` suffix only
+                   says so out loud. A `double` is spelled out — `double d =
+                   1.5` (the literal takes that type whole, see
+                   `adapt_literal_to`) or `double(x)` (decision 10). */
+                node->type = s->types.float_type;
             } else if (node->token.kind == TOKEN_NUMBER) {
                 /* A bare literal is the smallest of `int` / `int64` / `uint64`
                    that holds the value; anything larger is out of range. */

@@ -1,0 +1,2 @@
+// error: malformed number
+x = 1foo
