@@ -12,6 +12,7 @@ src/core/os.c
 src/core/version.c
 src/compiler/lexer.c
 src/compiler/ast.c
+src/compiler/ast_emit.c
 src/compiler/parser.c
 src/compiler/ast_printer.c
 src/compiler/type.c

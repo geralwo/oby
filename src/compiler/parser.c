@@ -1623,6 +1623,7 @@ static ASTNode *try_parse_func_literal(Parser *p) {
 
     ParserState s = save_state(p);
     bool saved_quiet = p->quiet;
+    size_t deferred_before = p->deferred ? array_length(p->deferred) : 0;
     p->quiet = true;   /* a failed guess must not report diagnostics */
     Token start = p->current;
     advance(p); /* '(' */
@@ -1644,6 +1645,16 @@ static ASTNode *try_parse_func_literal(Parser *p) {
     }
 
     if (!check(p, TOKEN_LEFT_BRACE)) { p->quiet = saved_quiet; restore_state(p, s); return NULL; }
+
+    /* A guess that only parsed by swallowing a report is not this reading:
+       `while (j < n) { ... }` must stay a parenthesized comparison, not a
+       parameter list that dropped `< n`. */
+    if ((p->deferred ? array_length(p->deferred) : 0) != deferred_before) {
+        p->quiet = saved_quiet;
+        restore_state(p, s);
+        return NULL;
+    }
+
     p->quiet = saved_quiet;
     parser_flush(p);   /* committed: the parameter and return types are real now */
     ASTNode *body = parse_block(p);

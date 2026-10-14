@@ -154,6 +154,8 @@ int main(void) {
            a type-argument list cannot drop an argument. */
         "tests/parse/table_non_member.oby",
         "tests/parse/type_args_hole.oby",
+        /* Slice 7: a parenthesized comparison is not a parameter list. */
+        "tests/parse/paren_comparison.oby",
     };
     size_t n = sizeof cases / sizeof cases[0];
     for (size_t i = 0; i < n; i++) run_case(cases[i]);

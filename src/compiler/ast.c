@@ -22,9 +22,10 @@ static const char *const ast_kind_names[] = {
 _Static_assert(sizeof ast_kind_names / sizeof ast_kind_names[0] == AST_KIND_COUNT,
                "ast_kind_names must name every AST kind");
 
-static const char *ast_kind_name(int kind) {
-    if (kind < 0 || kind >= AST_KIND_COUNT) return "?";
-    return ast_kind_names[kind];
+const char *ast_kind_name(NodeType kind) {
+    int k = (int)kind;
+    if (k < 0 || k >= AST_KIND_COUNT) return "?";
+    return ast_kind_names[k];
 }
 
 ASTNode *ast_node_new(Arena *arena, NodeType kind, Token token) {
@@ -307,7 +308,7 @@ ASTNode *ast_clone(Arena *arena, ASTNode *node) {
                clone a node with an empty union — silently. The parser test
                clones one node of every kind, so a new kind fails there. */
             fprintf(stderr, "ast_clone: unhandled node kind %d (%s)\n",
-                    (int)node->kind, ast_kind_name((int)node->kind));
+                    (int)node->kind, ast_kind_name(node->kind));
             assert(0 && "ast_clone: unhandled node kind");
             break;
     }
@@ -339,7 +340,7 @@ static void v_report(AstCheck *v, const ASTNode *node, const char *fmt, ...) {
     va_end(ap);
     if (v->report)
         fprintf(stderr, "ast_validate: line %d: %s: %s\n",
-                node->token.line, ast_kind_name((int)node->kind), msg);
+                node->token.line, ast_kind_name(node->kind), msg);
     v->violations++;
 }
 
@@ -710,4 +711,147 @@ size_t ast_validate(const ASTNode *node) {
 
 size_t ast_validate_quiet(const ASTNode *node) {
     return validate_impl(node, false);
+}
+
+/* ------------------------------------------------------------------ */
+/* Walking the tree                                                   */
+/* ------------------------------------------------------------------ */
+
+static void visit_list(Array *list, void *ctx, void (*visit)(ASTNode *, void *)) {
+    if (!list) return;
+    for (size_t i = 0; i < array_length(list); i++) {
+        visit(*(ASTNode **)array_get(list, i), ctx);
+    }
+}
+
+void ast_for_each_child(ASTNode *node, void *ctx, void (*visit)(ASTNode *, void *)) {
+    if (!node) return;
+    switch (node->kind) {
+        case AST_PROGRAM: visit_list(node->as.program.stmts, ctx, visit); return;
+        case AST_BLOCK:   visit_list(node->as.block.stmts, ctx, visit); return;
+        case AST_BIND:
+            visit(node->as.bind.type, ctx);
+            visit(node->as.bind.value, ctx);
+            return;
+        case AST_ASSIGN:
+            visit(node->as.assign.target, ctx);
+            visit(node->as.assign.value, ctx);
+            return;
+        case AST_COMPOUND_ASSIGN:
+            visit(node->as.compound.target, ctx);
+            visit(node->as.compound.value, ctx);
+            return;
+        case AST_MEMBER_ASSIGN:
+            visit(node->as.member_assign.target, ctx);
+            visit(node->as.member_assign.value, ctx);
+            return;
+        case AST_MEMBER_ACCESS:
+            visit(node->as.member_access.object, ctx);
+            return;
+        case AST_CALL:
+            visit(node->as.call.callee, ctx);
+            visit_list(node->as.call.args, ctx, visit);
+            return;
+        case AST_INDEX:
+            visit(node->as.index.target, ctx);
+            visit(node->as.index.index, ctx);
+            return;
+        case AST_TABLE_LITERAL:
+            visit_list(node->as.table.fields, ctx, visit);
+            return;
+        case AST_ARRAY_LITERAL:
+            visit_list(node->as.array.elements, ctx, visit);
+            visit(node->as.array.repeat, ctx);
+            visit(node->as.array.count_expr, ctx);
+            return;
+        case AST_INTERPOLATED_STRING:
+            visit_list(node->as.interpolated.parts, ctx, visit);
+            return;
+        case AST_BINARY_EXPR:
+            visit(node->as.binary.left, ctx);
+            visit(node->as.binary.right, ctx);
+            return;
+        case AST_UNARY_EXPR:
+            visit(node->as.unary.operand, ctx);
+            return;
+        case AST_RETURN:
+            visit(node->as.ret.value, ctx);
+            return;
+        case AST_IF:
+            visit(node->as.if_stmt.cond, ctx);
+            visit(node->as.if_stmt.then_branch, ctx);
+            visit(node->as.if_stmt.else_branch, ctx);
+            return;
+        case AST_WHILE:
+            visit(node->as.while_stmt.cond, ctx);
+            visit(node->as.while_stmt.body, ctx);
+            return;
+        case AST_FOR:
+            visit(node->as.for_stmt.init, ctx);
+            visit(node->as.for_stmt.cond, ctx);
+            visit(node->as.for_stmt.step, ctx);
+            visit(node->as.for_stmt.body, ctx);
+            return;
+        case AST_SWITCH:
+            visit(node->as.switch_stmt.expr, ctx);
+            visit_list(node->as.switch_stmt.cases, ctx, visit);
+            visit(node->as.switch_stmt.default_body, ctx);
+            return;
+        case AST_CASE:
+            visit(node->as.case_stmt.value, ctx);
+            visit(node->as.case_stmt.range_hi, ctx);
+            visit(node->as.case_stmt.guard, ctx);
+            visit(node->as.case_stmt.body, ctx);
+            return;
+        case AST_FUNC_LITERAL:
+            visit_list(node->as.func.params, ctx, visit);
+            visit(node->as.func.ret_type, ctx);
+            visit(node->as.func.body, ctx);
+            return;
+        case AST_EXTERN_DEF:
+            visit_list(node->as.extern_def.params, ctx, visit);
+            visit(node->as.extern_def.ret_type, ctx);
+            return;
+        case AST_PARAM:
+            visit(node->as.param.type, ctx);
+            return;
+        case AST_PACKED_DEF:
+            visit(node->as.packed_def.target, ctx);
+            visit(node->as.packed_def.element, ctx);
+            visit(node->as.packed_def.body, ctx);
+            return;
+        case AST_TYPE_DEF:
+            visit(node->as.type_def.target, ctx);
+            visit(node->as.type_def.body, ctx);
+            return;
+        case AST_TYPE_ALIAS:
+            visit(node->as.type_alias.type, ctx);
+            return;
+        case AST_ENUM_DEF:
+            visit(node->as.enum_def.target, ctx);
+            if (node->as.enum_def.items) {
+                for (size_t i = 0; i < array_length(node->as.enum_def.items); i++) {
+                    EnumItem *item = (EnumItem *)array_get(node->as.enum_def.items, i);
+                    visit(item->value, ctx);
+                }
+            }
+            return;
+        case AST_ARRAY_TYPE:
+            visit(node->as.array_type.element, ctx);
+            return;
+        case AST_FUNC_TYPE:
+            visit_list(node->as.func_type.params, ctx, visit);
+            visit(node->as.func_type.ret, ctx);
+            return;
+        case AST_NUMBER_LITERAL:
+        case AST_STRING_LITERAL:
+        case AST_CHAR_LITERAL:
+        case AST_PATH:
+        case AST_NULL:
+        case AST_USE:
+        case AST_BREAK:
+        case AST_CONTINUE:
+        case AST_KIND_COUNT:   /* not a kind; keeps the switch exhaustive */
+            return;
+    }
 }

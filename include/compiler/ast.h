@@ -263,6 +263,10 @@ typedef struct ASTNode {
 
 ASTNode *ast_node_new(Arena *arena, NodeType type, Token token);
 
+/* The kind's name (`"AST_IF"`), for diagnostics and coverage reports;
+   `"?"` for a value that is not a kind. */
+const char *ast_kind_name(NodeType kind);
+
 /* Structural invariants of a freshly parsed tree: every child the grammar
    requires is present, every list holds the form it should, and no SEMA field
    has been written yet. Walks the whole tree, prints each violation as
@@ -275,6 +279,12 @@ size_t ast_validate(const ASTNode *node);
 /* The same check without printing, for callers that only need the count
    (the parser fuzzer shrinks a failing input with it). */
 size_t ast_validate_quiet(const ASTNode *node);
+
+/* Call `visit` for every direct child node of `node` — the statement lists,
+   the child expressions and the type arguments included — passing `ctx`
+   through. `src/lsp/query.c`'s `scan` walks the same shape in its own
+   switch; keep the two in step. */
+void ast_for_each_child(ASTNode *node, void *ctx, void (*visit)(ASTNode *, void *));
 
 /* A deep copy of `node` (children included) in `arena`. Sema's annotations are
    not carried over — `type`/`sym`, a path's `syms`, a function literal's

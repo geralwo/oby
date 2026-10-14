@@ -1,0 +1,14 @@
+// A parenthesized comparison is a comparison, not a parameter list. The
+// function-literal guess used to read `(j < n)` as `(j)` after swallowing
+// `< n` as a failed type-argument list, and flushed the report at the commit
+// — so `while (j < n) { ... }` misparsed (slice 7).
+while (j < n) {
+    j += 1
+}
+
+x = (a < b)
+y = (a) < (b)
+
+// A parenthesized function literal stays a function literal.
+f = (int n) -> int { return n }
+g = ((int n) -> int { return n })

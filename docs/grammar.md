@@ -1,9 +1,16 @@
 # The OBY grammar
 
+**Frozen 2026-10-14.** The syntax is pinned by this file; a change to it goes
+through this file first and is a breaking change. Three tests keep it that
+way: `tests/parser_test.c` (one snippet per production, exact diagnostics for
+the malformed ones), `tests/roundtrip_test.c` (parse → write out → parse must
+give the same tree; the listed sources must reach every node kind) and
+`tests/parser_fuzz_test.c` (random streams must not crash or hang the parser,
+and a silent parse must produce a tree the grammar describes).
+
 The source of truth for OBY's **syntax**, derived from the implementation
 (`src/compiler/lexer.c`, `src/compiler/parser.c`). `docs/oby.md` describes the
-language in prose and links here for the exact grammar; a syntax change goes
-through this file first.
+language in prose and links here for the exact grammar.
 
 Notation is EBNF: `x?` optional, `x*` zero or more, `x+` one or more; `,` is
 concatenation and `|` choice. Terminals are quoted (`'('`), rule names are

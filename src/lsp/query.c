@@ -365,148 +365,6 @@ bool lsp_target_decl_token(const LspTarget *target, Token *out) {
 /* Walking the tree for completion                                    */
 /* ------------------------------------------------------------------ */
 
-/* Call `visit` for every direct child node of `node` — the same shape `scan`
-   walks in its own switch; keep the two in step. */
-static void for_each_child(ASTNode *node, void *ctx, void (*visit)(ASTNode *, void *));
-
-static void visit_list(Array *list, void *ctx, void (*visit)(ASTNode *, void *)) {
-    if (!list) return;
-    for (size_t i = 0; i < array_length(list); i++) {
-        visit(*(ASTNode **)array_get(list, i), ctx);
-    }
-}
-
-static void for_each_child(ASTNode *node, void *ctx, void (*visit)(ASTNode *, void *)) {
-    switch (node->kind) {
-        case AST_PROGRAM: visit_list(node->as.program.stmts, ctx, visit); return;
-        case AST_BLOCK:   visit_list(node->as.block.stmts, ctx, visit); return;
-        case AST_BIND:
-            visit(node->as.bind.type, ctx);
-            visit(node->as.bind.value, ctx);
-            return;
-        case AST_ASSIGN:
-            visit(node->as.assign.target, ctx);
-            visit(node->as.assign.value, ctx);
-            return;
-        case AST_COMPOUND_ASSIGN:
-            visit(node->as.compound.target, ctx);
-            visit(node->as.compound.value, ctx);
-            return;
-        case AST_MEMBER_ASSIGN:
-            visit(node->as.member_assign.target, ctx);
-            visit(node->as.member_assign.value, ctx);
-            return;
-        case AST_MEMBER_ACCESS:
-            visit(node->as.member_access.object, ctx);
-            return;
-        case AST_CALL:
-            visit(node->as.call.callee, ctx);
-            visit_list(node->as.call.args, ctx, visit);
-            return;
-        case AST_INDEX:
-            visit(node->as.index.target, ctx);
-            visit(node->as.index.index, ctx);
-            return;
-        case AST_TABLE_LITERAL:
-            visit_list(node->as.table.fields, ctx, visit);
-            return;
-        case AST_ARRAY_LITERAL:
-            visit_list(node->as.array.elements, ctx, visit);
-            visit(node->as.array.repeat, ctx);
-            visit(node->as.array.count_expr, ctx);
-            return;
-        case AST_INTERPOLATED_STRING:
-            visit_list(node->as.interpolated.parts, ctx, visit);
-            return;
-        case AST_BINARY_EXPR:
-            visit(node->as.binary.left, ctx);
-            visit(node->as.binary.right, ctx);
-            return;
-        case AST_UNARY_EXPR:
-            visit(node->as.unary.operand, ctx);
-            return;
-        case AST_RETURN:
-            visit(node->as.ret.value, ctx);
-            return;
-        case AST_IF:
-            visit(node->as.if_stmt.cond, ctx);
-            visit(node->as.if_stmt.then_branch, ctx);
-            visit(node->as.if_stmt.else_branch, ctx);
-            return;
-        case AST_WHILE:
-            visit(node->as.while_stmt.cond, ctx);
-            visit(node->as.while_stmt.body, ctx);
-            return;
-        case AST_FOR:
-            visit(node->as.for_stmt.init, ctx);
-            visit(node->as.for_stmt.cond, ctx);
-            visit(node->as.for_stmt.step, ctx);
-            visit(node->as.for_stmt.body, ctx);
-            return;
-        case AST_SWITCH:
-            visit(node->as.switch_stmt.expr, ctx);
-            visit_list(node->as.switch_stmt.cases, ctx, visit);
-            visit(node->as.switch_stmt.default_body, ctx);
-            return;
-        case AST_CASE:
-            visit(node->as.case_stmt.value, ctx);
-            visit(node->as.case_stmt.range_hi, ctx);
-            visit(node->as.case_stmt.guard, ctx);
-            visit(node->as.case_stmt.body, ctx);
-            return;
-        case AST_FUNC_LITERAL:
-            visit_list(node->as.func.params, ctx, visit);
-            visit(node->as.func.ret_type, ctx);
-            visit(node->as.func.body, ctx);
-            return;
-        case AST_EXTERN_DEF:
-            visit_list(node->as.extern_def.params, ctx, visit);
-            visit(node->as.extern_def.ret_type, ctx);
-            return;
-        case AST_PARAM:
-            visit(node->as.param.type, ctx);
-            return;
-        case AST_PACKED_DEF:
-            visit(node->as.packed_def.target, ctx);
-            visit(node->as.packed_def.element, ctx);
-            visit(node->as.packed_def.body, ctx);
-            return;
-        case AST_TYPE_DEF:
-            visit(node->as.type_def.target, ctx);
-            visit(node->as.type_def.body, ctx);
-            return;
-        case AST_TYPE_ALIAS:
-            visit(node->as.type_alias.type, ctx);
-            return;
-        case AST_ENUM_DEF:
-            visit(node->as.enum_def.target, ctx);
-            if (node->as.enum_def.items) {
-                for (size_t i = 0; i < array_length(node->as.enum_def.items); i++) {
-                    EnumItem *item = (EnumItem *)array_get(node->as.enum_def.items, i);
-                    visit(item->value, ctx);
-                }
-            }
-            return;
-        case AST_ARRAY_TYPE:
-            visit(node->as.array_type.element, ctx);
-            return;
-        case AST_FUNC_TYPE:
-            visit_list(node->as.func_type.params, ctx, visit);
-            visit(node->as.func_type.ret, ctx);
-            return;
-        case AST_NUMBER_LITERAL:
-        case AST_STRING_LITERAL:
-        case AST_CHAR_LITERAL:
-        case AST_PATH:
-        case AST_NULL:
-        case AST_USE:
-        case AST_BREAK:
-        case AST_CONTINUE:
-        case AST_KIND_COUNT:   /* not a kind; keeps the switch exhaustive */
-            return;
-    }
-}
-
 /* Does any token in this subtree cover `offset`? */
 typedef struct {
     const char *source;
@@ -542,7 +400,7 @@ static bool subtree_covers(ASTNode *node, const char *source, size_t source_len,
             return true;
     }
     CoverWalk w = { source, source_len, offset, false };
-    for_each_child(node, &w, cover_visit);
+    ast_for_each_child(node, &w, cover_visit);
     return w.found;
 }
 
@@ -565,7 +423,7 @@ static void find_function(ASTNode *node, void *raw) {
     FunctionWalk *w = (FunctionWalk *)raw;
     if (!node || !subtree_covers(node, w->source, w->source_len, w->offset)) return;
     if (node->kind == AST_FUNC_LITERAL) w->best = node;
-    for_each_child(node, w, function_child);
+    ast_for_each_child(node, w, function_child);
 }
 
 /* The binds written before the cursor — without descending into nested
@@ -595,7 +453,7 @@ static void collect_binds(ASTNode *node, void *raw) {
             start < w->offset)
             array_push(w->out, &node->sym);
     }
-    for_each_child(node, w, bind_child);
+    ast_for_each_child(node, w, bind_child);
 }
 
 void lsp_visible_bindings(ASTNode *program, const char *source, size_t source_len,
