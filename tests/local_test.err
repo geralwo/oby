@@ -1,4 +1,4 @@
 tests/local_test.oby:19:2: warning: 'x' is undeclared; the assignment declares a new local (write 'local x = ...')
- 19 | 	x = 99
-    |  ^
+ 19 |         x = 99
+    |         ^
 0 errors, 1 warning

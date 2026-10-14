@@ -1,0 +1,4 @@
+tests/tab_indent_test.oby:5:2: warning: 'x' is undeclared; the assignment declares a new local (write 'local x = ...')
+ 5 |         x = 1
+   |         ^
+0 errors, 1 warning

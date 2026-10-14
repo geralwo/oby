@@ -1,7 +1,7 @@
 tests/dollar_test.oby:21:2: warning: 'score' is undeclared; the assignment declares a new local (write 'local score = ...')
- 21 | 	score = 99
-    |  ^^^^^
+ 21 |         score = 99
+    |         ^^^^^
 tests/dollar_test.oby:31:2: warning: 'inc' is undeclared; the assignment declares a new local (write 'local inc = ...')
- 31 | 	inc = (int n) -> int { return n + 100 }
-    |  ^^^
+ 31 |         inc = (int n) -> int { return n + 100 }
+    |         ^^^
 0 errors, 2 warnings

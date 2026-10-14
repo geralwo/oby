@@ -1,0 +1,6 @@
+// The caret counts columns, not bytes: a tab advances to the next stop, and
+// the snippet is printed expanded to match (issue 21). Indented with tabs.
+Fn = () -> void
+Fn f = () -> void {
+	x = 1
+}

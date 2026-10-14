@@ -73,6 +73,17 @@ static void get_line(const char *source, int line, const char **out, size_t *len
    kilobyte of caret underline is unreadable. */
 #define DIAG_SNIPPET_MAX 100   /* characters shown, at most */
 #define DIAG_SNIPPET_LEAD 30   /* kept before the caret */
+#define DIAG_TAB_STOP 8        /* a terminal's tab width */
+
+/* The terminal column a byte of `line` starts at: a tab is one byte but a
+   terminal advances it to the next stop, and the caret has to count what is
+   printed, not what is stored. */
+static size_t term_col(const char *line, size_t upto) {
+    size_t col = 0;
+    for (size_t i = 0; i < upto; i++)
+        col += line[i] == '\t' ? DIAG_TAB_STOP - (col % DIAG_TAB_STOP) : 1;
+    return col;
+}
 
 static void print_location(Diagnostics *d, int line, const char *pos, size_t len) {
     int col = compute_col(d->source, pos);
@@ -100,7 +111,20 @@ static void print_location(Diagnostics *d, int line, const char *pos, size_t len
     const char *pre = start > 0 ? "..." : "";
     const char *post = end < ll ? "..." : "";
 
-    fprintf(stderr, " %*d | %s%.*s%s\n", w, line, pre, (int)(end - start), ls + start, post);
+    /* The line, with tabs expanded the way the terminal shows them. */
+    fprintf(stderr, " %*d | %s", w, line, pre);
+    size_t printed = term_col(ls, start);
+    for (size_t i = start; i < end; i++) {
+        if (ls[i] == '\t') {
+            size_t stop = DIAG_TAB_STOP - (printed % DIAG_TAB_STOP);
+            for (size_t s = 0; s < stop; s++) fputc(' ', stderr);
+            printed += stop;
+        } else {
+            fputc(ls[i], stderr);
+            printed++;
+        }
+    }
+    fprintf(stderr, "%s\n", post);
 
     /* Caret line: the token's span, clipped to the window; a token that runs
        past the cut ends in `...` too. */
@@ -110,9 +134,13 @@ static void print_location(Diagnostics *d, int line, const char *pos, size_t len
     if (caret == 0) caret = 1;
     bool continues = end < ll && at + span > end;
 
+    size_t column = term_col(ls, at) - term_col(ls, start);
+    size_t width = term_col(ls, at + caret) - term_col(ls, at);
+    if (width == 0) width = 1;
+
     fprintf(stderr, " %*s | ", w, "");
-    for (size_t i = 0; i < strlen(pre) + (at - start); i++) fputc(' ', stderr);
-    for (size_t i = 0; i < caret; i++) fputc('^', stderr);
+    for (size_t i = 0; i < strlen(pre) + column; i++) fputc(' ', stderr);
+    for (size_t i = 0; i < width; i++) fputc('^', stderr);
     if (continues) fputs("...", stderr);
     fprintf(stderr, "\n");
 }
