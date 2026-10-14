@@ -35,3 +35,48 @@ check(l.at(0)(3) == 9)
 // A grouped non-function type takes a suffix too.
 (int)[] xs = [1, 2]
 check(xs[1] == 2)
+
+// Via a function-type alias.
+IntFn = (int) -> int
+IntFn[] afs = [dbl, trp]
+check(afs.length == 2)
+check(afs[1](2) == 6)
+
+// An empty array of functions grows like any array.
+IntFn[] pushed = []
+pushed.push(dbl)
+check(pushed[0](3) == 6)
+
+// Inference from the elements, no annotation.
+inferred = [dbl, trp]
+check(inferred[0](10) == 20)
+
+// Anonymous function literals.
+lits = [() -> int { return 5 }, () -> int { return 6 }]
+check(lits[1]() == 6)
+
+// Function arrays as members, alias and inline.
+Cbs = type {
+	IntFn[] fs = []
+	((int) -> int)[] gs = []
+	::new = () -> Cbs { return {} }
+}
+c = Cbs::new()
+c.fs.push(dbl)
+c.gs.push(trp)
+check(c.fs[0](4) == 8)
+check(c.gs[0](4) == 12)
+
+// A function-valued member.
+Slots = type {
+	IntFn f = dbl
+	::new = () -> Slots { return {} }
+}
+s = Slots::new()
+check(s.f(5) == 10)
+
+// As a parameter, a return value, and a chain off a call result.
+len_of = (IntFn[] xs) -> int { return xs.length }
+check(len_of([dbl, trp]) == 2)
+make = () -> IntFn[] { return [dbl] }
+check(make()[0](6) == 12)

@@ -1,4 +1,5 @@
 #define _POSIX_C_SOURCE 200809L
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -38,6 +39,8 @@ static void restore_state(Parser *p, ParserState s) {
     p->current = s.cur_tok;
     p->previous = s.prev_tok;
 }
+
+static void parser_report(Parser *p, Token tok, const char *fmt, ...);
 
 /* Keywords are contextual: the lexer emits plain identifiers. */
 static bool is_keyword(Token t, const char *kw) {
@@ -99,10 +102,9 @@ static void advance(Parser *p) {
     while (p->current.kind == TOKEN_NEWLINE && continues_line(p->previous)) {
         p->current = scan_token(p->lexer);
     }
-    if (p->current.kind == TOKEN_ERROR && !p->quiet) {
-        diag_error(p->diag, p->current, "%s",
-                   p->current.message ? p->current.message : "invalid token");
-        p->had_error = true;
+    if (p->current.kind == TOKEN_ERROR) {
+        parser_report(p, p->current, "%s",
+                      p->current.message ? p->current.message : "invalid token");
     }
 }
 
@@ -125,12 +127,36 @@ static bool match(Parser *p, TokenKind kind) {
 
 /* Consume `kind` or report an error. `what` describes the construct, e.g.
    "to close the argument list". */
+/* The one diagnostic entry for the parser. A speculative parse has to be both
+   silent and detectable: `quiet` silences it, `reports` counts it, so a trial
+   can tell a failed reading from a reading that never ran. */
+static void parser_report(Parser *p, Token tok, const char *fmt, ...) {
+    p->reports++;
+    if (p->quiet) return;
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    diag_error(p->diag, tok, "%s", buf);
+    p->had_error = true;
+}
+
 static void expect(Parser *p, TokenKind kind, const char *what) {
     if (match(p, kind)) return;
-    if (p->quiet) return;
-    diag_error(p->diag, p->current, "expected %s %s, found %s",
-               token_kind_name(kind), what, token_kind_name(p->current.kind));
-    p->had_error = true;
+    parser_report(p, p->current, "expected %s %s, found %s",
+                  token_kind_name(kind), what, token_kind_name(p->current.kind));
+}
+
+/* Error recovery: skip the rest of the current line so one mistake does not
+   cascade into a flood of follow-on errors. Stops before a `}` so a table's
+   closing brace survives. */
+static void synchronize(Parser *p) {
+    while (p->current.kind != TOKEN_EOF && p->current.kind != TOKEN_NEWLINE &&
+           p->current.kind != TOKEN_RIGHT_BRACE) {
+        advance(p);
+    }
+    if (p->current.kind == TOKEN_NEWLINE) advance(p);
 }
 
 /* ------------------------------------------------------------------ */
@@ -173,11 +199,10 @@ static void parse_type_args(Parser *p, PathSegment *seg) {
         }
     }
     bool closed = consume_type_close(p);
-    if (!closed && !p->quiet) {
-        diag_error(p->diag, p->current,
-                   "expected '>' to close the type arguments, found %s",
-                   token_kind_name(p->current.kind));
-        p->had_error = true;
+    if (!closed) {
+        parser_report(p, p->current,
+                      "expected '>' to close the type arguments, found %s",
+                      token_kind_name(p->current.kind));
     }
     p->type_arg_depth--;
     if (p->type_arg_depth == 0) p->pending_gt = false;
@@ -192,12 +217,9 @@ static Array *parse_type_params(Parser *p) {
     advance(p);                      /* '<' */
     for (;;) {
         if (!check(p, TOKEN_IDENTIFIER)) {
-            if (!p->quiet) {
-                diag_error(p->diag, p->current,
-                           "expected a type parameter name, found %s",
-                           token_kind_name(p->current.kind));
-                p->had_error = true;
-            }
+            parser_report(p, p->current,
+                          "expected a type parameter name, found %s",
+                          token_kind_name(p->current.kind));
             break;
         }
         Token n = p->current;
@@ -206,11 +228,10 @@ static Array *parse_type_params(Parser *p) {
         array_push(names, &name);
         if (!match(p, TOKEN_COMMA)) break;
     }
-    if (!match(p, TOKEN_GT) && !p->quiet) {
-        diag_error(p->diag, p->current,
-                   "expected '>' to close the type parameters, found %s",
-                   token_kind_name(p->current.kind));
-        p->had_error = true;
+    if (!match(p, TOKEN_GT)) {
+        parser_report(p, p->current,
+                      "expected '>' to close the type parameters, found %s",
+                      token_kind_name(p->current.kind));
     }
     return names;
 }
@@ -280,7 +301,7 @@ static ASTNode *make_char_literal(Parser *p, Token t) {
     size_t out = 0;
     char *bytes = unescape(p->arena, t.start + 1, t.length >= 2 ? t.length - 2 : 0, &out);
     if (out != 1) {
-        diag_error(p->diag, t, "a character literal holds exactly one character, found %zu",
+        parser_report(p, t, "a character literal holds exactly one character, found %zu",
                    out);
         p->had_error = true;
     }
@@ -306,7 +327,7 @@ static ASTNode *parse_interp_expr(Parser *p, Token at, const char *text, size_t 
     ASTNode *expr = parse_expr(&sp);
     if (sp.had_error) { p->had_error = true; return NULL; }
     if (sp.current.kind != TOKEN_EOF || expr == NULL) {
-        diag_error(p->diag, at, "invalid interpolation expression");
+        parser_report(p, at, "invalid interpolation expression");
         p->had_error = true;
         return NULL;
     }
@@ -340,7 +361,7 @@ ASTNode *parse_string(Parser *p) {
            helper, so it has already reported a stray backslash. */
         const char *close = interp_body_end(body, src + n, NULL);
         if (!close) {
-            diag_error(p->diag, t, "unterminated '${' in string");
+            parser_report(p, t, "unterminated '${' in string");
             p->had_error = true;
             return node;
         }
@@ -410,7 +431,7 @@ static ASTNode *parse_primary(Parser *p) {
     if (t.kind == TOKEN_DOLLAR) {
         advance(p);
         if (!check(p, TOKEN_IDENTIFIER)) {
-            diag_error(p->diag, p->current, "expected a name after '$', found %s",
+            parser_report(p, p->current, "expected a name after '$', found %s",
                        token_kind_name(p->current.kind));
             p->had_error = true;
             return NULL;
@@ -464,6 +485,7 @@ static ASTNode *parse_primary(Parser *p) {
         node->as.table.fields = arena_array_new(p->arena, sizeof(ASTNode *));
         skip_newlines(p);
         while (!check(p, TOKEN_RIGHT_BRACE) && !check(p, TOKEN_EOF)) {
+            p->in_table_stmt = true;
             ASTNode *field = parse_stmt(p);
             if (field) array_push(node->as.table.fields, &field);
             skip_newlines(p);
@@ -500,7 +522,7 @@ static ASTNode *parse_primary(Parser *p) {
     }
 
     if (t.kind == TOKEN_COLON_COLON) {
-        diag_error(p->diag, t,
+        parser_report(p, t,
                    "'::' cannot start an expression; reference a static member "
                    "with 'Type::name'");
         p->had_error = true;
@@ -509,7 +531,7 @@ static ASTNode *parse_primary(Parser *p) {
     }
 
     /* Error: unexpected token. Consume it to make progress. */
-    diag_error(p->diag, t, "unexpected %s", token_kind_name(t.kind));
+    parser_report(p, t, "unexpected %s", token_kind_name(t.kind));
     p->had_error = true;
     advance(p);
     return NULL;
@@ -583,11 +605,19 @@ static ASTNode *parse_postfix(Parser *p) {
             expect(p, TOKEN_RIGHT_PAREN, "to close the argument list");
             left = node;
         } else if (match(p, TOKEN_LEFT_BRACKET)) {
-            ASTNode *node = ast_node_new(p->arena, AST_INDEX, p->previous);
-            node->as.index.target = left;
-            node->as.index.index = parse_expr(p);
-            expect(p, TOKEN_RIGHT_BRACKET, "to close the index");
-            left = node;
+            if (check(p, TOKEN_RIGHT_BRACKET)) {
+                /* `xs[]`: an empty index. Report once and read the target on
+                   its own — with a parse error the AST is never checked, and
+                   no node is left with a missing index. */
+                parser_report(p, p->current, "expected an expression in the index");
+                advance(p);
+            } else {
+                ASTNode *node = ast_node_new(p->arena, AST_INDEX, p->previous);
+                node->as.index.target = left;
+                node->as.index.index = parse_expr(p);
+                expect(p, TOKEN_RIGHT_BRACKET, "to close the index");
+                left = node;
+            }
         } else {
             break;
         }
@@ -631,28 +661,22 @@ static ASTNode *parse_unary(Parser *p) {
                          "'=-' assigns the negation; to subtract in place, write '-='");
     }
     if (check(p, TOKEN_PLUS)) {
-        if (!p->quiet) {
-            diag_error(p->diag, p->current,
-                       p->previous.kind == TOKEN_EQUAL
-                           ? "'+' cannot start an expression; did you mean '+='?"
-                           : "'+' cannot start an expression");
-            p->had_error = true;
-        }
+        parser_report(p, p->current,
+                      p->previous.kind == TOKEN_EQUAL
+                          ? "'+' cannot start an expression; did you mean '+='?"
+                          : "'+' cannot start an expression");
         advance(p);
         return parse_unary(p);
     }
     const char *compound = compound_assignment_spelling(p->current.kind);
     if (compound) {
-        if (!p->quiet) {
-            if (p->previous.kind == TOKEN_EQUAL)
-                diag_error(p->diag, p->current,
-                           "%s cannot start an expression; did you mean '%s'?",
-                           token_kind_name(p->current.kind), compound);
-            else
-                diag_error(p->diag, p->current, "%s cannot start an expression",
-                           token_kind_name(p->current.kind));
-            p->had_error = true;
-        }
+        if (p->previous.kind == TOKEN_EQUAL)
+            parser_report(p, p->current,
+                          "%s cannot start an expression; did you mean '%s'?",
+                          token_kind_name(p->current.kind), compound);
+        else
+            parser_report(p, p->current, "%s cannot start an expression",
+                          token_kind_name(p->current.kind));
         advance(p);
         return parse_unary(p);
     }
@@ -780,7 +804,7 @@ static ASTNode *parse_expr(Parser *p) {
    Distinguished from `name = value` by the extra identifier. A `(` can start a
    function type (`(int) -> int f = ...`), so it is tried too; the guess is
    restored if it does not pan out. */
-static ASTNode *try_parse_explicit_bind(Parser *p) {
+static ASTNode *try_parse_explicit_bind(Parser *p, bool in_table) {
     if (!check(p, TOKEN_IDENTIFIER) && !check(p, TOKEN_LEFT_PAREN)) return NULL;
 
     ParserState s = save_state(p);
@@ -796,6 +820,13 @@ static ASTNode *try_parse_explicit_bind(Parser *p) {
     Token name = p->current;
     advance(p);
     if (!match(p, TOKEN_EQUAL)) {
+        /* A near miss: `Type name` with no `=`. Two bare reads (`x` then `y`)
+           have the same shape and are legal, so this is only reported if the
+           statement also fails to read as an expression — see parse_stmt. */
+        p->near_miss_tok = name;
+        p->near_miss_msg = in_table
+            ? "expected 'name = value' or 'Type name = value' in a table member"
+            : "expected '=' after the name (a binding is 'Type name = value')";
         restore_state(p, s);
         return NULL;
     }
@@ -809,6 +840,11 @@ static ASTNode *try_parse_explicit_bind(Parser *p) {
 }
 
 static ASTNode *parse_stmt(Parser *p) {
+    bool in_table = p->in_table_stmt;   /* a table field, for this call only */
+    p->in_table_stmt = false;
+    p->near_miss_msg = NULL;            /* no stale near miss from a failed guess */
+    p->near_miss_strong = false;
+
     /* Static member declaration inside a table literal: `::name = value` */
     if (check(p, TOKEN_COLON_COLON)) {
         Token t = p->current;
@@ -819,20 +855,20 @@ static ASTNode *parse_stmt(Parser *p) {
             advance(p);
         } else if (name.kind == TOKEN_BANG_EQUAL || name.kind == TOKEN_GT ||
                    name.kind == TOKEN_LESS_EQUAL || name.kind == TOKEN_GREATER_EQUAL) {
-            diag_error(p->diag, name,
+            parser_report(p, name,
                        "define '::==' and '::<'; the other comparisons follow from them");
             p->had_error = true;
             return NULL;
         } else if (name.kind == TOKEN_IDENTIFIER) {
             advance(p);
         } else {
-            diag_error(p->diag, name, "expected a name after '::', found %s",
+            parser_report(p, name, "expected a name after '::', found %s",
                        token_kind_name(name.kind));
             p->had_error = true;
             return NULL;
         }
         if (!match(p, TOKEN_EQUAL)) {
-            diag_error(p->diag, p->current,
+            parser_report(p, p->current,
                        "expected '=' after static member name (to reference a static "
                        "member use 'Type::name'), found %s",
                        token_kind_name(p->current.kind));
@@ -853,7 +889,7 @@ static ASTNode *parse_stmt(Parser *p) {
         Token t = p->current;
         advance(p);
         if (!check(p, TOKEN_STRING)) {
-            diag_error(p->diag, p->current, "expected a string after 'use', found %s",
+            parser_report(p, p->current, "expected a string after 'use', found %s",
                        token_kind_name(p->current.kind));
             p->had_error = true;
             return NULL;
@@ -956,14 +992,14 @@ static ASTNode *parse_stmt(Parser *p) {
                 Token dt = p->current;
                 advance(p);
                 if (node->as.switch_stmt.default_body) {
-                    diag_error(p->diag, dt, "duplicate 'default' in a switch body");
+                    parser_report(p, dt, "duplicate 'default' in a switch body");
                     p->had_error = true;
                 }
                 ASTNode *dbody = parse_block(p);
                 if (!node->as.switch_stmt.default_body)
                     node->as.switch_stmt.default_body = dbody;
             } else {
-                diag_error(p->diag, p->current,
+                parser_report(p, p->current,
                            "expected 'case' or 'default' in a switch body, found %s",
                            token_kind_name(p->current.kind));
                 p->had_error = true;
@@ -1007,7 +1043,7 @@ static ASTNode *parse_stmt(Parser *p) {
         advance(p);
 
         /* `local Type name = value` shares the explicit-bind grammar. */
-        ASTNode *bind = try_parse_explicit_bind(p);
+        ASTNode *bind = try_parse_explicit_bind(p, false);
         if (bind) {
             bind->as.bind.is_local = true;
             return bind;
@@ -1015,7 +1051,7 @@ static ASTNode *parse_stmt(Parser *p) {
 
         /* `local name = value` infers the type from the value. */
         if (!check(p, TOKEN_IDENTIFIER)) {
-            diag_error(p->diag, p->current, "expected a name after 'local', found %s",
+            parser_report(p, p->current, "expected a name after 'local', found %s",
                        token_kind_name(p->current.kind));
             p->had_error = true;
             return NULL;
@@ -1023,7 +1059,7 @@ static ASTNode *parse_stmt(Parser *p) {
         Token name = p->current;
         advance(p);
         if (!match(p, TOKEN_EQUAL)) {
-            diag_error(p->diag, p->current,
+            parser_report(p, p->current,
                        "expected '=' after the local name, found %s",
                        token_kind_name(p->current.kind));
             p->had_error = true;
@@ -1039,16 +1075,50 @@ static ASTNode *parse_stmt(Parser *p) {
     }
 
     /* Explicit binding: `Type name = value`. */
-    ASTNode *explicit_bind = try_parse_explicit_bind(p);
+    ASTNode *explicit_bind = try_parse_explicit_bind(p, in_table);
     if (explicit_bind) return explicit_bind;
+
+    /* A failed guess that got as far as `Type name` without `=`: it may be a
+       member missing its default, but `x` then `y` is two valid bare reads
+       with the same shape, so it is only reported if the statement also fails
+       to read as an expression. */
+    Token nm_tok = p->near_miss_tok;
+    const char *nm_msg = p->near_miss_msg;
+    p->near_miss_msg = NULL;
 
     /* Function-type alias: `Name = <function type>`, or `Name<T> = ...` for a
        generic one (`plans/done/function_type_aliases.md`). */
     ASTNode *type_alias = try_parse_type_alias(p);
     if (type_alias) return type_alias;
+    if (!nm_msg && p->near_miss_msg) {
+        nm_tok = p->near_miss_tok;
+        nm_msg = p->near_miss_msg;
+        p->near_miss_msg = NULL;
+    }
+    bool nm_strong = p->near_miss_strong;
+    p->near_miss_strong = false;
+
+    if (nm_msg && nm_strong) {
+        parser_report(p, nm_tok, "%s", nm_msg);
+        synchronize(p);
+        return NULL;
+    }
 
     /* Otherwise: an expression, optionally followed by '=' (assignment). */
+    ParserState trial = save_state(p);
+    size_t reports_before = p->reports;
+    bool trial_quiet = p->quiet;
+    if (nm_msg) p->quiet = true;
     ASTNode *expr = parse_expr(p);
+    if (nm_msg) {
+        p->quiet = trial_quiet;
+        if (!expr || p->reports != reports_before) {
+            restore_state(p, trial);
+            parser_report(p, nm_tok, "%s", nm_msg);
+            synchronize(p);
+            return NULL;
+        }
+    }
     if (expr == NULL) return NULL;
 
     /* Compound assignment: `target op= value`. Sema rewrites it into an
@@ -1081,7 +1151,7 @@ static ASTNode *parse_stmt(Parser *p) {
             advance(p);
             Array *type_params = check(p, TOKEN_LT) ? parse_type_params(p) : NULL;
             if (!check(p, TOKEN_LEFT_BRACE)) {
-                diag_error(p->diag, p->current, "expected '{' after 'type', found %s",
+                parser_report(p, p->current, "expected '{' after 'type', found %s",
                            token_kind_name(p->current.kind));
                 p->had_error = true;
                 return NULL;
@@ -1099,7 +1169,7 @@ static ASTNode *parse_stmt(Parser *p) {
             Token t = p->current;
             advance(p);
             if (!check(p, TOKEN_LEFT_BRACE)) {
-                diag_error(p->diag, p->current, "expected '{' after 'enum', found %s",
+                parser_report(p, p->current, "expected '{' after 'enum', found %s",
                            token_kind_name(p->current.kind));
                 p->had_error = true;
                 return NULL;
@@ -1109,7 +1179,7 @@ static ASTNode *parse_stmt(Parser *p) {
             skip_newlines(p);
             while (!check(p, TOKEN_RIGHT_BRACE) && !check(p, TOKEN_EOF)) {
                 if (!check(p, TOKEN_IDENTIFIER)) {
-                    diag_error(p->diag, p->current,
+                    parser_report(p, p->current,
                                "expected an enum constant name, found %s",
                                token_kind_name(p->current.kind));
                     p->had_error = true;
@@ -1143,7 +1213,7 @@ static ASTNode *parse_stmt(Parser *p) {
             ASTNode *typeref = parse_type_ref(p);
             if (!typeref || typeref->kind != AST_ARRAY_TYPE ||
                 !typeref->as.array_type.has_length) {
-                diag_error(p->diag, t, "expected 'BASE[N]' after 'packed', found %s",
+                parser_report(p, t, "expected 'BASE[N]' after 'packed', found %s",
                            token_kind_name(p->current.kind));
                 p->had_error = true;
                 return NULL;
@@ -1162,7 +1232,7 @@ static ASTNode *parse_stmt(Parser *p) {
 
         if (fn_type_params) {
             if (!value || value->kind != AST_FUNC_LITERAL) {
-                diag_error(p->diag, p->current,
+                parser_report(p, p->current,
                            "expected a function literal after the type parameters, found %s",
                            token_kind_name(p->current.kind));
                 p->had_error = true;
@@ -1312,17 +1382,29 @@ static ASTNode *try_parse_type_alias(Parser *p) {
 
     ASTNode *typeref = NULL;
     bool ok = params == NULL || array_length(params) > 0;
+    bool ends = false;
     if (ok && match(p, TOKEN_EQUAL)) {
         typeref = parse_type_ref(p);
-        bool ends = check(p, TOKEN_NEWLINE) || check(p, TOKEN_RIGHT_BRACE) ||
-                    check(p, TOKEN_EOF);
+        ends = check(p, TOKEN_NEWLINE) || check(p, TOKEN_RIGHT_BRACE) ||
+               check(p, TOKEN_EOF);
         ok = typeref && typeref->kind == AST_FUNC_TYPE &&
              typeref->as.func_type.ret && ends;
     } else {
         ok = false;
     }
     p->quiet = saved_quiet;
-    if (!ok) { restore_state(p, s); return NULL; }
+    if (!ok) {
+        /* A generic alias cannot be anything else — `Name<T> = ...` never
+           reads as an expression — so a complete right side that is not a
+           function type is reported at once. */
+        if (params && typeref && ends && typeref->kind != AST_FUNC_TYPE) {
+            p->near_miss_tok = name;
+            p->near_miss_msg = "a type alias can only name a function type";
+            p->near_miss_strong = true;
+        }
+        restore_state(p, s);
+        return NULL;
+    }
 
     ASTNode *alias = ast_node_new(p->arena, AST_TYPE_ALIAS, name);
     alias->as.type_alias.name = arena_strndup(p->arena, name.start, name.length);
@@ -1427,7 +1509,7 @@ static ASTNode *parse_extern_def(Parser *p) {
     advance(p);
 
     if (!check(p, TOKEN_IDENTIFIER)) {
-        diag_error(p->diag, p->current, "expected a name after 'extern', found %s",
+        parser_report(p, p->current, "expected a name after 'extern', found %s",
                    token_kind_name(p->current.kind));
         p->had_error = true;
         return NULL;
@@ -1436,7 +1518,7 @@ static ASTNode *parse_extern_def(Parser *p) {
     advance(p);
 
     if (!match(p, TOKEN_LEFT_PAREN)) {
-        diag_error(p->diag, p->current, "expected '(' after extern name, found %s",
+        parser_report(p, p->current, "expected '(' after extern name, found %s",
                    token_kind_name(p->current.kind));
         p->had_error = true;
         return NULL;
@@ -1476,6 +1558,10 @@ void parser_init(Parser *p, Lexer *lexer, Arena *arena, Diagnostics *diag) {
     p->quiet = false;
     p->type_arg_depth = 0;
     p->pending_gt = false;
+    p->reports = 0;
+    p->in_table_stmt = false;
+    p->near_miss_msg = NULL;
+    p->near_miss_strong = false;
     /* Seed both tokens with a safe sentinel: the first advance copies
        `current` into `previous`, so `current` must not be garbage. */
     Token sentinel;
@@ -1487,15 +1573,6 @@ void parser_init(Parser *p, Lexer *lexer, Arena *arena, Diagnostics *diag) {
     p->current = sentinel;
     p->previous = sentinel;
     advance(p); /* Load first token */
-}
-
-/* Error recovery: skip the rest of the current line so one mistake does not
-   cascade into a flood of follow-on errors. */
-static void synchronize(Parser *p) {
-    while (p->current.kind != TOKEN_EOF && p->current.kind != TOKEN_NEWLINE) {
-        advance(p);
-    }
-    if (p->current.kind == TOKEN_NEWLINE) advance(p);
 }
 
 ASTNode *parse_program(Parser *p) {

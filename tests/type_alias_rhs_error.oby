@@ -1,0 +1,2 @@
+// A generic alias whose right side is not a function type.
+Fns<T> = T

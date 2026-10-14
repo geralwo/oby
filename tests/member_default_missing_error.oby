@@ -1,0 +1,5 @@
+// A member missing its default reports the member message — even when the
+// type has a suffix or a group — not bracket or paren noise.
+Fn = () -> void
+Holder = type { Fn[] fs }
+Holder2 = type { ((int) -> int) f }

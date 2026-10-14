@@ -1,0 +1,3 @@
+// An empty index is one clear error, not a bracket cascade.
+xs = [1, 2]
+y = xs[]
