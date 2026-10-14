@@ -1,0 +1,8 @@
+// A statement ends at a newline or a `;`; both are optional, and runs are
+// skipped. `x = 0 y = 0` needs no separator at all.
+x = 0 y = 0
+p = 1 +2 q = 3
+a = x + p; b = y + q
+;;
+c = a + b;
+print("${c}\n")

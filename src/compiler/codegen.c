@@ -1284,11 +1284,16 @@ static void gen_stmt(Codegen *cg, ASTNode *node) {
 
             int cond_pos = (int)cg->fn->code_len;
             ASTNode *c = node->as.for_stmt.cond;
-            size_t cond = reg_alloc(cg, node_size(c));
-            gen_expr_to(cg, c, cond);
-            emit(cg, INSTR_ABCN(OP_TEST, cond, 0, 0, kind_of(c->type)));
-            int j_end = emit_jump(cg, OP_JMP, 0);
-            reg_free(cg, node_size(c));
+            /* An empty condition (`for (;;)`) has no test and no exit jump:
+               the loop only leaves through `break` (Decision 5). */
+            int j_end = -1;
+            if (c) {
+                size_t cond = reg_alloc(cg, node_size(c));
+                gen_expr_to(cg, c, cond);
+                emit(cg, INSTR_ABCN(OP_TEST, cond, 0, 0, kind_of(c->type)));
+                j_end = emit_jump(cg, OP_JMP, 0);
+                reg_free(cg, node_size(c));
+            }
 
             LoopEntry entry;
             entry.start = cond_pos;
@@ -1317,7 +1322,7 @@ static void gen_stmt(Codegen *cg, ASTNode *node) {
             array_destroy(cur->breaks);
             array_pop(cg->loops, NULL);
 
-            patch_jump(cg, j_end);
+            if (j_end >= 0) patch_jump(cg, j_end);
             break;
         }
 

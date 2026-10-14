@@ -45,12 +45,15 @@ implemented are listed in [§13](#13-not-yet-implemented).
 | Character | `'` … `'` — one character or escape, a `byte` |
 | Comment | `//` … end of line |
 | Punctuation | `( ) { } [ ] , . $ : :: -> = == != + - * / % += -= *= /= %= < > <= >= & \| ^ ~ << >> &= \|= ^= <<= >>=` |
-| Newline | statement terminator |
+| Terminator | newline or `;` — a statement ends at either; both are optional, and a run of them is skipped (like blank lines) |
 
 Notes:
 
 - Identifiers start with a letter or `_`; a number never does, so `_1` is a
   name (`1_000` keeps its separator).
+- A statement ends at a newline or `;`; both are optional (`a = 1; b = 2`, and
+  also `x = 0 y = 0` — a second statement needs no separator when the text
+  cannot continue the first).
 - A `.` only joins a number when a digit follows, so `1.method` is `1` `.` `method`.
 - **Integer literals** are `0x` hex or `0b` binary only when they start with `0`;
   digits must fit the base (`0x1Fg` and `0b2` are errors), and there is no octal
@@ -879,12 +882,14 @@ when a name has several; a generic member is the fallback.
 - `use "file"` — import ([§9](#9-imports)).
 - `if expr block [else (if ... | block)]`
 - `while expr block`
-- `for (init; cond; step) block` — C-style `for`. `init` and `step` are
-  statements (typically `local i = 0` and `i += 1`); `cond` is an expression.
-  `init` runs once, then `cond` is tested, the body runs, `step` runs, and it
-  repeats. `continue` runs `step` before re-testing `cond`. Declaring the counter
-  with `local` in `init` keeps it inside the loop — `local` is allowed in the
-  `for` initializer even at file scope, where it would otherwise be rejected.
+- `for (init; cond; step) block` — C-style `for`. Every header part is
+  optional: `for (;;)` runs until a `break`, and a missing `cond` is always
+  true. `init` and `step` are statements (typically `local i = 0` and
+  `i += 1`); `cond` is an expression. `init` runs once, then `cond` is tested,
+  the body runs, `step` runs, and it repeats. `continue` runs `step` before
+  re-testing `cond`. Declaring the counter with `local` in `init` keeps it
+  inside the loop — `local` is allowed in the `for` initializer even at file
+  scope, where it would otherwise be rejected.
 - `break` — leave the innermost loop
 - `continue` — skip to the next iteration of the innermost loop
 - `switch` — match one value against a list of cases, first match wins:

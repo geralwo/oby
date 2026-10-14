@@ -2455,6 +2455,8 @@ static bool enum_cases_cover(Type *et, Array *cases, Symbol **missing);
 /* A condition that is a constant true (`while 1`), so the loop never falls
    through. Understands the literal spellings (`0x1`, `0b1`). */
 static bool cond_is_true(ASTNode *cond) {
+    /* A missing condition is always true: `for (;;)` (Decision 5). */
+    if (!cond) return true;
     bool neg;
     unsigned long long mag;
     if (!literal_int_value(cond, &neg, &mag)) return false;
@@ -4301,13 +4303,16 @@ static void check_stmt(Sema *s, ASTNode *node, Scope *scope) {
             s->allow_local++;
             check_stmt(s, node->as.for_stmt.init, loop);
             s->allow_local--;
-            Type *ct = check_expr(s, node->as.for_stmt.cond, loop);
-            if (is_void_type(ct))
-                sema_error(s, node->as.for_stmt.cond->token,
-                           "cannot use a value of type 'void' as a condition");
-            else if (is_packed_agg(ct))
-                sema_error(s, node->as.for_stmt.cond->token,
-                           "cannot test packed value '%s'", ct->name);
+            /* A missing condition is always true (`for (;;)`, Decision 5). */
+            if (node->as.for_stmt.cond) {
+                Type *ct = check_expr(s, node->as.for_stmt.cond, loop);
+                if (is_void_type(ct))
+                    sema_error(s, node->as.for_stmt.cond->token,
+                               "cannot use a value of type 'void' as a condition");
+                else if (is_packed_agg(ct))
+                    sema_error(s, node->as.for_stmt.cond->token,
+                               "cannot test packed value '%s'", ct->name);
+            }
             s->loop_depth++;
             check_stmt(s, node->as.for_stmt.step, loop);
             check_stmt(s, node->as.for_stmt.body, loop);

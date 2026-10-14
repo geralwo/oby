@@ -149,6 +149,15 @@ static void skip_newlines(Parser *p) {
     while (p->current.kind == TOKEN_NEWLINE) advance(p);
 }
 
+/* Statement terminators: a newline or a `;`. Both are optional — a statement
+   ends at either — and a run of them is skipped, like blank lines. Only the
+   statement lists use this; the `for` header and `[expr; n]` keep their own
+   `;` (Decision 6). */
+static void skip_terminators(Parser *p) {
+    while (p->current.kind == TOKEN_NEWLINE || p->current.kind == TOKEN_SEMICOLON)
+        advance(p);
+}
+
 static bool check(Parser *p, TokenKind kind) {
     return p->current.kind == kind;
 }
@@ -213,11 +222,12 @@ static void expect(Parser *p, TokenKind kind, const char *what) {
 }
 
 /* Error recovery: skip the rest of the current line so one mistake does not
-   cascade into a flood of follow-on errors. Stops before a `}` so a table's
-   closing brace survives. */
+   cascade into a flood of follow-on errors. Stops before a `}` or `;` so a
+   table's closing brace and the line's terminator both survive. */
 static void synchronize(Parser *p) {
     while (p->current.kind != TOKEN_EOF && p->current.kind != TOKEN_NEWLINE &&
-           p->current.kind != TOKEN_RIGHT_BRACE) {
+           p->current.kind != TOKEN_RIGHT_BRACE &&
+           p->current.kind != TOKEN_SEMICOLON) {
         advance(p);
     }
     if (p->current.kind == TOKEN_NEWLINE) advance(p);
@@ -560,7 +570,7 @@ static ASTNode *parse_primary(Parser *p) {
             ASTNode *field = parse_stmt(p);
             if (field) array_push(node->as.table.fields, &field);
             if (p->diag && p->diag->error_count > before) synchronize(p);
-            skip_newlines(p);
+            skip_terminators(p);
         }
         expect(p, TOKEN_RIGHT_BRACE, "to close the table literal");
         return node;
@@ -1013,16 +1023,17 @@ static ASTNode *parse_stmt(Parser *p) {
         return node;
     }
 
-    /* for ( init ; cond ; step ) block — C-style, with a mandatory header. */
+    /* for ( [init] ; [cond] ; [step] ) block — C-style. Every header part is
+       optional: `for (;;)` is an unbounded loop (Decision 5). */
     if (is_keyword(p->current, "for")) {
         Token t = p->current;
         advance(p);
         expect(p, TOKEN_LEFT_PAREN, "after 'for'");
-        ASTNode *init = parse_stmt(p);
+        ASTNode *init = check(p, TOKEN_SEMICOLON) ? NULL : parse_stmt(p);
         expect(p, TOKEN_SEMICOLON, "after the for-loop initializer");
-        ASTNode *cond = parse_expr(p);
+        ASTNode *cond = check(p, TOKEN_SEMICOLON) ? NULL : parse_expr(p);
         expect(p, TOKEN_SEMICOLON, "after the for-loop condition");
-        ASTNode *step = parse_stmt(p);
+        ASTNode *step = check(p, TOKEN_RIGHT_PAREN) ? NULL : parse_stmt(p);
         expect(p, TOKEN_RIGHT_PAREN, "to close the for-loop header");
         ASTNode *body = parse_block(p);
         ASTNode *node = ast_node_new(p->arena, AST_FOR, t);
@@ -1044,7 +1055,7 @@ static ASTNode *parse_stmt(Parser *p) {
         node->as.switch_stmt.expr = expr;
         node->as.switch_stmt.cases = arena_array_new(p->arena, sizeof(ASTNode *));
         node->as.switch_stmt.default_body = NULL;
-        skip_newlines(p);
+        skip_terminators(p);
         while (!check(p, TOKEN_RIGHT_BRACE) && !check(p, TOKEN_EOF)) {
             if (is_keyword(p->current, "case")) {
                 Token ct = p->current;
@@ -1081,7 +1092,7 @@ static ASTNode *parse_stmt(Parser *p) {
                 p->had_error = true;
                 advance(p);
             }
-            skip_newlines(p);
+            skip_terminators(p);
         }
         expect(p, TOKEN_RIGHT_BRACE, "to close the switch body");
         return node;
@@ -1570,13 +1581,13 @@ static ASTNode *parse_block(Parser *p) {
     ASTNode *node = ast_node_new(p->arena, AST_BLOCK, t);
     node->as.block.stmts = arena_array_new(p->arena, sizeof(ASTNode *));
 
-    skip_newlines(p);
+    skip_terminators(p);
     while (!check(p, TOKEN_RIGHT_BRACE) && !check(p, TOKEN_EOF)) {
         int before = p->diag ? p->diag->error_count : 0;
         ASTNode *stmt = parse_stmt(p);
         if (stmt) array_push(node->as.block.stmts, &stmt);
         if (p->diag && p->diag->error_count > before) synchronize(p);
-        skip_newlines(p);
+        skip_terminators(p);
     }
     expect(p, TOKEN_RIGHT_BRACE, "to close the block");
     return node;
@@ -1695,7 +1706,7 @@ ASTNode *parse_program(Parser *p) {
     ASTNode *program = ast_node_new(p->arena, AST_PROGRAM, p->current);
     program->as.program.stmts = arena_array_new(p->arena, sizeof(ASTNode *));
 
-    skip_newlines(p);
+    skip_terminators(p);
     while (p->current.kind != TOKEN_EOF) {
         int before = p->diag ? p->diag->error_count : 0;
         ASTNode *stmt = parse_stmt(p);
@@ -1705,7 +1716,7 @@ ASTNode *parse_program(Parser *p) {
         if (p->diag && p->diag->error_count > before) {
             synchronize(p);
         }
-        skip_newlines(p);
+        skip_terminators(p);
     }
     return program;
 }
