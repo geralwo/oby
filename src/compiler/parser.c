@@ -826,7 +826,7 @@ static ASTNode *try_parse_explicit_bind(Parser *p, bool in_table) {
         p->near_miss_tok = name;
         p->near_miss_msg = in_table
             ? "expected 'name = value' or 'Type name = value' in a table member"
-            : "expected '=' after the name (a binding is 'Type name = value')";
+            : "expected '=' after the name (an explicit binding is 'Type name = value')";
         restore_state(p, s);
         return NULL;
     }

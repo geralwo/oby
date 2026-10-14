@@ -4379,13 +4379,39 @@ static void check_stmt(Sema *s, ASTNode *node, Scope *scope) {
     }
 }
 
+/* A plain `Name` path — no `$` global, no static part, no type arguments. */
+static bool is_plain_path(ASTNode *n) {
+    if (!n || n->kind != AST_PATH || n->as.path.is_global) return false;
+    if (array_length(n->as.path.parts) != 1) return false;
+    PathSegment *seg = (PathSegment *)array_get(n->as.path.parts, 0);
+    return seg && !seg->is_static && !seg->type_args;
+}
+
+/* Check a run of statements. `Type name` with the `=` missing parses as two
+   bare paths on one line (the parser cannot tell that from two reads), so
+   report the missing binding once here instead of two unknown-name errors. */
+static void check_stmts(Sema *s, Array *stmts, Scope *scope) {
+    size_t n = array_length(stmts);
+    for (size_t i = 0; i < n; i++) {
+        ASTNode *stmt = *(ASTNode **)array_get(stmts, i);
+        if (is_plain_path(stmt) && i + 1 < n) {
+            ASTNode *next = *(ASTNode **)array_get(stmts, i + 1);
+            if (is_plain_path(next) && next->token.line == stmt->token.line) {
+                sema_error(s, next->token,
+                           "expected '=' after the name (an explicit binding is "
+                           "'Type name = value')");
+                i++;   /* both halves are the same mistake */
+                continue;
+            }
+        }
+        check_stmt(s, stmt, scope);
+    }
+}
+
 static void check_block(Sema *s, ASTNode *block, Scope *scope) {
     if (!block) return;
     Scope *inner = scope_new(s->arena, scope);
-    Array *stmts = block->as.block.stmts;
-    for (size_t i = 0; i < array_length(stmts); i++) {
-        check_stmt(s, *(ASTNode **)array_get(stmts, i), inner);
-    }
+    check_stmts(s, block->as.block.stmts, inner);
 }
 
 /* ------------------------------------------------------------------ */
@@ -4604,10 +4630,7 @@ void sema_check(Sema *s, ASTNode *program, const char *path) {
     for (size_t i = 0; i < array_length(s->programs); i++) {
         ProgramUnit *u = *(ProgramUnit **)array_get(s->programs, i);
         diag_set_source(s->diag, u->file, u->source);
-        Array *stmts = u->program->as.program.stmts;
-        for (size_t j = 0; j < array_length(stmts); j++) {
-            check_stmt(s, *(ASTNode **)array_get(stmts, j), s->global);
-        }
+        check_stmts(s, u->program->as.program.stmts, s->global);
     }
 
     assign_field_offsets(s);
