@@ -72,7 +72,7 @@ static void run_case(const char *path) {
     lexer_init(&lex, source);
     Parser parser;
     parser_init(&parser, &lex, &arena, &diag);
-    parse_program(&parser);
+    ASTNode *program = parse_program(&parser);
 
     size_t got = 0;
     if (diag.entries) {
@@ -100,9 +100,33 @@ static void run_case(const char *path) {
     }
     check(parser.had_error == (want_n > 0), path);
 
+    /* A clean parse must be structurally sound: the grammar's required
+       children present, lists well-formed, sema annotations still clear
+       (`ast_validate` prints each violation it finds). */
+    if (want_n == 0) check(ast_validate(program) == 0, path);
+
     diag_free(&diag);
     arena_free(&arena);
     free(source);
+}
+
+/* `ast_clone` handles every kind, by hand. A kind without a case trips the
+   assert in its `default:` — so this loop turns a forgotten kind into a
+   failing test here, not into a silently empty copy of the node. */
+static void clone_every_kind(void) {
+    Arena arena;
+    arena_init(&arena);
+    Token tok;
+    memset(&tok, 0, sizeof tok);
+    tok.kind = TOKEN_EOF;
+    for (int k = 0; k < AST_KIND_COUNT; k++) {
+        ASTNode *node = ast_node_new(&arena, (NodeType)k, tok);
+        ASTNode *copy = ast_clone(&arena, node);
+        char what[64];
+        snprintf(what, sizeof what, "ast_clone covers node kind %d", k);
+        check(copy != NULL && copy->kind == (NodeType)k, what);
+    }
+    arena_free(&arena);
 }
 
 int main(void) {
@@ -129,6 +153,8 @@ int main(void) {
     };
     size_t n = sizeof cases / sizeof cases[0];
     for (size_t i = 0; i < n; i++) run_case(cases[i]);
+
+    clone_every_kind();
 
     if (failures) {
         printf("%d failure(s)\n", failures);

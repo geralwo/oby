@@ -1,6 +1,30 @@
+#include <assert.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "compiler/ast.h"
+
+/* Kind names, for `ast_clone`'s unhandled-kind assert and `ast_validate`.
+   Positional: a new kind adds its name here and moves AST_KIND_COUNT. */
+static const char *const ast_kind_names[] = {
+    "AST_PROGRAM", "AST_PACKED_DEF", "AST_TYPE_DEF", "AST_TYPE_ALIAS",
+    "AST_ENUM_DEF", "AST_ARRAY_TYPE", "AST_FUNC_TYPE", "AST_BIND",
+    "AST_ASSIGN", "AST_COMPOUND_ASSIGN", "AST_MEMBER_ASSIGN",
+    "AST_MEMBER_ACCESS", "AST_CALL", "AST_INDEX", "AST_TABLE_LITERAL",
+    "AST_ARRAY_LITERAL", "AST_INTERPOLATED_STRING", "AST_BINARY_EXPR",
+    "AST_UNARY_EXPR", "AST_LITERAL", "AST_PATH", "AST_RETURN", "AST_BREAK",
+    "AST_CONTINUE", "AST_IF", "AST_WHILE", "AST_FOR", "AST_SWITCH",
+    "AST_CASE", "AST_NULL", "AST_USE", "AST_FUNC_LITERAL", "AST_EXTERN_DEF",
+    "AST_PARAM", "AST_BLOCK",
+};
+_Static_assert(sizeof ast_kind_names / sizeof ast_kind_names[0] == AST_KIND_COUNT,
+               "ast_kind_names must name every AST kind");
+
+static const char *ast_kind_name(int kind) {
+    if (kind < 0 || kind >= AST_KIND_COUNT) return "?";
+    return ast_kind_names[kind];
+}
 
 ASTNode *ast_node_new(Arena *arena, NodeType kind, Token token) {
     ASTNode *node = (ASTNode *)arena_alloc(arena, sizeof(ASTNode));
@@ -283,6 +307,395 @@ ASTNode *ast_clone(Arena *arena, ASTNode *node) {
         case AST_CONTINUE:
         case AST_NULL:
             break;
+
+        default:
+            /* Every kind is handled above, by hand. A missing case would
+               clone a node with an empty union — silently. The parser test
+               clones one node of every kind, so a new kind fails there. */
+            fprintf(stderr, "ast_clone: unhandled node kind %d (%s)\n",
+                    (int)node->kind, ast_kind_name((int)node->kind));
+            assert(0 && "ast_clone: unhandled node kind");
+            break;
     }
     return c;
+}
+
+/* ------------------------------------------------------------------ */
+/* Validation: the invariants a parsed tree must hold                  */
+/* ------------------------------------------------------------------ */
+
+/* A debug pass over a freshly parsed tree (see `ast_validate` in ast.h). It
+   checks the grammar's structural promises — required children, list forms,
+   and the SEMA fields still clear — so a parser change that drops a child or
+   writes an annotation early fails the parse corpus instead of surfacing
+   later as a wrong program. */
+
+typedef struct {
+    size_t violations;
+} AstCheck;
+
+static void validate_node(AstCheck *v, const ASTNode *node);
+
+static void v_report(AstCheck *v, const ASTNode *node, const char *fmt, ...) {
+    char msg[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof msg, fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "ast_validate: line %d: %s: %s\n",
+            node->token.line, ast_kind_name((int)node->kind), msg);
+    v->violations++;
+}
+
+static void v_missing(AstCheck *v, const ASTNode *node, const char *field) {
+    v_report(v, node, "missing %s", field);
+}
+
+/* A required child. */
+static void v_req(AstCheck *v, const ASTNode *node, const ASTNode *child,
+                  const char *field) {
+    if (!child) { v_missing(v, node, field); return; }
+    validate_node(v, child);
+}
+
+/* An optional child: validate it when present. */
+static void v_opt(AstCheck *v, const ASTNode *child) {
+    if (child) validate_node(v, child);
+}
+
+/* A list of nodes: required, elements non-NULL, each validated. */
+static void v_list(AstCheck *v, const ASTNode *node, Array *list,
+                   const char *field) {
+    if (!list) { v_missing(v, node, field); return; }
+    for (size_t i = 0; i < array_length(list); i++) {
+        ASTNode *child = *(ASTNode **)array_get(list, i);
+        if (!child) { v_report(v, node, "%s element %zu is NULL", field, i); continue; }
+        validate_node(v, child);
+    }
+}
+
+/* A list of names (type parameters): NULL or non-empty, names non-NULL. */
+static void v_names(AstCheck *v, const ASTNode *node, Array *names,
+                    const char *field) {
+    if (!names) return;
+    if (array_length(names) == 0) { v_report(v, node, "%s is empty", field); return; }
+    for (size_t i = 0; i < array_length(names); i++) {
+        if (!*(char **)array_get(names, i))
+            v_report(v, node, "%s element %zu is NULL", field, i);
+    }
+}
+
+/* A type reference: a path, an array type or a function type. */
+static bool is_type_ref(const ASTNode *n) {
+    return n && (n->kind == AST_PATH || n->kind == AST_ARRAY_TYPE ||
+                 n->kind == AST_FUNC_TYPE);
+}
+
+static void v_type(AstCheck *v, const ASTNode *node, const ASTNode *ref,
+                   const char *field) {
+    if (!ref) { v_missing(v, node, field); return; }
+    if (!is_type_ref(ref)) v_report(v, node, "%s is not a type reference", field);
+    validate_node(v, ref);
+}
+
+static void v_opt_type(AstCheck *v, const ASTNode *node, const ASTNode *ref,
+                       const char *field) {
+    if (ref) v_type(v, node, ref, field);
+}
+
+static bool is_compound_op(TokenKind kind) {
+    switch (kind) {
+        case TOKEN_PLUS_EQUAL:
+        case TOKEN_MINUS_EQUAL:
+        case TOKEN_STAR_EQUAL:
+        case TOKEN_SLASH_EQUAL:
+        case TOKEN_PERCENT_EQUAL:
+        case TOKEN_AMP_EQUAL:
+        case TOKEN_PIPE_EQUAL:
+        case TOKEN_CARET_EQUAL:
+        case TOKEN_SHIFT_LEFT_EQUAL:
+        case TOKEN_SHIFT_RIGHT_EQUAL:
+            return true;
+        default:
+            return false;
+    }
+}
+
+static void validate_node(AstCheck *v, const ASTNode *node) {
+    if (!node) return;
+
+    /* A freshly parsed tree carries no annotation yet. */
+    if (node->type) v_report(v, node, "SEMA: resolved type set before checking");
+    if (node->sym)  v_report(v, node, "SEMA: resolved symbol set before checking");
+
+    switch (node->kind) {
+        case AST_PROGRAM:
+            v_list(v, node, node->as.program.stmts, "statement list");
+            break;
+
+        case AST_BLOCK:
+            v_list(v, node, node->as.block.stmts, "statement list");
+            break;
+
+        case AST_PACKED_DEF:
+            v_req(v, node, node->as.packed_def.target, "type name");
+            v_type(v, node, node->as.packed_def.element, "element type");
+            if (node->as.packed_def.body &&
+                node->as.packed_def.body->kind != AST_TABLE_LITERAL)
+                v_report(v, node, "alias body is not a table literal");
+            v_opt(v, node->as.packed_def.body);
+            break;
+
+        case AST_TYPE_DEF:
+            v_req(v, node, node->as.type_def.target, "type name");
+            if (node->as.type_def.body &&
+                node->as.type_def.body->kind != AST_TABLE_LITERAL)
+                v_report(v, node, "member table is not a table literal");
+            v_req(v, node, node->as.type_def.body, "member table");
+            v_names(v, node, node->as.type_def.type_params, "type parameter list");
+            break;
+
+        case AST_TYPE_ALIAS:
+            if (!node->as.type_alias.name) v_missing(v, node, "alias name");
+            if (node->as.type_alias.type &&
+                node->as.type_alias.type->kind != AST_FUNC_TYPE)
+                v_report(v, node, "aliased type is not a function type");
+            v_req(v, node, node->as.type_alias.type, "function type");
+            v_names(v, node, node->as.type_alias.type_params, "type parameter list");
+            break;
+
+        case AST_ENUM_DEF:
+            v_req(v, node, node->as.enum_def.target, "enum name");
+            if (!node->as.enum_def.items) { v_missing(v, node, "constant list"); break; }
+            for (size_t i = 0; i < array_length(node->as.enum_def.items); i++) {
+                EnumItem *item = (EnumItem *)array_get(node->as.enum_def.items, i);
+                if (!item->name) v_report(v, node, "constant %zu has no name", i);
+                if (item->auto_value != 0)
+                    v_report(v, node, "SEMA: constant %zu carries a resolved value", i);
+                v_opt(v, item->value);
+            }
+            break;
+
+        case AST_ARRAY_TYPE:
+            v_type(v, node, node->as.array_type.element, "element type");
+            break;
+
+        case AST_FUNC_TYPE:
+            v_list(v, node, node->as.func_type.params, "parameter type list");
+            v_type(v, node, node->as.func_type.ret, "return type");
+            break;
+
+        case AST_BIND:
+            v_opt_type(v, node, node->as.bind.type, "declared type");
+            if (!node->as.bind.name) v_missing(v, node, "name");
+            v_req(v, node, node->as.bind.value, "value");
+            break;
+
+        case AST_ASSIGN:
+            v_req(v, node, node->as.assign.target, "target");
+            v_req(v, node, node->as.assign.value, "value");
+            break;
+
+        case AST_COMPOUND_ASSIGN:
+            v_req(v, node, node->as.compound.target, "target");
+            v_req(v, node, node->as.compound.value, "value");
+            if (!is_compound_op(node->as.compound.op.kind))
+                v_report(v, node, "operator is not a compound assignment");
+            break;
+
+        case AST_MEMBER_ASSIGN:
+            if (!node->as.member_assign.member) v_missing(v, node, "member name");
+            if (!node->as.member_assign.target && !node->as.member_assign.is_static)
+                v_report(v, node, "a targetless member assignment must be static");
+            v_opt(v, node->as.member_assign.target);
+            v_req(v, node, node->as.member_assign.value, "value");
+            break;
+
+        case AST_MEMBER_ACCESS:
+            v_req(v, node, node->as.member_access.object, "object");
+            if (!node->as.member_access.member) v_missing(v, node, "member name");
+            break;
+
+        case AST_CALL:
+            v_req(v, node, node->as.call.callee, "callee");
+            v_list(v, node, node->as.call.args, "argument list");
+            if (node->as.call.builtin != BUILTIN_NONE)
+                v_report(v, node, "SEMA: an intrinsic is set before checking");
+            break;
+
+        case AST_INDEX:
+            v_req(v, node, node->as.index.target, "target");
+            v_req(v, node, node->as.index.index, "index");
+            if (node->as.index.has_const_index || node->as.index.const_index != 0)
+                v_report(v, node, "SEMA: a folded index is set before checking");
+            break;
+
+        case AST_TABLE_LITERAL:
+            if (!node->as.table.fields) { v_missing(v, node, "member list"); break; }
+            for (size_t i = 0; i < array_length(node->as.table.fields); i++) {
+                ASTNode *field = *(ASTNode **)array_get(node->as.table.fields, i);
+                if (!field) { v_report(v, node, "member %zu is NULL", i); continue; }
+                if (field->kind != AST_ASSIGN && field->kind != AST_BIND &&
+                    field->kind != AST_MEMBER_ASSIGN)
+                    v_report(v, node, "member %zu is not a member form", i);
+                validate_node(v, field);
+            }
+            break;
+
+        case AST_ARRAY_LITERAL:
+            v_list(v, node, node->as.array.elements, "element list");
+            if ((node->as.array.repeat == NULL) != (node->as.array.count_expr == NULL))
+                v_report(v, node, "repeat and count must be set together");
+            if (node->as.array.repeat) {
+                if (array_length(node->as.array.elements) != 0)
+                    v_report(v, node, "a repeat literal also lists elements");
+                v_opt(v, node->as.array.repeat);
+                v_opt(v, node->as.array.count_expr);
+            }
+            if (node->as.array.count_const)
+                v_report(v, node, "SEMA: a folded repeat count is set before checking");
+            break;
+
+        case AST_INTERPOLATED_STRING:
+            v_list(v, node, node->as.interpolated.parts, "part list");
+            break;
+
+        case AST_BINARY_EXPR:
+            v_req(v, node, node->as.binary.left, "left operand");
+            v_req(v, node, node->as.binary.right, "right operand");
+            break;
+
+        case AST_UNARY_EXPR:
+            v_req(v, node, node->as.unary.operand, "operand");
+            break;
+
+        case AST_LITERAL:
+            if (!node->as.literal.value) v_missing(v, node, "literal text");
+            if (node->token.kind != TOKEN_NUMBER && node->token.kind != TOKEN_FLOAT &&
+                node->token.kind != TOKEN_STRING && node->token.kind != TOKEN_CHAR)
+                v_report(v, node, "not a literal token (%s)",
+                         token_kind_name(node->token.kind));
+            /* A string holds bytes, so `len` may exceed strlen (an embedded
+               `\0`); the other literals are plain text. */
+            if (node->as.literal.value && node->token.kind != TOKEN_STRING &&
+                node->as.literal.len != strlen(node->as.literal.value))
+                v_report(v, node, "literal length does not match its text");
+            break;
+
+        case AST_PATH:
+            if (!node->as.path.parts) { v_missing(v, node, "path parts"); break; }
+            if (array_length(node->as.path.parts) == 0)
+                v_report(v, node, "an empty path");
+            for (size_t i = 0; i < array_length(node->as.path.parts); i++) {
+                PathSegment *seg = (PathSegment *)array_get(node->as.path.parts, i);
+                if (!seg->name) v_report(v, node, "path part %zu has no name", i);
+                if (seg->type_args) {
+                    if (array_length(seg->type_args) == 0)
+                        v_report(v, node, "path part %zu has an empty type argument list", i);
+                    v_list(v, node, seg->type_args, "type argument list");
+                }
+            }
+            if (node->as.path.syms)
+                v_report(v, node, "SEMA: resolved path symbols set before checking");
+            break;
+
+        case AST_RETURN:
+            v_opt(v, node->as.ret.value);
+            break;
+
+        case AST_BREAK:
+        case AST_CONTINUE:
+        case AST_NULL:
+            break;   /* leaves */
+
+        case AST_IF:
+            v_req(v, node, node->as.if_stmt.cond, "condition");
+            v_req(v, node, node->as.if_stmt.then_branch, "then branch");
+            if (node->as.if_stmt.else_branch &&
+                node->as.if_stmt.else_branch->kind != AST_BLOCK &&
+                node->as.if_stmt.else_branch->kind != AST_IF)
+                v_report(v, node, "else branch is neither a block nor a nested if");
+            v_opt(v, node->as.if_stmt.else_branch);
+            break;
+
+        case AST_WHILE:
+            v_req(v, node, node->as.while_stmt.cond, "condition");
+            v_req(v, node, node->as.while_stmt.body, "body");
+            break;
+
+        case AST_FOR:
+            v_opt(v, node->as.for_stmt.init);
+            v_opt(v, node->as.for_stmt.cond);
+            v_opt(v, node->as.for_stmt.step);
+            v_req(v, node, node->as.for_stmt.body, "body");
+            break;
+
+        case AST_SWITCH:
+            v_req(v, node, node->as.switch_stmt.expr, "matched value");
+            if (!node->as.switch_stmt.cases) { v_missing(v, node, "case list"); break; }
+            for (size_t i = 0; i < array_length(node->as.switch_stmt.cases); i++) {
+                ASTNode *c = *(ASTNode **)array_get(node->as.switch_stmt.cases, i);
+                if (!c) { v_report(v, node, "case %zu is NULL", i); continue; }
+                if (c->kind != AST_CASE)
+                    v_report(v, node, "case %zu is not an AST_CASE", i);
+                validate_node(v, c);
+            }
+            if (node->as.switch_stmt.default_body &&
+                node->as.switch_stmt.default_body->kind != AST_BLOCK)
+                v_report(v, node, "default body is not a block");
+            v_opt(v, node->as.switch_stmt.default_body);
+            break;
+
+        case AST_CASE:
+            v_req(v, node, node->as.case_stmt.value, "case value");
+            v_req(v, node, node->as.case_stmt.body, "body");
+            v_opt(v, node->as.case_stmt.range_hi);
+            v_opt(v, node->as.case_stmt.guard);
+            break;
+
+        case AST_USE:
+            if (!node->as.use.path) v_missing(v, node, "import path");
+            break;
+
+        case AST_FUNC_LITERAL:
+            v_list(v, node, node->as.func.params, "parameter list");
+            v_opt_type(v, node, node->as.func.ret_type, "return type");
+            v_req(v, node, node->as.func.body, "body");
+            v_names(v, node, node->as.func.type_params, "type parameter list");
+            if (node->as.func.upvalues)
+                v_report(v, node, "SEMA: captured values set before checking");
+            if (node->as.func.func_id != 0)
+                v_report(v, node, "SEMA: function id assigned before checking");
+            if (node->as.func.type_args)
+                v_report(v, node, "SEMA: instantiation arguments set before checking");
+            if (node->as.func.insts)
+                v_report(v, node, "SEMA: instantiations set before checking");
+            break;
+
+        case AST_EXTERN_DEF:
+            if (!node->as.extern_def.name) v_missing(v, node, "name");
+            v_list(v, node, node->as.extern_def.params, "parameter list");
+            v_opt_type(v, node, node->as.extern_def.ret_type, "return type");
+            if (node->as.extern_def.native_id != 0)
+                v_report(v, node, "SEMA: native id set before checking");
+            break;
+
+        case AST_PARAM:
+            if (!node->as.param.name && !node->as.param.type)
+                v_report(v, node, "neither a name nor a type");
+            if (node->as.param.type && !is_type_ref(node->as.param.type))
+                v_report(v, node, "parameter type is not a type reference");
+            v_opt(v, node->as.param.type);
+            break;
+
+        case AST_KIND_COUNT:
+            v_report(v, node, "not a node kind");
+            break;
+    }
+}
+
+size_t ast_validate(const ASTNode *node) {
+    AstCheck v = { 0 };
+    validate_node(&v, node);
+    return v.violations;
 }

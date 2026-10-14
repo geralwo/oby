@@ -291,6 +291,7 @@ static void scan(ASTNode *node, const char *source, size_t source_len,
         case AST_USE:
         case AST_BREAK:
         case AST_CONTINUE:
+        case AST_KIND_COUNT:   /* not a kind; keeps the switch exhaustive */
             break;
     }
 
@@ -497,6 +498,7 @@ static void for_each_child(ASTNode *node, void *ctx, void (*visit)(ASTNode *, vo
         case AST_USE:
         case AST_BREAK:
         case AST_CONTINUE:
+        case AST_KIND_COUNT:   /* not a kind; keeps the switch exhaustive */
             return;
     }
 }
