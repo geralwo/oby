@@ -6,10 +6,14 @@ way: `tests/parser_test.c` (one snippet per production, exact diagnostics for
 the malformed ones), `tests/roundtrip_test.c` (parse → write out → parse must
 give the same tree; the listed sources must reach every node kind) and
 `tests/parser_fuzz_test.c` (random streams must not crash or hang the parser,
-and a silent parse must produce a tree the grammar describes). One resource
-limit is part of what the parser accepts: it is recursive, so nesting past
-its limit (about 500 nested parentheses; well beyond hand-written code) is
-reported as `nested too deeply to parse` instead of overflowing the stack.
+and a silent parse must produce a tree the grammar describes).
+
+How deep an input may nest is bounded by memory, not by a number in the
+compiler: the parse (and the checking and codegen that walk what it built)
+run on a stack sized from the source, and the parser's guard measures what is
+actually left, reporting `nested too deeply to parse` only when the stack is
+nearly spent. `tests/deep_nesting_test.oby` nests 20000 levels;
+`tests/stack_guard_test.c` pins the guard on a deliberately small stack.
 
 The source of truth for OBY's **syntax**, derived from the implementation
 (`src/compiler/lexer.c`, `src/compiler/parser.c`). `docs/oby.md` describes the

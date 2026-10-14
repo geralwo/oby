@@ -9,6 +9,7 @@
 #include "util.h"
 #include "core/bundle.h"
 #include "core/os.h"
+#include "core/stack.h"
 #include "core/version.h"
 #include "compiler/ast_printer.h"
 #include "compiler/frontend.h"
@@ -129,6 +130,21 @@ static int compile_source(const char *label, char *source, bool run, bool want_a
     return status;
 }
 
+/* The compile job, on the stack `stack_run` sizes from the source: parsing,
+   checking and codegen all recurse with the input's nesting. */
+typedef struct {
+    const char *label;
+    char *source;
+    bool run;
+    bool want_ast;
+    int status;
+} CompileJob;
+
+static void compile_job(void *raw) {
+    CompileJob *job = (CompileJob *)raw;
+    job->status = compile_source(job->label, job->source, job->run, job->want_ast);
+}
+
 /* Read `path` and compile it. Returns the process status. */
 static int compile_file(const char *path, bool run, bool want_ast) {
     char *source = read_file(path);
@@ -136,7 +152,10 @@ static int compile_file(const char *path, bool run, bool want_ast) {
         fprintf(stderr, "error: cannot read '%s'\n", path);
         return 1;
     }
-    return compile_source(path, source, run, want_ast);
+    CompileJob job = { path, source, run, want_ast, 0 };
+    if (!stack_run(strlen(source), compile_job, &job))
+        compile_job(&job);   /* no thread: this stack, and the parser's guard */
+    return job.status;
 }
 
 /* ------------------------------------------------------------------ */
@@ -175,7 +194,83 @@ static unsigned char *read_sized(const char *path, size_t *len) {
 /* Write `output` as a standalone executable: a copy of this binary, a bytecode
    image of `entry` (prelude and imports included), and the footer. Nothing
    but `oby` itself is needed at bundle time; the artifact carries the compiler
-   so that it needs no toolchain and no files. */
+   so that it needs no toolchain and no files. The pipeline runs on the stack
+   `stack_run` sizes from the source; the caller owns the file buffers. */
+static int bundle_build(const unsigned char *self_bytes, size_t self_len,
+                        const char *entry, char *source, const char *output) {
+    Frontend fe;
+    frontend_init(&fe);
+    bool checked = frontend_run(&fe, entry, source);
+    diag_summary(&fe.diag);
+    if (!checked) {
+        frontend_free(&fe);
+        return 1;
+    }
+
+    CompiledProgram *prog = codegen_run(&fe.sema, &fe.arena);
+    Function **functions = (Function **)array_data(prog->functions);
+    size_t count = array_length(prog->functions);
+    size_t entry_index = count;
+    for (size_t i = 0; i < count; i++) {
+        if (functions[i] == prog->main) {
+            entry_index = i;
+            break;
+        }
+    }
+    if (entry_index == count) {
+        fprintf(stderr, "error: internal: the entry function is missing\n");
+        frontend_free(&fe);
+        return 1;
+    }
+
+    size_t image_len = 0;
+    unsigned char *image = image_write(functions, count, entry_index,
+                                       prog->global_size, &image_len);
+    frontend_free(&fe);
+
+    if (!image) {
+        fprintf(stderr, "error: cannot serialize '%s'\n", entry);
+        return 1;
+    }
+
+    FILE *out = fopen(output, "wb");
+    bool ok = out != NULL;
+    if (ok) {
+        ok = fwrite(self_bytes, 1, self_len, out) == self_len &&
+             fwrite(image, 1, image_len, out) == image_len &&
+             bundle_write_footer(out, image_len, OBY_BUNDLE_TYPE_IMAGE);
+        if (fclose(out) != 0) ok = false;
+    }
+    free(image);
+
+    if (!ok) {
+        fprintf(stderr, "error: cannot write '%s'\n", output);
+        remove(output);
+        return 1;
+    }
+
+    if (chmod(output, 0755) != 0)
+        fprintf(stderr, "warning: cannot make '%s' executable\n", output);
+    printf("%s: %zu bytes (oby %zu, image %zu)\n", output,
+           self_len + image_len + OBY_BUNDLE_FOOTER_SIZE, self_len, image_len);
+    return 0;
+}
+
+typedef struct {
+    const unsigned char *self_bytes;
+    size_t self_len;
+    const char *entry;
+    char *source;
+    const char *output;
+    int status;
+} BundleJob;
+
+static void bundle_job(void *raw) {
+    BundleJob *job = (BundleJob *)raw;
+    job->status = bundle_build(job->self_bytes, job->self_len, job->entry,
+                               job->source, job->output);
+}
+
 static int bundle_command(const char *argv0, const char *entry, const char *output) {
     char self[4096];
     if (!os_get_executable_path(argv0, self, sizeof self)) {
@@ -196,66 +291,11 @@ static int bundle_command(const char *argv0, const char *entry, const char *outp
         return 1;
     }
 
-    Frontend fe;
-    frontend_init(&fe);
-    bool checked = frontend_run(&fe, entry, source);
-    diag_summary(&fe.diag);
-    if (!checked) {
-        frontend_free(&fe);
-        free(self_bytes);
-        return 1;
-    }
-
-    CompiledProgram *prog = codegen_run(&fe.sema, &fe.arena);
-    Function **functions = (Function **)array_data(prog->functions);
-    size_t count = array_length(prog->functions);
-    size_t entry_index = count;
-    for (size_t i = 0; i < count; i++) {
-        if (functions[i] == prog->main) {
-            entry_index = i;
-            break;
-        }
-    }
-    if (entry_index == count) {
-        fprintf(stderr, "error: internal: the entry function is missing\n");
-        frontend_free(&fe);
-        free(self_bytes);
-        return 1;
-    }
-
-    size_t image_len = 0;
-    unsigned char *image = image_write(functions, count, entry_index,
-                                       prog->global_size, &image_len);
-    frontend_free(&fe);
-
-    if (!image) {
-        fprintf(stderr, "error: cannot serialize '%s'\n", entry);
-        free(self_bytes);
-        return 1;
-    }
-
-    FILE *out = fopen(output, "wb");
-    bool ok = out != NULL;
-    if (ok) {
-        ok = fwrite(self_bytes, 1, self_len, out) == self_len &&
-             fwrite(image, 1, image_len, out) == image_len &&
-             bundle_write_footer(out, image_len, OBY_BUNDLE_TYPE_IMAGE);
-        if (fclose(out) != 0) ok = false;
-    }
+    BundleJob job = { self_bytes, self_len, entry, source, output, 0 };
+    if (!stack_run(strlen(source), bundle_job, &job))
+        bundle_job(&job);   /* no thread: this stack, and the parser's guard */
     free(self_bytes);
-    free(image);
-
-    if (!ok) {
-        fprintf(stderr, "error: cannot write '%s'\n", output);
-        remove(output);
-        return 1;
-    }
-
-    if (chmod(output, 0755) != 0)
-        fprintf(stderr, "warning: cannot make '%s' executable\n", output);
-    printf("%s: %zu bytes (oby %zu, image %zu)\n", output,
-           self_len + image_len + OBY_BUNDLE_FOOTER_SIZE, self_len, image_len);
-    return 0;
+    return job.status;
 }
 
 /* ------------------------------------------------------------------ */

@@ -1,4 +1,6 @@
+#define _GNU_SOURCE   /* `pthread_getattr_np`, for the recursion guard's floor */
 #define _POSIX_C_SOURCE 200809L
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -223,13 +225,40 @@ static void expect(Parser *p, TokenKind kind, const char *what) {
                   token_kind_name(kind), what, token_kind_name(p->current.kind));
 }
 
-/* A recursive descent parser recurses with the nesting it reads, and the C
-   stack is finite: a generated file with a few thousand nested parens,
-   braces, type arguments or unary operators would overflow it (a crash is
-   not diagnosable; the limit is far beyond anything written by hand). One
-   nesting level costs roughly two units (~1.3 KB of stack), so this stays
-   under a 1 MB stack — Windows' default — with room to spare. */
-#define PARSE_MAX_DEPTH 1024
+/* A recursive descent parser recurses with the nesting it reads, and the
+   stack is finite — but how far it can go is the stack's business, not a
+   number here. The guard measures what is left of the thread's stack (Linux
+   reports its bounds) and reports `nested too deeply to parse` when only a
+   margin is left, so a parser change that costs more stack per level nests a
+   little less far instead of crashing, and no constant needs retuning.
+   Where the bounds are not available, a conservative depth cap stands in. */
+#define PARSE_STACK_MARGIN (512u * 1024)
+#define PARSE_FALLBACK_DEPTH 512
+
+/* The address the stack must not pass, or NULL when this platform does not
+   say. Cached per thread: bounds do not move, and every parser on a thread
+   shares them. */
+static const char *stack_floor(void) {
+#ifdef __linux__
+    static _Thread_local const char *cached;
+    static _Thread_local bool known;
+    if (!known) {
+        known = true;
+        pthread_attr_t attr;
+        void *base = NULL;
+        size_t size = 0;
+        if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+            if (pthread_attr_getstack(&attr, &base, &size) == 0 &&
+                base && size > PARSE_STACK_MARGIN)
+                cached = (const char *)base + PARSE_STACK_MARGIN;
+            pthread_attr_destroy(&attr);
+        }
+    }
+    return cached;
+#else
+    return NULL;
+#endif
+}
 
 /* Enter a construct that recurses with the source's nesting. Every `enter`
    pairs with a `leave`, whether it answered true or false; the first
@@ -237,7 +266,12 @@ static void expect(Parser *p, TokenKind kind, const char *what) {
    (`parser_report`) until the whole statement is unwound. */
 static bool enter_nested(Parser *p) {
     p->nest_depth++;
-    if (p->nest_depth > PARSE_MAX_DEPTH) {
+
+    char probe;
+    bool too_deep = p->stack_floor
+                        ? (uintptr_t)&probe <= (uintptr_t)p->stack_floor
+                        : p->nest_depth > PARSE_FALLBACK_DEPTH;
+    if (too_deep) {
         if (!p->depth_exceeded) {
             /* Loud even inside a trial: how deep the stream nests is a
                property of the stream, not of the guess — every reading of
@@ -1851,6 +1885,7 @@ void parser_init(Parser *p, Lexer *lexer, Arena *arena, Diagnostics *diag) {
     p->near_miss_msg = NULL;
     p->nest_depth = 0;
     p->depth_exceeded = false;
+    p->stack_floor = stack_floor();
     p->deferred = arena_array_new(p->arena, sizeof(DeferredReport));
     p->scan_stack = arena_array_new(p->arena, sizeof(const char *));
     p->paren_cache = (ParenMatch *)arena_alloc(p->arena, sizeof(ParenMatch) * PAREN_CACHE);

@@ -31,6 +31,8 @@ typedef struct {
     Token near_miss_tok;   /* where a recorded near miss would be reported */
     const char *near_miss_msg;   /* NULL = none */
     int nest_depth;        /* recursion guard: see `enter_nested` */
+    const char *stack_floor;   /* where the guard reports: the thread's floor,
+                                  or NULL when the platform does not say */
     bool depth_exceeded;   /* the guard fired: report nothing more on this
                               statement (the cascade after a depth error is
                               noise, one report per nesting level) */

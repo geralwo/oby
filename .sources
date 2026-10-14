@@ -7,6 +7,7 @@ src/core/object.c
 src/core/closure.c
 src/core/arena.c
 src/core/embed.c
+src/core/stack.c
 src/core/bundle.c
 src/core/os.c
 src/core/version.c
