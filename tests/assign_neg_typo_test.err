@@ -1,0 +1,4 @@
+tests/assign_neg_typo_test.oby:11:4: warning: '=-' assigns the negation; to subtract in place, write '-='
+ 11 | b =- 1
+    |    ^
+0 errors, 1 warning

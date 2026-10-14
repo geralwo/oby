@@ -1,0 +1,23 @@
+// `int64` arithmetic wraps at the type's bounds (two's complement), like the
+// unsigned types: the VM is compiled with -fwrapv, so the wrap is defined, not
+// undefined behaviour the optimizer may assume away.
+
+check = (int cond) {
+	print(int::to_str(1 / cond))
+}
+
+low = int64(-9223372036854775807) - 1     // int64's minimum
+
+max = int64(9223372036854775807)
+max += 1
+print("${max}\n")
+check(max == low)
+
+min = low
+min -= 1
+check(min == int64(9223372036854775807))
+
+big = int64(4611686018427387904) * 2
+check(big == low)
+
+print("ok\n")

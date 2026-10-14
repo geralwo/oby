@@ -202,8 +202,8 @@ s.split(comma)         // ["hello", " world"]
 "  x ".trim()          // "x"
 ```
 
-`String` already carries `buffer` (`byte[]`) and `length` (`int`), and `==` /
-`<` compare contents.
+`String` already carries `buffer` (`byte[]`) and `length` (`int`), `==` /
+`<` compare contents, and `+` concatenates two Strings (`a + b`, `a += b`).
 
 `StringBuilder` builds text incrementally: `append` is amortized O(1) per byte
 and `to_string` copies once, so building N bytes is O(N) — unlike chained

@@ -760,6 +760,23 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
                 break;
             }
 
+            /* `+` on two Strings concatenates through the same native
+               interpolation uses: both operands in adjacent slots, the
+               result in the first. */
+            if (tk == TOKEN_PLUS && ln->type == cg->sema->types.string &&
+                rn->type == cg->sema->types.string) {
+                int concat_id = native_find("str_concat");
+                size_t saved = cg->next_off;
+                size_t base = reg_alloc(cg, VSLOT);
+                reg_alloc(cg, VSLOT);
+                gen_expr_as(cg, ln, base, cg->sema->types.string);
+                gen_expr_as(cg, rn, base + VSLOT, cg->sema->types.string);
+                emit(cg, INSTR_ABC(OP_CALLNATIVE, base, concat_id, 2));
+                if (base != dest) emit(cg, INSTR_ABC(OP_MOVE, dest, base, 0));
+                cg->next_off = saved;
+                break;
+            }
+
             /* Comparisons keep their operands' common type; arithmetic uses the
                promoted result type. */
             Type *opnd = cmp ? common_type(ln->type, rn->type) : node->type;

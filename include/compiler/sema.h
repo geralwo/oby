@@ -6,6 +6,12 @@
 #include "compiler/diag.h"
 #include "core/arena.h"
 
+/* A source provider for `use`: the language server's open documents, so an
+   import is read as it is being edited. Returns the text of `path` (borrowed
+   from the context), or NULL when the path is unknown — the embedded table
+   and the disk are then consulted. */
+typedef const char *(*SourceReadFn)(void *ctx, const char *path);
+
 /* A parsed source file plus the info needed to report errors in it. */
 typedef struct {
     ASTNode *program;
@@ -49,6 +55,8 @@ typedef struct {
     int inst_depth;         /* >0 while checking an instantiated generic body */
     bool defer_inst;        /* while registering: instances queue for checking */
     Array *pending_insts;   /* Array of Type* whose body has not been checked */
+    SourceReadFn read_source; /* optional `use` lookup (NULL: embedded + disk) */
+    void *read_ctx;         /* its context */
 } Sema;
 
 void sema_init(Sema *s, Arena *arena, Diagnostics *diag);

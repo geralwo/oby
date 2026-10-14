@@ -1,0 +1,38 @@
+// `+` concatenates Strings and `+=` appends. The result is an ordinary String;
+// mixing one with a non-String is an error (there is no implicit `to_str`).
+
+check = (int cond) {
+	print(int::to_str(1 / cond))
+}
+
+a = "x"
+b = "y"
+check(a + b == "xy")
+check(a == "x" and b == "y")          // the operands are not consumed
+
+s = ""
+s += "abc"
+check(s == "abc")
+s += ""
+check(s == "abc")
+s += "d"
+check(s.length == 4)
+
+check("" + "" == "")
+check("p" + "q" == "pq")
+check(("a" + "b") + "c" == "abc")
+check("a" + ("b" + "c") == "abc")
+
+// The result is an ordinary String: methods, interpolation and comparison work
+// on it like on any other.
+check(("hello " + "world").slice(6, 11) == "world")
+print("${a + "=" + b}\n")
+
+// In a loop it is plain concatenation, not formatting.
+parts = ""
+for (local i = 0; i < 3; i += 1) {
+	parts += "x"
+}
+check(parts == "xxx")
+
+print("ok\n")

@@ -4,7 +4,7 @@ set -euo pipefail
 
 PRELUDE_DIR="src/prelude"
 
-CFLAGS="-std=c11 -Wall -Wextra -Werror -pedantic -Iinclude -Ivendor -O2 -DOBY_PRELUDE_DIR=\"$PRELUDE_DIR\""
+CFLAGS="-std=c11 -Wall -Wextra -Werror -pedantic -Iinclude -Ivendor -O2 -fwrapv -DOBY_PRELUDE_DIR=\"$PRELUDE_DIR\""
 
 BINARY_NAME="oby"
 BUILD_DIR="build"
@@ -30,14 +30,14 @@ function _build_exe()
 	gcc $CFLAGS $(cat "$SRC_FILE") "$EMBED_SRC" -o "$BUILD_DIR/$BINARY_NAME"
 }
 
-# Run the .oby and C tests. A passing .oby test must exit 0 and its stdout must
-# match its `tests/<name>.out` golden file; CRLF and LF compare equal, because
-# the repository lives on Windows and either side can be rewritten by an
-# editor. Behaviour that depends on carriage returns is checked inside the
-# test, not by the golden. `*_error.oby` must fail with diagnostics,
-# `*_runtime_error.oby` must fail at runtime, and `*_warning.oby` must compile
-# cleanly while reporting a warning. With `update` = 1 a passing test rewrites
-# its golden instead of being compared to it.
+# Run the .oby and C tests. A passing .oby test must exit 0, its stdout must
+# match its `tests/<name>.out` golden file, and it must write nothing to stderr;
+# CRLF and LF compare equal, because the repository lives on Windows and either
+# side can be rewritten by an editor. Behaviour that depends on carriage returns
+# is checked inside the test, not by the golden. `*_error.oby` must fail with
+# diagnostics, `*_runtime_error.oby` must fail at runtime, and `*_warning.oby`
+# must compile cleanly while reporting a warning. With `update` = 1 a passing
+# test rewrites its golden instead of being compared to it.
 function _run_tests()
 {
 	local update="$1"
@@ -88,38 +88,68 @@ function _run_tests()
 			fi
 			;;
 		*)
-			# A passing test: exit 0, and stdout must match `tests/<name>.out`.
+			# A passing test: exit 0; stdout must match `tests/<name>.out`, and
+			# stderr must be empty — or match `tests/<name>.err`, for a test that
+			# makes a warning on purpose.
 			actual="$(mktemp)"
-			timeout 5 "$BUILD_DIR/$BINARY_NAME" "$t" >"$actual"
+			actual_err="$(mktemp)"
+			timeout 5 "$BUILD_DIR/$BINARY_NAME" "$t" >"$actual" 2>"$actual_err"
 			ec=$?
 			golden="${t%.oby}.out"
+			err_golden="${t%.oby}.err"
 			if [ "$update" = "1" ] && [ "$ec" -eq 0 ]; then
 				cp "$actual" "$golden"
+				if [ -s "$actual_err" ]; then
+					cp "$actual_err" "$err_golden"
+				else
+					rm -f "$err_golden"
+				fi
 			fi
 			if [ "$ec" -ne 0 ]; then
 				echo "  FAIL $t"
 				sed 's/^/        /' "$actual"
+				sed 's/^/        (stderr) /' "$actual_err"
 				fail=$((fail + 1))
 			elif [ ! -f "$golden" ]; then
 				echo "  FAIL $t (no golden file; run '$0 test-update' to create it)"
 				fail=$((fail + 1))
 			else
 				# Fold CRLF into LF on both sides before comparing.
+				test_ok=1
 				golden_lf="$(mktemp)"
 				actual_lf="$(mktemp)"
 				sed $'s/\r$//' "$golden" >"$golden_lf"
 				sed $'s/\r$//' "$actual" >"$actual_lf"
-				if cmp -s "$golden_lf" "$actual_lf"; then
+				if ! cmp -s "$golden_lf" "$actual_lf"; then
+					echo "  FAIL $t (output differs from $golden)"
+					diff -u "$golden_lf" "$actual_lf" | sed 's/^/        /'
+					test_ok=0
+				fi
+				rm -f "$golden_lf" "$actual_lf"
+				if [ -f "$err_golden" ]; then
+					want_lf="$(mktemp)"
+					got_lf="$(mktemp)"
+					sed $'s/\r$//' "$err_golden" >"$want_lf"
+					sed $'s/\r$//' "$actual_err" >"$got_lf"
+					if ! cmp -s "$want_lf" "$got_lf"; then
+						echo "  FAIL $t (stderr differs from $err_golden)"
+						diff -u "$want_lf" "$got_lf" | sed 's/^/        /'
+						test_ok=0
+					fi
+					rm -f "$want_lf" "$got_lf"
+				elif [ -s "$actual_err" ]; then
+					echo "  FAIL $t (wrote to stderr)"
+					sed 's/^/        /' "$actual_err"
+					test_ok=0
+				fi
+				if [ "$test_ok" = "1" ]; then
 					echo "  ok  $t"
 					pass=$((pass + 1))
 				else
-					echo "  FAIL $t (output differs from $golden)"
-					diff -u "$golden_lf" "$actual_lf" | sed 's/^/        /'
 					fail=$((fail + 1))
 				fi
-				rm -f "$golden_lf" "$actual_lf"
 			fi
-			rm -f "$actual"
+			rm -f "$actual" "$actual_err"
 			;;
 		esac
 	done

@@ -113,7 +113,7 @@ Type *type_template(TypeContext *tc, const char *name, Array *params) {
     Type *t = type_obj(tc, name);
     if (!t) return NULL;
     t->type_params = params;
-    t->instances = array_new(sizeof(Type *));
+    t->instances = arena_array_new(tc->arena, sizeof(Type *));
     t->is_template = true;
     return t;
 }
@@ -149,7 +149,7 @@ Type *type_instance(TypeContext *tc, Type *tmpl, Array *args, const char *name) 
     t->origin = tmpl;
     t->type_args = args;
     if (tmpl) {
-        if (!tmpl->instances) tmpl->instances = array_new(sizeof(Type *));
+        if (!tmpl->instances) tmpl->instances = arena_array_new(tc->arena, sizeof(Type *));
         array_push(tmpl->instances, &t);
     }
     return t;
@@ -157,7 +157,7 @@ Type *type_instance(TypeContext *tc, Type *tmpl, Array *args, const char *name) 
 
 void type_context_init(TypeContext *tc, Arena *arena) {
     tc->arena = arena;
-    tc->all = array_new(sizeof(Type *));
+    tc->all = arena_array_new(arena, sizeof(Type *));
     tc->unknown = type_new(tc, TYPE_UNKNOWN, "?");
     tc->void_type = type_new(tc, TYPE_VOID, "void");
     tc->null_type = type_new(tc, TYPE_NULL, "null");
@@ -267,7 +267,7 @@ Scope *scope_new(Arena *arena, Scope *parent) {
     Scope *s = (Scope *)arena_alloc(arena, sizeof(Scope));
     if (!s) return NULL;
     s->parent = parent;
-    s->symbols = array_new(sizeof(Symbol *));
+    s->symbols = arena_array_new(arena, sizeof(Symbol *));
     return s;
 }
 

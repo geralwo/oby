@@ -29,6 +29,8 @@ typedef struct LspDocument {
     size_t source_len;
     Frontend fe;          /* the checked program; its diag captures diagnostics */
     Array *published;     /* char* URIs this document last published for */
+    Array *deps;          /* char* paths this document's last check read (`use`) */
+    bool affected;        /* transient: a re-check pass is walking this document */
     struct LspDocument *next;
 } LspDocument;
 
@@ -194,6 +196,11 @@ static void doc_free(LspDocument *doc) {
             free(*(char **)array_get(doc->published, i));
         array_free(doc->published);
     }
+    if (doc->deps) {
+        for (size_t i = 0; i < array_length(doc->deps); i++)
+            free(*(char **)array_get(doc->deps, i));
+        array_free(doc->deps);
+    }
     free(doc);
 }
 
@@ -264,14 +271,31 @@ static char *document_path(const char *uri) {
     return copy_string(path);
 }
 
+/* The open documents as the frontend's source provider: a `use`d path the
+   client has open is read from its buffer — the text its last check ran on —
+   so an import is checked as it is being edited, not as it was last saved.
+   Unknown paths fall back to the embedded table and the disk. */
+static const char *doc_source_for(void *ctx, const char *path) {
+    LspServer *s = (LspServer *)ctx;
+    for (LspDocument *doc = s->docs; doc; doc = doc->next) {
+        if (doc->path && strcmp(doc->path, path) == 0) return doc->source;
+    }
+    return NULL;
+}
+
 /* Parse and typecheck `text` with capture on, replacing the previous run (its
    arena goes first, like the CLI's Frontend cycles). The frontend owns the
    source buffer from here on and `doc->source` borrows it: the AST's tokens
    point into that buffer, so queries must use the very same one. */
-static void doc_check(LspDocument *doc, const char *text) {
+static void doc_check(LspServer *s, LspDocument *doc, const char *text) {
+    /* `text` may be the previous check's buffer (an import changed and this
+       document is being re-checked), which `frontend_free` is about to
+       release: copy before it does. */
+    char *copy = copy_string(text);
     frontend_free(&doc->fe);
     diag_set_capture(&doc->fe.diag, true);
-    char *copy = copy_string(text);
+    doc->fe.read_source = doc_source_for;
+    doc->fe.read_ctx = s;
     if (!copy) {
         doc->source = NULL;
         doc->source_len = 0;
@@ -413,6 +437,37 @@ static bool uri_in(Array *list, const char *uri) {
     return false;
 }
 
+/* Record the paths this document's check read, so a change to any of them can
+   re-check this document (`recheck_importers`). Called after every check, so
+   the list always reflects the check that produced the current diagnostics. */
+static void doc_record_deps(LspDocument *doc) {
+    if (doc->deps) {
+        for (size_t i = 0; i < array_length(doc->deps); i++)
+            free(*(char **)array_get(doc->deps, i));
+        array_free(doc->deps);
+    }
+    doc->deps = array_new(sizeof(char *));
+    if (!doc->deps) return;
+
+    const char *label = doc_label(doc);
+    Array *units = doc->fe.sema.programs;
+    for (size_t i = 0; units && i < array_length(units); i++) {
+        ProgramUnit *u = *(ProgramUnit **)array_get(units, i);
+        if (embed_lookup(u->file)) continue;   /* the prelude is not a file here */
+        if (strcmp(u->file, label) == 0) continue;
+        char *copy = copy_string(u->file);
+        if (copy) array_push(doc->deps, &copy);
+    }
+}
+
+/* Is `uri` the URI of an open document? Its own check is the truth about it. */
+static bool doc_open_for_uri(LspServer *s, const char *uri) {
+    for (LspDocument *doc = s->docs; doc; doc = doc->next) {
+        if (doc->uri && strcmp(doc->uri, uri) == 0) return true;
+    }
+    return false;
+}
+
 /* Publish diagnostics for every file this document's check covered: the
    document itself, plus each import it pulled in. An import the client has
    open is skipped — its own check is the truth. An import with nothing to say
@@ -423,6 +478,7 @@ static bool uri_in(Array *list, const char *uri) {
 static void report_diagnostics(LspServer *s, LspDocument *doc, bool clear) {
     const char *label = doc_label(doc);
     Array *units = doc->fe.sema.programs;
+    doc_record_deps(doc);
 
     /* A parse error stops before sema, so there are no units: the entry's own
        diagnostics are all there is. */
@@ -463,16 +519,68 @@ static void report_diagnostics(LspServer *s, LspDocument *doc, bool clear) {
     }
 
     /* A file that dropped out of the check — an import removed, say — is
-       cleared. */
+       cleared. A file the client has open is skipped: its own check already
+       published the truth, and clearing it here would wipe it. */
     for (size_t i = 0; doc->published && i < array_length(doc->published); i++) {
         char *old = *(char **)array_get(doc->published, i);
-        if (!uri_in(now, old)) publish_diagnostics(s, old, NULL, 0, NULL, NULL);
+        if (uri_in(now, old)) continue;
+        if (doc_open_for_uri(s, old)) continue;
+        publish_diagnostics(s, old, NULL, 0, NULL, NULL);
     }
 
     for (size_t i = 0; doc->published && i < array_length(doc->published); i++)
         free(*(char **)array_get(doc->published, i));
     if (doc->published) array_free(doc->published);
     doc->published = now;
+}
+
+/* Is `path` in the borrowed path list `paths`? */
+static bool path_in(Array *paths, const char *path) {
+    for (size_t i = 0; i < array_length(paths); i++) {
+        if (strcmp(*(char **)array_get(paths, i), path) == 0) return true;
+    }
+    return false;
+}
+
+/* Re-check the open documents whose diagnostics can depend on `changed_path`:
+   every document whose last check read it, and — since one check loads the
+   whole `use` graph — every document that read any of *those*, and so on. An
+   import cycle just stops (each document is checked once), and `skip` is a
+   document the caller has already checked. `changed_path` outlives the call
+   (a document's path, or the caller's copy when a document just closed). */
+static void recheck_importers(LspServer *s, const char *changed_path,
+                              LspDocument *skip) {
+    if (!changed_path) return;
+
+    /* The paths whose change can matter. It grows as documents join the set:
+       a re-checked document's own check reads the same graph. */
+    Array *affected = array_new(sizeof(char *));
+    if (!affected) return;
+    array_push(affected, &changed_path);
+    for (LspDocument *d = s->docs; d; d = d->next) d->affected = false;
+
+    for (;;) {
+        bool grew = false;
+        for (LspDocument *d = s->docs; d; d = d->next) {
+            if (d->affected || d == skip) continue;
+            for (size_t i = 0; d->deps && i < array_length(d->deps); i++) {
+                if (!path_in(affected, *(char **)array_get(d->deps, i))) continue;
+                d->affected = true;
+                if (d->path) array_push(affected, &d->path);
+                grew = true;
+                break;
+            }
+        }
+        if (!grew) break;
+    }
+
+    for (LspDocument *d = s->docs; d; d = d->next) {
+        if (!d->affected) continue;
+        d->affected = false;
+        doc_check(s, d, d->source ? d->source : "");
+        report_diagnostics(s, d, false);
+    }
+    array_free(affected);
 }
 
 static void doc_open(LspServer *s, JValue *params) {
@@ -501,8 +609,11 @@ static void doc_open(LspServer *s, JValue *params) {
     doc->next = s->docs;
     s->docs = doc;
 
-    doc_check(doc, text);
+    doc_check(s, doc, text);
     report_diagnostics(s, doc, false);
+    /* Its buffer now stands in for the file on disk, so the documents that
+       `use` it may have new diagnostics. */
+    recheck_importers(s, doc->path, doc);
 }
 
 static void doc_change(LspServer *s, JValue *params) {
@@ -530,8 +641,9 @@ static void doc_change(LspServer *s, JValue *params) {
     jint(jmem(td, "version"), &version);
     doc->version = version;
 
-    doc_check(doc, text);
+    doc_check(s, doc, text);
     report_diagnostics(s, doc, false);
+    recheck_importers(s, doc->path, doc);
 }
 
 static void doc_close(LspServer *s, JValue *params) {
@@ -543,7 +655,12 @@ static void doc_close(LspServer *s, JValue *params) {
     LspDocument *doc = doc_find(s, uri);
     if (doc) report_diagnostics(s, doc, true);
     else publish_diagnostics(s, uri, NULL, 0, NULL, NULL);
+    /* The buffer leaves the virtual FS with it, so an importer's check now
+       reads the disk file: re-check them against the truth. */
+    char *path = doc && doc->path ? copy_string(doc->path) : NULL;
     doc_remove(s, uri);
+    recheck_importers(s, path, NULL);
+    free(path);
 }
 
 /* ------------------------------------------------------------------ */
@@ -788,9 +905,10 @@ static Symbol *resolve_name(Scope *global, const char *source, size_t source_len
    with a sentinel byte spliced in at the cursor (`if x {` stays broken, but
    `xs.` becomes `xs._`) recovers the types for everything before it. Returns
    true when `repaired` must be freed. */
-static bool completion_program(LspDocument *doc, size_t offset, Frontend *repaired,
-                               const char **source, size_t *source_len,
-                               ASTNode **program, Scope **global) {
+static bool completion_program(LspServer *s, LspDocument *doc, size_t offset,
+                               Frontend *repaired, const char **source,
+                               size_t *source_len, ASTNode **program,
+                               Scope **global) {
     /* A global scope means sema ran, so the document parses. */
     if (doc->fe.program && doc->fe.sema.global) {
         *source = doc->source;
@@ -809,6 +927,8 @@ static bool completion_program(LspDocument *doc, size_t offset, Frontend *repair
 
         frontend_init(repaired);
         diag_set_capture(&repaired->diag, true);
+        repaired->read_source = doc_source_for;
+        repaired->read_ctx = s;
         frontend_run(repaired, doc_label(doc), patched);
 
         *source = repaired->source ? repaired->source : doc->source;
@@ -839,7 +959,7 @@ static void handle_completion(LspServer *s, const char *id, size_t id_len,
     size_t source_len = 0;
     ASTNode *program = NULL;
     Scope *global = NULL;
-    bool must_free = completion_program(doc, offset, &repaired, &source, &source_len,
+    bool must_free = completion_program(s, doc, offset, &repaired, &source, &source_len,
                                         &program, &global);
     if (!program) {
         send_result(s, id, id_len, "null");

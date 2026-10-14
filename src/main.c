@@ -14,6 +14,7 @@
 #include "compiler/frontend.h"
 #include "compiler/codegen.h"
 #include "lsp/server.h"
+#include "native/input.h"
 #include "vm/image.h"
 #include "vm/vm.h"
 
@@ -312,7 +313,10 @@ int main(int argc, char *argv[]) {
     os_args_init(argc, argv);
 
     int bundle_status = 0;
-    if (try_run_bundle(argv[0], &bundle_status)) return bundle_status;
+    if (try_run_bundle(argv[0], &bundle_status)) {
+        input_shutdown();
+        return bundle_status;
+    }
 
     Options opts;
     if (!parse_args(argc, argv, &opts)) {
@@ -333,5 +337,8 @@ int main(int argc, char *argv[]) {
     /* `-check` and `-printast` stop after the frontend; the default mode runs
        the compiled bytecode. */
     bool run = !opts.check_only && !opts.print_ast;
-    return compile_file(opts.input, run, opts.print_ast);
+    int status = compile_file(opts.input, run, opts.print_ast);
+    /* The script may have read keys; the text buffer is ours to release. */
+    input_shutdown();
+    return status;
 }

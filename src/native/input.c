@@ -465,3 +465,10 @@ void input_register_natives(void) {
     native_add("input_mouse_dragged", nat_mouse_dragged);
     native_add("input_mouse_wheel", nat_mouse_wheel);
 }
+
+void input_shutdown(void) {
+    free(g_text);
+    g_text = NULL;
+    g_text_len = 0;
+    g_text_cap = 0;
+}

@@ -164,7 +164,7 @@ static void parse_type_args(Parser *p, PathSegment *seg) {
     if (!check(p, TOKEN_LT)) return;
     p->type_arg_depth++;
     advance(p);                      /* '<' */
-    Array *args = array_new(sizeof(ASTNode *));
+    Array *args = arena_array_new(p->arena, sizeof(ASTNode *));
     if (!check(p, TOKEN_GT) && !check(p, TOKEN_EOF)) {
         for (;;) {
             ASTNode *arg = parse_type_ref(p);
@@ -188,7 +188,7 @@ static void parse_type_args(Parser *p, PathSegment *seg) {
 
 /* `<T, K, ...>` after `type`: the parameter names of a generic declaration. */
 static Array *parse_type_params(Parser *p) {
-    Array *names = array_new(sizeof(char *));
+    Array *names = arena_array_new(p->arena, sizeof(char *));
     advance(p);                      /* '<' */
     for (;;) {
         if (!check(p, TOKEN_IDENTIFIER)) {
@@ -202,7 +202,7 @@ static Array *parse_type_params(Parser *p) {
         }
         Token n = p->current;
         advance(p);
-        char *name = strndup(n.start, n.length);
+        char *name = arena_strndup(p->arena, n.start, n.length);
         array_push(names, &name);
         if (!match(p, TOKEN_COMMA)) break;
     }
@@ -320,7 +320,7 @@ ASTNode *parse_string(Parser *p) {
     }
 
     ASTNode *node = ast_node_new(p->arena, AST_INTERPOLATED_STRING, t);
-    node->as.interpolated.parts = array_new(sizeof(ASTNode *));
+    node->as.interpolated.parts = arena_array_new(p->arena, sizeof(ASTNode *));
 
     const char *src = t.start + 1;
     size_t n = t.length >= 2 ? t.length - 2 : 0;
@@ -388,7 +388,7 @@ static ASTNode *parse_primary(Parser *p) {
         ASTNode *node = ast_node_new(p->arena, AST_LITERAL, t);
         /* The lexer validated the digit separators; drop them so everything
            downstream sees a plain number. */
-        char *text = strndup(t.start, t.length);
+        char *text = arena_strndup(p->arena, t.start, t.length);
         strip_digit_separators(text, 0);
         node->as.literal.value = text;
         node->as.literal.len = strlen(text);
@@ -418,10 +418,10 @@ static ASTNode *parse_primary(Parser *p) {
         Token name = p->current;
         advance(p);
         ASTNode *node = ast_node_new(p->arena, AST_PATH, t);
-        node->as.path.parts = array_new(sizeof(PathSegment));
+        node->as.path.parts = arena_array_new(p->arena, sizeof(PathSegment));
         node->as.path.syms = NULL;
         node->as.path.is_global = true;
-        PathSegment seg = { strndup(name.start, name.length), false, NULL, name };
+        PathSegment seg = { arena_strndup(p->arena, name.start, name.length), false, NULL, name };
         array_push(node->as.path.parts, &seg);
         return node;
     }
@@ -440,8 +440,8 @@ static ASTNode *parse_primary(Parser *p) {
 
         advance(p);
         ASTNode *node = ast_node_new(p->arena, AST_PATH, t);
-        node->as.path.parts = array_new(sizeof(PathSegment));
-        PathSegment seg = { strndup(t.start, t.length), false, NULL, t };
+        node->as.path.parts = arena_array_new(p->arena, sizeof(PathSegment));
+        PathSegment seg = { arena_strndup(p->arena, t.start, t.length), false, NULL, t };
         array_push(node->as.path.parts, &seg);
         return node;
     }
@@ -461,7 +461,7 @@ static ASTNode *parse_primary(Parser *p) {
     if (t.kind == TOKEN_LEFT_BRACE) {
         advance(p);
         ASTNode *node = ast_node_new(p->arena, AST_TABLE_LITERAL, t);
-        node->as.table.fields = array_new(sizeof(ASTNode *));
+        node->as.table.fields = arena_array_new(p->arena, sizeof(ASTNode *));
         skip_newlines(p);
         while (!check(p, TOKEN_RIGHT_BRACE) && !check(p, TOKEN_EOF)) {
             ASTNode *field = parse_stmt(p);
@@ -475,7 +475,7 @@ static ASTNode *parse_primary(Parser *p) {
     if (t.kind == TOKEN_LEFT_BRACKET) {
         advance(p);
         ASTNode *node = ast_node_new(p->arena, AST_ARRAY_LITERAL, t);
-        node->as.array.elements = array_new(sizeof(ASTNode *));
+        node->as.array.elements = arena_array_new(p->arena, sizeof(ASTNode *));
         node->as.array.repeat = NULL;
         node->as.array.count_expr = NULL;
         node->as.array.count = 0;
@@ -557,7 +557,7 @@ static ASTNode *parse_postfix(Parser *p) {
             Token name = p->current;
             advance(p);
             if (left && left->kind == AST_PATH) {
-                PathSegment seg = { strndup(name.start, name.length), is_static, NULL, name };
+                PathSegment seg = { arena_strndup(p->arena, name.start, name.length), is_static, NULL, name };
                 array_push(left->as.path.parts, &seg);
                 /* `xs.map<int>(f)`: the arguments follow the last segment. */
                 try_expression_type_args(p, left);
@@ -565,7 +565,7 @@ static ASTNode *parse_postfix(Parser *p) {
                 /* Member access on a non-path expression, e.g. `1.to_str`. */
                 ASTNode *node = ast_node_new(p->arena, AST_MEMBER_ACCESS, name);
                 node->as.member_access.object = left;
-                node->as.member_access.member = strndup(name.start, name.length);
+                node->as.member_access.member = arena_strndup(p->arena, name.start, name.length);
                 node->as.member_access.member_tok = name;
                 node->as.member_access.is_static = is_static;
                 left = node;
@@ -573,7 +573,7 @@ static ASTNode *parse_postfix(Parser *p) {
         } else if (match(p, TOKEN_LEFT_PAREN)) {
             ASTNode *node = ast_node_new(p->arena, AST_CALL, p->previous);
             node->as.call.callee = left;
-            node->as.call.args = array_new(sizeof(ASTNode *));
+            node->as.call.args = arena_array_new(p->arena, sizeof(ASTNode *));
             node->as.call.builtin = BUILTIN_NONE;
             while (!check(p, TOKEN_RIGHT_PAREN) && !check(p, TOKEN_EOF)) {
                 ASTNode *arg = parse_expr(p);
@@ -803,7 +803,7 @@ static ASTNode *try_parse_explicit_bind(Parser *p) {
     ASTNode *value = parse_expr(p);
     ASTNode *node = ast_node_new(p->arena, AST_BIND, name);
     node->as.bind.type = type;
-    node->as.bind.name = strndup(name.start, name.length);
+    node->as.bind.name = arena_strndup(p->arena, name.start, name.length);
     node->as.bind.value = value;
     return node;
 }
@@ -842,7 +842,7 @@ static ASTNode *parse_stmt(Parser *p) {
         ASTNode *value = parse_expr(p);
         ASTNode *node = ast_node_new(p->arena, AST_MEMBER_ASSIGN, t);
         node->as.member_assign.target = NULL;
-        node->as.member_assign.member = strndup(name.start, name.length);
+        node->as.member_assign.member = arena_strndup(p->arena, name.start, name.length);
         node->as.member_assign.value = value;
         node->as.member_assign.is_static = true;
         return node;
@@ -862,7 +862,7 @@ static ASTNode *parse_stmt(Parser *p) {
         advance(p);
         ASTNode *node = ast_node_new(p->arena, AST_USE, t);
         /* Strip the surrounding quotes from the string token. */
-        node->as.use.path = strndup(path.start + 1, path.length - 2);
+        node->as.use.path = arena_strndup(p->arena, path.start + 1, path.length - 2);
         return node;
     }
 
@@ -930,7 +930,7 @@ static ASTNode *parse_stmt(Parser *p) {
         expect(p, TOKEN_LEFT_BRACE, "to open the switch body");
         ASTNode *node = ast_node_new(p->arena, AST_SWITCH, t);
         node->as.switch_stmt.expr = expr;
-        node->as.switch_stmt.cases = array_new(sizeof(ASTNode *));
+        node->as.switch_stmt.cases = arena_array_new(p->arena, sizeof(ASTNode *));
         node->as.switch_stmt.default_body = NULL;
         skip_newlines(p);
         while (!check(p, TOKEN_RIGHT_BRACE) && !check(p, TOKEN_EOF)) {
@@ -1032,7 +1032,7 @@ static ASTNode *parse_stmt(Parser *p) {
         ASTNode *value = parse_expr(p);
         ASTNode *node = ast_node_new(p->arena, AST_BIND, name);
         node->as.bind.type = NULL;
-        node->as.bind.name = strndup(name.start, name.length);
+        node->as.bind.name = arena_strndup(p->arena, name.start, name.length);
         node->as.bind.value = value;
         node->as.bind.is_local = true;
         return node;
@@ -1105,7 +1105,7 @@ static ASTNode *parse_stmt(Parser *p) {
                 return NULL;
             }
             advance(p); /* '{' */
-            Array *items = array_new(sizeof(EnumItem));
+            Array *items = arena_array_new(p->arena, sizeof(EnumItem));
             skip_newlines(p);
             while (!check(p, TOKEN_RIGHT_BRACE) && !check(p, TOKEN_EOF)) {
                 if (!check(p, TOKEN_IDENTIFIER)) {
@@ -1118,7 +1118,7 @@ static ASTNode *parse_stmt(Parser *p) {
                 Token name = p->current;
                 advance(p);
                 EnumItem item;
-                item.name = strndup(name.start, name.length);
+                item.name = arena_strndup(p->arena, name.start, name.length);
                 item.value = NULL;
                 item.auto_value = 0;
                 item.tok = name;
@@ -1243,7 +1243,7 @@ static ASTNode *parse_type_ref(Parser *p) {
         Token lp = p->current;
         advance(p);
         ASTNode *node = ast_node_new(p->arena, AST_FUNC_TYPE, lp);
-        node->as.func_type.params = array_new(sizeof(ASTNode *));
+        node->as.func_type.params = arena_array_new(p->arena, sizeof(ASTNode *));
         node->as.func_type.ret = NULL;
         bool saw_comma = false;
         if (!check(p, TOKEN_RIGHT_PAREN) && !check(p, TOKEN_EOF)) {
@@ -1272,8 +1272,8 @@ static ASTNode *parse_type_ref(Parser *p) {
     Token t = p->current;
     advance(p);
     ASTNode *node = ast_node_new(p->arena, AST_PATH, t);
-    node->as.path.parts = array_new(sizeof(PathSegment));
-    PathSegment seg = { strndup(t.start, t.length), false, NULL, t };
+    node->as.path.parts = arena_array_new(p->arena, sizeof(PathSegment));
+    PathSegment seg = { arena_strndup(p->arena, t.start, t.length), false, NULL, t };
     parse_type_args(p, &seg);
     array_push(node->as.path.parts, &seg);
 
@@ -1283,7 +1283,7 @@ static ASTNode *parse_type_ref(Parser *p) {
         if (!check(p, TOKEN_IDENTIFIER)) break;
         Token n = p->current;
         advance(p);
-        PathSegment s = { strndup(n.start, n.length), is_static, NULL, n };
+        PathSegment s = { arena_strndup(p->arena, n.start, n.length), is_static, NULL, n };
         parse_type_args(p, &s);
         array_push(node->as.path.parts, &s);
     }
@@ -1325,7 +1325,7 @@ static ASTNode *try_parse_type_alias(Parser *p) {
     if (!ok) { restore_state(p, s); return NULL; }
 
     ASTNode *alias = ast_node_new(p->arena, AST_TYPE_ALIAS, name);
-    alias->as.type_alias.name = strndup(name.start, name.length);
+    alias->as.type_alias.name = arena_strndup(p->arena, name.start, name.length);
     alias->as.type_alias.type = typeref;
     alias->as.type_alias.type_params = params;
     return alias;
@@ -1346,7 +1346,7 @@ static ASTNode *parse_param(Parser *p) {
         /* `type name` */
         Token n = p->current;
         advance(p);
-        name = strndup(n.start, n.length);
+        name = arena_strndup(p->arena, n.start, n.length);
         type = first;
         at = n;
     } else if (first->kind == AST_PATH && array_length(first->as.path.parts) == 1) {
@@ -1372,7 +1372,7 @@ static ASTNode *parse_block(Parser *p) {
     if (!match(p, TOKEN_LEFT_BRACE)) return NULL;
 
     ASTNode *node = ast_node_new(p->arena, AST_BLOCK, t);
-    node->as.block.stmts = array_new(sizeof(ASTNode *));
+    node->as.block.stmts = arena_array_new(p->arena, sizeof(ASTNode *));
 
     skip_newlines(p);
     while (!check(p, TOKEN_RIGHT_BRACE) && !check(p, TOKEN_EOF)) {
@@ -1394,7 +1394,7 @@ static ASTNode *try_parse_func_literal(Parser *p) {
     Token start = p->current;
     advance(p); /* '(' */
 
-    Array *params = array_new(sizeof(ASTNode *));
+    Array *params = arena_array_new(p->arena, sizeof(ASTNode *));
     if (!check(p, TOKEN_RIGHT_PAREN)) {
         do {
             ASTNode *param = parse_param(p);
@@ -1442,7 +1442,7 @@ static ASTNode *parse_extern_def(Parser *p) {
         return NULL;
     }
 
-    Array *params = array_new(sizeof(ASTNode *));
+    Array *params = arena_array_new(p->arena, sizeof(ASTNode *));
     if (!check(p, TOKEN_RIGHT_PAREN)) {
         do {
             ASTNode *param = parse_param(p);
@@ -1458,7 +1458,7 @@ static ASTNode *parse_extern_def(Parser *p) {
     }
 
     ASTNode *node = ast_node_new(p->arena, AST_EXTERN_DEF, start);
-    node->as.extern_def.name = strndup(name.start, name.length);
+    node->as.extern_def.name = arena_strndup(p->arena, name.start, name.length);
     node->as.extern_def.params = params;
     node->as.extern_def.ret_type = ret_type;
     return node;
@@ -1500,7 +1500,7 @@ static void synchronize(Parser *p) {
 
 ASTNode *parse_program(Parser *p) {
     ASTNode *program = ast_node_new(p->arena, AST_PROGRAM, p->current);
-    program->as.program.stmts = array_new(sizeof(ASTNode *));
+    program->as.program.stmts = arena_array_new(p->arena, sizeof(ASTNode *));
 
     skip_newlines(p);
     while (p->current.kind != TOKEN_EOF) {

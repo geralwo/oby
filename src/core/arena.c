@@ -1,10 +1,12 @@
 #include <stdlib.h>
+#include <string.h>
 #include "core/arena.h"
 
 #define CHUNK_SIZE 65536
 
 void arena_init(Arena *a) {
     a->head = NULL;
+    a->tracked = NULL;
 }
 
 void *arena_alloc(Arena *a, size_t size) {
@@ -31,7 +33,55 @@ void *arena_alloc(Arena *a, size_t size) {
     return ptr;
 }
 
+char *arena_strndup(Arena *a, const char *s, size_t len) {
+    char *copy = (char *)arena_alloc(a, len + 1);
+    if (!copy) return NULL;
+    memcpy(copy, s, len);
+    copy[len] = '\0';
+    return copy;
+}
+
+/* Record `ptr` so `arena_free` releases it: `is_array` decides between the
+   array's buffer and a plain `free`. */
+static void track(Arena *a, void *ptr, bool is_array) {
+    if (!ptr) return;
+    ArenaTrack *t = (ArenaTrack *)arena_alloc(a, sizeof(ArenaTrack));
+    if (!t) return;
+    t->ptr = ptr;
+    t->is_array = is_array;
+    t->next = a->tracked;
+    a->tracked = t;
+}
+
+Array *arena_array_new(Arena *a, size_t size_of_element) {
+    Array *arr = (Array *)arena_alloc(a, sizeof(Array));
+    if (!arr) return NULL;
+    array_init(arr, size_of_element);
+    arr->flags |= ARRAY_F_OWNED;
+    track(a, arr, true);
+    return arr;
+}
+
+void arena_track_free(Arena *a, void *p) {
+    track(a, p, false);
+}
+
 void arena_free(Arena *a) {
+    /* Tracked blocks first: each entry is arena memory, so read `next` before
+       anything is released. */
+    ArenaTrack *t = a->tracked;
+    while (t) {
+        ArenaTrack *next = t->next;
+        if (t->is_array) {
+            Array *arr = (Array *)t->ptr;
+            if (arr->flags & ARRAY_F_OWNED) free(arr->buffer);
+        } else {
+            free(t->ptr);
+        }
+        t = next;
+    }
+    a->tracked = NULL;
+
     ArenaChunk *curr = a->head;
     while (curr) {
         ArenaChunk *next = curr->next;

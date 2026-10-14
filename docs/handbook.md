@@ -326,7 +326,7 @@ sum_of = <T>(T[] xs) -> T {
 }
 ```
 
-Like a generic type, each instantiation is its own function: the body is checked with the parameters replaced, so a body that holds for one argument and not another fails only where it is wrong (`add_all = <T>(T a, T b) -> T { return a + b }` works for `int` and is an error for `String`), and a generic function may call itself.
+Like a generic type, each instantiation is its own function: the body is checked with the parameters replaced, so a body that holds for one argument and not another fails only where it is wrong (`scale = <T>(T x, int n) -> T { return x * n }` works for `int` and is an error for `String`), and a generic function may call itself.
 
 A generic function is a **template, not a value**: naming it without a call is an error, and it cannot share a name with a concrete overload.
 

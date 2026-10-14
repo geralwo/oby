@@ -24,6 +24,11 @@ What the client needs to know:
   diagnostics and each `use`d file's against its own URI, so an error in an
   import shows up without opening it. An import that is itself open is left to
   its own check, and the embedded prelude is skipped — it has no file to open.
+* **Imports are read as they are being edited, not as they were last saved.**
+  A `use`d path that the client has open is read from its buffer (an open file
+  that was never saved resolves too), and a change to it re-checks the
+  documents that read it — transitively — so an importer's diagnostics follow
+  its imports without a save.
 * **Definition can leave the file**: it jumps into an import, and into the
   prelude when the server was started with `OBY_PRELUDE_SOURCE` set (see
   `editors/zed/README.md`).

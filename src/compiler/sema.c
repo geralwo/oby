@@ -132,8 +132,8 @@ static TokenKind compound_base_op(TokenKind k) {
 /* A path node naming the first `count` segments of `path`. */
 static ASTNode *path_prefix(Sema *s, ASTNode *path, size_t count) {
     ASTNode *n = ast_node_new(s->arena, AST_PATH, path->token);
-    n->as.path.parts = array_new(sizeof(PathSegment));
-    n->as.path.syms = array_new(sizeof(Symbol *));
+    n->as.path.parts = arena_array_new(s->arena, sizeof(PathSegment));
+    n->as.path.syms = arena_array_new(s->arena, sizeof(Symbol *));
     n->as.path.is_global = path->as.path.is_global;
     for (size_t i = 0; i < count; i++) {
         PathSegment *seg = (PathSegment *)array_get(path->as.path.parts, i);
@@ -364,10 +364,20 @@ static char *path_normalize(Arena *arena, const char *path) {
     return out;
 }
 
-/* Sources are looked up in the embedded table first (the prelude is baked
-   into the binary, so it is found from any working directory), then on disk.
-   The copy is malloc'd and NUL-terminated, like `read_file`'s. */
-static char *source_read(const char *path) {
+/* Sources are looked up in the frontend's source provider first (the language
+   server's open buffers, so an import is seen as it is being edited), then in
+   the embedded table (the prelude is baked into the binary, so it is found
+   from any working directory), then on disk. The copy is malloc'd and
+   NUL-terminated, like `read_file`'s. */
+static char *source_read(Sema *s, const char *path) {
+    const char *held = s->read_source ? s->read_source(s->read_ctx, path) : NULL;
+    if (held) {
+        size_t len = strlen(held);
+        char *copy = (char *)malloc(len + 1);
+        if (!copy) return NULL;
+        memcpy(copy, held, len + 1);
+        return copy;
+    }
     const EmbeddedFile *file = embed_lookup(path);
     if (!file) return read_file(path);
     char *copy = (char *)malloc(file->len + 1);
@@ -377,7 +387,8 @@ static char *source_read(const char *path) {
     return copy;
 }
 
-static bool source_exists(const char *path) {
+static bool source_exists(Sema *s, const char *path) {
+    if (s->read_source && s->read_source(s->read_ctx, path)) return true;
     if (embed_lookup(path)) return true;
     FILE *f = fopen(path, "rb");
     if (!f) return false;
@@ -468,7 +479,7 @@ static void rewrite_bare_callee(Sema *s, ASTNode *callee, Scope *scope) {
 /* A path node naming the receiver, for a rewritten bare member reference. */
 static ASTNode *receiver_path(Sema *s, Token at) {
     ASTNode *recv = ast_node_new(s->arena, AST_PATH, at);
-    recv->as.path.parts = array_new(sizeof(PathSegment));
+    recv->as.path.parts = arena_array_new(s->arena, sizeof(PathSegment));
     PathSegment seg;
     seg.name = (char *)s->cur_receiver->name;
     seg.is_static = false;
@@ -536,7 +547,7 @@ static void note_capture(Sema *s, Symbol *sym) {
     for (size_t i = array_length(s->func_stack); i > 0; i--) {
         ASTNode *lit = *(ASTNode **)array_get(s->func_stack, i - 1);
         if (lit->as.func.func_id <= sym->def_func) break;   /* not nested inside it */
-        if (!lit->as.func.upvalues) lit->as.func.upvalues = array_new(sizeof(Symbol *));
+        if (!lit->as.func.upvalues) lit->as.func.upvalues = arena_array_new(s->arena, sizeof(Symbol *));
         bool seen = false;
         for (size_t j = 0; j < array_length(lit->as.func.upvalues); j++) {
             if (*(Symbol **)array_get(lit->as.func.upvalues, j) == sym) { seen = true; break; }
@@ -576,7 +587,7 @@ static Type *resolve_path(Sema *s, ASTNode *node, Scope *scope, bool type_pos) {
 
     /* Record the resolved symbol for each segment so codegen can emit loads
        without re-resolving. */
-    node->as.path.syms = array_new(sizeof(Symbol *));
+    node->as.path.syms = arena_array_new(s->arena, sizeof(Symbol *));
 
     PathSegment *first = (PathSegment *)array_get(parts, 0);
     /* The segment that carries any `<...>` arguments (a rewrite below may
@@ -861,12 +872,15 @@ static void load_resolved(Sema *s, const char *resolved, Token from_tok) {
     memcpy(stored, resolved, rl + 1);
     array_push(s->loaded, &stored);
 
-    char *src = source_read(resolved);
+    char *src = source_read(s, resolved);
     if (!src) {
         diag_error(s->diag, from_tok, "cannot read import \"%s\"", resolved);
         s->had_error = true;
         return;
     }
+    /* The unit's source lives as long as the frontend cycle (its diagnostics
+       point into it); the arena releases it with everything else. */
+    arena_track_free(s->arena, src);
 
     const char *saved_file = s->diag->file;
     const char *saved_src = s->diag->source;
@@ -906,7 +920,7 @@ static void load_use(Sema *s, ASTNode *use_node, const char *dir) {
     /* An import is relative to the file that writes it — never to the working
        directory — and normalized so pragma-once sees one spelling per file. */
     char *resolved = path_normalize(s->arena, path_join(s->arena, dir, rel));
-    if (!source_exists(resolved)) {
+    if (!source_exists(s, resolved)) {
         diag_error(s->diag, tok, "cannot resolve import \"%s\"", rel);
         s->had_error = true;
         return;
@@ -925,7 +939,7 @@ static void load_use(Sema *s, ASTNode *use_node, const char *dir) {
 static void load_prelude(Sema *s) {
     const char *root = OBY_PRELUDE_DIR;
     const char *override = getenv("OBY_PRELUDE_SOURCE");
-    if (override && override[0] && source_exists(path_join(s->arena, override, "core.oby")))
+    if (override && override[0] && source_exists(s, path_join(s->arena, override, "core.oby")))
         root = override;
     char *path = path_normalize(s->arena, path_join(s->arena, root, "core.oby"));
     Token tok;
@@ -2056,7 +2070,7 @@ static Type *resolve_call_overload(Sema *s, ASTNode *callee, Array *args,
             return s->types.unknown;
         }
         const char *tname = tt->name ? tt->name : (callee_sym ? callee_sym->name : "?");
-        Array *ctors = array_new(sizeof(Symbol *));
+        Array *ctors = arena_array_new(s->arena, sizeof(Symbol *));
         if (tt->members) collect_scope_symbols(tt->members, "new", ctors);
         Symbol *ctor = array_length(ctors)
                            ? pick_overload(s, ctors, args, arg_types, argc,
@@ -2075,7 +2089,7 @@ static Type *resolve_call_overload(Sema *s, ASTNode *callee, Array *args,
         return tt; /* report once; keep the type for error recovery */
     }
 
-    Array *cands = array_new(sizeof(Symbol *));
+    Array *cands = arena_array_new(s->arena, sizeof(Symbol *));
     if (n == 1) {
         const char *name = ((PathSegment *)array_get(parts, 0))->name;
         if (callee->as.path.is_global) {
@@ -2158,7 +2172,7 @@ static void rewrite_comparison(Sema *s, ASTNode *node, Symbol *member) {
     }
 
     ASTNode *callee = ast_node_new(s->arena, AST_PATH, node->token);
-    callee->as.path.parts = array_new(sizeof(PathSegment));
+    callee->as.path.parts = arena_array_new(s->arena, sizeof(PathSegment));
     PathSegment seg;
     seg.name = (char *)member->name;
     seg.is_static = true;
@@ -2171,7 +2185,7 @@ static void rewrite_comparison(Sema *s, ASTNode *node, Symbol *member) {
 
     ASTNode *call = ast_node_new(s->arena, AST_CALL, node->token);
     call->as.call.callee = callee;
-    call->as.call.args = array_new(sizeof(ASTNode *));
+    call->as.call.args = arena_array_new(s->arena, sizeof(ASTNode *));
     array_push(call->as.call.args, &left);
     array_push(call->as.call.args, &right);
     call->as.call.builtin = BUILTIN_NONE;
@@ -2224,19 +2238,19 @@ static const char *binary_op_name(TokenKind k) {
 static ASTNode *make_op_call(Sema *s, Type *owner, const char *name, Symbol *ov,
                              ASTNode *arg0, ASTNode *arg1, Token tok) {
     ASTNode *callee = ast_node_new(s->arena, AST_PATH, tok);
-    callee->as.path.parts = array_new(sizeof(PathSegment));
+    callee->as.path.parts = arena_array_new(s->arena, sizeof(PathSegment));
     PathSegment tseg = { (char *)owner->name, false, NULL, tok };
     array_push(callee->as.path.parts, &tseg);
     PathSegment oseg = { (char *)name, true, NULL, tok };
     array_push(callee->as.path.parts, &oseg);
-    callee->as.path.syms = array_new(sizeof(Symbol *));
+    callee->as.path.syms = arena_array_new(s->arena, sizeof(Symbol *));
     array_push(callee->as.path.syms, &ov);
     callee->sym = ov;
     callee->type = ov->type;
 
     ASTNode *call = ast_node_new(s->arena, AST_CALL, tok);
     call->as.call.callee = callee;
-    call->as.call.args = array_new(sizeof(ASTNode *));
+    call->as.call.args = arena_array_new(s->arena, sizeof(ASTNode *));
     array_push(call->as.call.args, &arg0);
     array_push(call->as.call.args, &arg1);
     call->type = (ov->type && ov->type->kind == TYPE_FUNC) ? ov->type->ret
@@ -2258,7 +2272,7 @@ static void resolve_binary(Sema *s, ASTNode *node, Type *lt, Type *rt,
     Symbol *ov = NULL;
     bool has_op = false;
     if (lt && lt->members) {
-        Array *cands = array_new(sizeof(Symbol *));
+        Array *cands = arena_array_new(s->arena, sizeof(Symbol *));
         collect_scope_symbols(lt->members, opname, cands);
         if (array_length(cands) > 0) {
             has_op = true;
@@ -2283,6 +2297,14 @@ static void resolve_binary(Sema *s, ASTNode *node, Type *lt, Type *rt,
     }
     if (has_op) {
         node->type = s->types.unknown; /* reported above */
+        return;
+    }
+
+    /* `+` on two Strings concatenates — the same native interpolation uses.
+       A String with anything else stays an error: there is no implicit
+       `to_str`. */
+    if (op.kind == TOKEN_PLUS && lt == s->types.string && rt == s->types.string) {
+        node->type = s->types.string;
         return;
     }
 
@@ -2814,7 +2836,7 @@ static Array *resolve_type_arg_list(Sema *s, const char *what, Array *param_name
                    want == 1 ? "" : "s", got);
         return NULL;
     }
-    Array *resolved = array_new(sizeof(Type *));
+    Array *resolved = arena_array_new(s->arena, sizeof(Type *));
     for (size_t i = 0; i < got; i++) {
         ASTNode *arg = *(ASTNode **)array_get(written, i);
         /* An argument written as a bare name must name a type: `Box<int>` is
@@ -3043,7 +3065,7 @@ static Symbol *instantiate_func(Sema *s, Symbol *tmpl, Array *args, Type *owner_
             if (same) return clone->sym;
         }
     } else {
-        decl->as.func.insts = array_new(sizeof(ASTNode *));
+        decl->as.func.insts = arena_array_new(s->arena, sizeof(ASTNode *));
     }
 
     const char *name = instance_display_name(s, tmpl->name, args);
@@ -3153,7 +3175,7 @@ static Symbol *resolve_generic_call(Sema *s, Symbol *tmpl, Array *written_args,
                              decl_scope, p ? p->token : at))
                 return NULL;
         }
-        targs = array_new(sizeof(Type *));
+        targs = arena_array_new(s->arena, sizeof(Type *));
         for (size_t i = 0; i < want; i++) {
             if (!binds[i]) {
                 sema_error(s, at,
@@ -3318,8 +3340,8 @@ static Type *try_method_call(Sema *s, ASTNode *node, Scope *scope, Type **arg_ty
        is read from the instance and called with it. A function member whose
        first parameter is not the receiver is a value (a callback), so
        `g.f(x)` calls it with exactly `x`. */
-    Array *all = array_new(sizeof(Symbol *));
-    Array *cands = array_new(sizeof(Symbol *));
+    Array *all = arena_array_new(s->arena, sizeof(Symbol *));
+    Array *cands = arena_array_new(s->arena, sizeof(Symbol *));
     collect_scope_symbols(rt->members, name, all);
     Symbol *tmpl = NULL;   /* a generic method: the fallback when nothing matches */
     for (size_t i = 0; i < array_length(all); i++) {
@@ -3341,7 +3363,7 @@ static Type *try_method_call(Sema *s, ASTNode *node, Scope *scope, Type **arg_ty
     /* Match with the receiver as the first argument. */
     Array *args = node->as.call.args;
     size_t argc = array_length(args);
-    Array *full = array_new(sizeof(ASTNode *));
+    Array *full = arena_array_new(s->arena, sizeof(ASTNode *));
     array_push(full, &recv);
     for (size_t i = 0; i < argc; i++) {
         ASTNode *a = *(ASTNode **)array_get(args, i);
@@ -3834,9 +3856,13 @@ static void check_member_assign(Sema *s, ASTNode *node, Scope *scope) {
 }
 
 /* A case value (or a range bound) must be assignable to the switch value. */
+/* A case value must fit the switch value's type. An integer literal takes that
+   type where the value fits, the same way `byte b = 65` does — so a byte/uint
+   switch is written `case 1`, and a range bound stays a plain constant. */
 static void check_case_type(Sema *s, Type *st, ASTNode *v, Type *vt) {
     if (st && st->kind != TYPE_UNKNOWN && vt && vt->kind != TYPE_UNKNOWN &&
         !assignable(s, st, vt)) {
+        if (adapt_literal_to(s, v, st)) return;   /* adapted, or reported */
         char want[64], got[64];
         type_str(st, want, sizeof(want));
         type_str(vt, got, sizeof(got));
@@ -4092,7 +4118,7 @@ static void check_stmt(Sema *s, ASTNode *node, Scope *scope) {
             Symbol *ov = NULL;
             bool has_op = false;
             if (tt && tt->members) {
-                Array *cands = array_new(sizeof(Symbol *));
+                Array *cands = arena_array_new(s->arena, sizeof(Symbol *));
                 collect_scope_symbols(tt->members, opname, cands);
                 if (array_length(cands) > 0) {
                     has_op = true;
@@ -4332,8 +4358,8 @@ void sema_init(Sema *s, Arena *arena, Diagnostics *diag) {
     s->current_ret = NULL;
     s->had_error = false;
     s->diag = diag;
-    s->programs = array_new(sizeof(ProgramUnit *));
-    s->loaded = array_new(sizeof(char *));
+    s->programs = arena_array_new(s->arena, sizeof(ProgramUnit *));
+    s->loaded = arena_array_new(s->arena, sizeof(char *));
     s->main_dir = ".";
     s->global_size = 0;
     s->func_depth = 0;
@@ -4342,11 +4368,11 @@ void sema_init(Sema *s, Arena *arena, Diagnostics *diag) {
     s->in_default = 0;
     s->cur_func = 0;
     s->func_seq = 0;
-    s->func_stack = array_new(sizeof(ASTNode *));
+    s->func_stack = arena_array_new(s->arena, sizeof(ASTNode *));
     s->field_enclosing = NULL;
     s->inst_depth = 0;
     s->defer_inst = false;
-    s->pending_insts = array_new(sizeof(Type *));
+    s->pending_insts = arena_array_new(s->arena, sizeof(Type *));
     /* `extern` names are resolved against the native registry, so make sure
        the built-ins are present before any declaration is checked. */
     native_register_std();
@@ -4509,7 +4535,7 @@ void sema_check(Sema *s, ASTNode *program, const char *path) {
        (Zed on Windows, say) labels the file with its own path spelling. */
     const char *import_dir = s->main_dir;
     const char *prelude_key = prelude_key_for(entry);
-    if (prelude_key && !source_exists(s->main_dir))
+    if (prelude_key && !source_exists(s, s->main_dir))
         import_dir = path_dir(prelude_key, s->arena);
 
     /* Imports are pushed ahead of the file that `use`s them, so a program is

@@ -18,6 +18,9 @@ typedef struct {
 
 /* Register the input natives. */
 void input_register_natives(void);
+/* Release the keyboard text buffer. The CLI calls this on exit; it is a no-op
+   when nothing was read. */
+void input_shutdown(void);
 
 /* Test hook: decode one key from `len` bytes of a terminal stream. Returns the
    bytes consumed (0 = incomplete sequence); writes the key code, the modifier

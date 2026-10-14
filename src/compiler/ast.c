@@ -27,7 +27,7 @@ static Array *clone_node_array(Arena *arena, Array *src);
 static Array *clone_names(Arena *arena, Array *src);
 
 static Array *clone_path_parts(Arena *arena, Array *src) {
-    Array *dst = array_new(sizeof(PathSegment));
+    Array *dst = arena_array_new(arena, sizeof(PathSegment));
     if (!src || !dst) return dst;
     for (size_t i = 0; i < array_length(src); i++) {
         PathSegment *seg = (PathSegment *)array_get(src, i);
@@ -42,7 +42,7 @@ static Array *clone_path_parts(Arena *arena, Array *src) {
 }
 
 static Array *clone_enum_items(Arena *arena, Array *src) {
-    Array *dst = array_new(sizeof(EnumItem));
+    Array *dst = arena_array_new(arena, sizeof(EnumItem));
     if (!src || !dst) return dst;
     for (size_t i = 0; i < array_length(src); i++) {
         EnumItem *item = (EnumItem *)array_get(src, i);
@@ -55,7 +55,7 @@ static Array *clone_enum_items(Arena *arena, Array *src) {
 
 static Array *clone_names(Arena *arena, Array *src) {
     (void)arena;   /* the names themselves are shared, not copied */
-    Array *dst = array_new(sizeof(char *));
+    Array *dst = arena_array_new(arena, sizeof(char *));
     if (!src || !dst) return dst;
     for (size_t i = 0; i < array_length(src); i++) {
         char *name = *(char **)array_get(src, i);
@@ -65,7 +65,7 @@ static Array *clone_names(Arena *arena, Array *src) {
 }
 
 static Array *clone_node_array(Arena *arena, Array *src) {
-    Array *dst = array_new(sizeof(ASTNode *));
+    Array *dst = arena_array_new(arena, sizeof(ASTNode *));
     if (!src || !dst) return dst;
     for (size_t i = 0; i < array_length(src); i++) {
         ASTNode *child = *(ASTNode **)array_get(src, i);

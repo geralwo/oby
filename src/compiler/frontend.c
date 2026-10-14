@@ -27,6 +27,8 @@ bool frontend_run(Frontend *fe, const char *label, char *source) {
     if (parser.had_error) return false;
 
     sema_init(&fe->sema, &fe->arena, &fe->diag);
+    fe->sema.read_source = fe->read_source;
+    fe->sema.read_ctx = fe->read_ctx;
     sema_check(&fe->sema, fe->program, label);
     return fe->diag.error_count == 0;
 }

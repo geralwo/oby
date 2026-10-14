@@ -9,13 +9,20 @@
 #include "core/arena.h"
 
 /* One compilation in progress: the frontend's arena, diagnostics, and the
-   checked program. Everything the frontend allocated lives in the arena. */
+   checked program. The arena owns the compilation's memory — the AST, the
+   scopes and types, and the heap blocks that cannot bump-allocate (array
+   buffers, imported sources); `frontend_free` releases it all. */
 typedef struct {
     Diagnostics diag;
     Arena       arena;
     Sema        sema;
     ASTNode    *program;
     char       *source;  /* owned */
+    /* An optional source provider for `use` — the language server's open
+       documents, so an import is read as it is being edited. NULL reads the
+       embedded table and the disk. */
+    SourceReadFn read_source;
+    void        *read_ctx;
 } Frontend;
 
 /* A zeroed frontend, ready for `frontend_run`. */

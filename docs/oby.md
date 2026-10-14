@@ -858,7 +858,7 @@ pick<int>(9)     // ok
 Like a generic type, each instantiation is its own function: the body is checked
 with the parameters replaced, so a body that holds for one argument and not
 another fails only where it is wrong
-(`add_all = <T>(T a, T b) -> T { return a + b }` works for `int` and is an error
+(`scale = <T>(T x, int n) -> T { return x * n }` works for `int` and is an error
 for `String`), and a generic function may call itself. A generic function is a
 **template, not a value**: naming it without a call is an error, and it cannot
 share a name with a concrete overload.
@@ -964,7 +964,9 @@ Precedence, loosest to tightest:
 left does not decide the result, so `x != 0 and 1 / x > 2` is safe. Comparisons
 yield `int` (`0` or `1`); strings compare bytewise. Integer division truncates
 and `%` is the remainder; both need integer operands, and a zero divisor is a
-runtime error.
+runtime error. `+` on two `String`s concatenates (`a + b`, `a += b`); a String
+with a non-String operand is an error — there is no implicit `to_str`, so write
+`n.to_str()` or interpolate (`"n = ${n}"`).
 
 Unary `-` negates; it widens `byte` to `int`, and negating an unsigned value is
 an error (convert to a signed type first). Unary `+` is **not** part of the
@@ -1037,8 +1039,10 @@ prelude type like `vec2i`, or an earlier one of your own — is an error
   never a truncation. With no expected type a literal is the smallest of `int`,
   `int64`, `uint64` that holds it.
 - **Unsigned arithmetic wraps** (defined), like `byte`; there is no overflow
-  checking. Unary `-` needs a signed operand: `-u` is an error and `int(u)` (or
-  `uint(0) - u`) says what is meant. A `byte` operand widens to `int` there.
+  checking. Signed `int64` arithmetic wraps too (two's complement — the VM is
+  compiled with `-fwrapv`). Unary `-` needs a signed operand: `-u` is an error
+  and `int(u)` (or `uint(0) - u`) says what is meant. A `byte` operand widens
+  to `int` there.
 - **Floating point:** `float` and `double` are mutually assignable (a `double`
   may narrow to a `float`). An integer is assignable to a float at least as wide
   as it; a float is never assignable to an integer (that would be lossy). In
@@ -1181,8 +1185,6 @@ than calling into the wrong function. `chmod 0755` is applied on Unix.
 
 The following appear in the older design but are **not** part of OBY today:
 
-- Comparison operator overloads (`::==`, `::<`, ...) — comparisons are built in.
-- `+` on strings — use interpolation (`"${a}${b}"`).
 - Implicit narrowing conversions (`int(int64)`, `float` → `int`); only `byte(x)`
   is explicit.
 - Packed values crossing tagged boundaries (object fields, natives,

@@ -232,3 +232,44 @@ warmth = (Shade s) -> String {
 check(warmth(Shade::DARK) == "dim")
 check(warmth(Shade::MID) == "dim")
 check(warmth(Shade::LIGHT) == "bright")
+
+// ------------------------------------------------------------------ //
+// Packed switch values: case literals adapt where they fit, so a byte or
+// uint switch reads `case 1` and its ranges stay plain constants.
+// ------------------------------------------------------------------ //
+
+size_name = (byte b) -> String {
+	switch b {
+	case 0 {
+		return "none"
+	}
+	case 1..16 {
+		return "small"
+	}
+	case 16..255 {
+		return "large"
+	}
+	default {
+		return "max"
+	}
+	}
+}
+check(size_name(byte(0)) == "none")
+check(size_name(byte(1)) == "small")
+check(size_name(byte(200)) == "large")
+check(size_name(byte(255)) == "max")
+
+flags = (uint u) -> String {
+	switch u {
+	case 0 {
+		return "none"
+	}
+	case 4..8 {
+		return "read"
+	}
+	}
+	return "other"
+}
+check(flags(uint(0)) == "none")
+check(flags(uint(6)) == "read")
+check(flags(uint(9)) == "other")

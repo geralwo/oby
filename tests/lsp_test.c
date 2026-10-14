@@ -220,6 +220,79 @@ int main(void) {
         free(s.data);
     }
 
+    /* ---- unsaved imports: an open import is read as it is edited, and a
+       change to it re-checks the documents that read it ---- */
+    {
+        write_file_at("/tmp/oby_lsp_dep.oby", "d = nope\n");
+
+        const char *dep_clean =
+            "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\","
+            "\"params\":{\"uri\":\"file:///tmp/oby_lsp_dep.oby\",\"diagnostics\":[]}}";
+        const char *main_clean =
+            "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\","
+            "\"params\":{\"uri\":\"file:///tmp/oby_lsp_main.oby\",\"diagnostics\":[]}}";
+        const char *brand_clean =
+            "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\","
+            "\"params\":{\"uri\":\"file:///tmp/oby_lsp_brand.oby\",\"diagnostics\":[]}}";
+        const char *user_clean =
+            "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\","
+            "\"params\":{\"uri\":\"file:///tmp/oby_lsp_user.oby\",\"diagnostics\":[]}}";
+
+        Session s = {0};
+        session_add(&s, init_request);
+        /* The importer's text is the buffer's; `oby_lsp_dep.oby` is on disk
+           (with an error) and not open, so its diagnostics come with the
+           importer's check. */
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":"
+                        "{\"textDocument\":{\"uri\":\"file:///tmp/oby_lsp_main.oby\","
+                        "\"languageId\":\"oby\",\"version\":1,"
+                        "\"text\":\"use \\\"oby_lsp_dep.oby\\\"\\n\"}}}");
+        /* Opening the import with a fix: its own check is clean, and the
+           importer is re-checked against the buffer. */
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":"
+                        "{\"textDocument\":{\"uri\":\"file:///tmp/oby_lsp_dep.oby\","
+                        "\"languageId\":\"oby\",\"version\":1,\"text\":\"d = 1\\n\"}}}");
+        /* Breaking it again: the import's own diagnostics return, and the
+           importer is re-checked without wiping them (it is open). */
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":"
+                        "{\"textDocument\":{\"uri\":\"file:///tmp/oby_lsp_dep.oby\","
+                        "\"version\":2},\"contentChanges\":[{\"text\":\"d = nope\\n\"}]}}");
+        /* An import that is open but not on disk at all resolves. */
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":"
+                        "{\"textDocument\":{\"uri\":\"file:///tmp/oby_lsp_brand.oby\","
+                        "\"languageId\":\"oby\",\"version\":1,\"text\":\"n = 1\\n\"}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":"
+                        "{\"textDocument\":{\"uri\":\"file:///tmp/oby_lsp_user.oby\","
+                        "\"languageId\":\"oby\",\"version\":1,"
+                        "\"text\":\"use \\\"oby_lsp_brand.oby\\\"\\n\"}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
+
+        Array *frames;
+        int status = run_session(&s, &frames);
+        check(status == 0, "the unsaved-import session shuts down cleanly");
+        /* A check publishes its units in load order — imports first — so the
+           importer's own frame follows the import's. */
+        check(array_length(frames) == 10, "one frame per check plus the handshake");
+        expect_contains(frames, 1, "file:///tmp/oby_lsp_dep.oby",
+                        "the import's error is published with its URI");
+        expect_contains(frames, 1, "unknown name 'nope'", "the import's error is reported");
+        expect_frame(frames, 2, main_clean, "the importer itself is clean");
+        expect_frame(frames, 3, dep_clean, "the opened import publishes its own clean list");
+        expect_frame(frames, 4, main_clean, "the importer is re-checked against the buffer");
+        expect_contains(frames, 5, "unknown name 'nope'",
+                        "breaking the import republishes its error");
+        expect_frame(frames, 6, main_clean,
+                     "the importer is re-checked, and the open import is not wiped");
+        expect_frame(frames, 7, brand_clean, "an open, never-saved file is a clean document");
+        expect_frame(frames, 8, user_clean, "an import that only exists as a buffer resolves");
+        expect_frame(frames, 9, "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":null}",
+                     "shutdown responds null");
+        remove("/tmp/oby_lsp_dep.oby");
+        free_frames(frames);
+        free(s.data);
+    }
+
     /* ---- hover and definition through a real session ---- */
     {
         Session s = {0};

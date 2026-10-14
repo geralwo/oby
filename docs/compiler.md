@@ -19,7 +19,13 @@ a built binary does not need `src/prelude/` next to it — see `docs/prelude.md`
 
 Everything the frontend allocates — AST nodes, types, symbols, scopes — lives in
 one **arena** (`core/arena.h`): a bump allocator over 64 KiB chunks, freed in a
-single call when compilation ends. Nothing in the frontend calls `free`.
+single call when compilation ends. Nothing in the frontend calls `free`. What
+cannot bump-allocate is owned by the arena too: `arena_strndup` for copied
+names, `arena_array_new` for the lists (the buffer still grows with `realloc`
+and is released by `arena_free`), and `arena_track_free` for raw blocks (a
+`use`d file's source). A cycle that keeps its memory would show up as growth in
+`tests/frontend_memory_test.c`, which runs `frontend_run`/`frontend_free` in a
+loop — the language server runs one cycle per keystroke.
 
 ## 1. Lexer
 
