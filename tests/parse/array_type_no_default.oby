@@ -1,0 +1,2 @@
+// error: expected '=' after the name (an explicit binding is 'Type name = value')
+int[3] x

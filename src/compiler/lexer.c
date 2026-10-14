@@ -154,13 +154,15 @@ static Token number(Lexer *l) {
 }
 
 static Token identifier(Lexer *l) {
-    // Identifiers must start with an alphabetical character
-    if (isalpha(peek(l))) {
+    /* An identifier starts with a letter or `_` and continues with letters,
+       digits and `_`. A number never starts with `_`, so `_` followed by
+       digits is a name. */
+    if (isalpha(peek(l)) || peek(l) == '_') {
         advance(l);
         while (isalnum(peek(l)) || peek(l) == '_') advance(l);
         return make_token(l, TOKEN_IDENTIFIER);
     }
-    return error_token(l, "identifier must start with a letter");
+    return error_token(l, "identifier must start with a letter or '_'");
 }
 
 /* ------------------------------------------------------------------ */
@@ -327,7 +329,7 @@ Token scan_token(Lexer *l) {
         l->line++;
         return t;
     }
-    if (isalpha(c)) {
+    if (isalpha(c) || c == '_') {
         // Backtrack to let identifier() handle the full identifier
         l->current--; 
         return identifier(l);

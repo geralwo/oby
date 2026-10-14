@@ -1444,6 +1444,12 @@ static void check_comparison_member(Sema *s, Type *owner, const char *member,
         sema_error(s, at, "'::%s' must return 'int'", member);
 }
 
+/* A comparison that follows from `::==` and `::<` rather than being defined. */
+static bool is_derived_comparison(const char *member) {
+    return member && (strcmp(member, "!=") == 0 || strcmp(member, ">") == 0 ||
+                      strcmp(member, "<=") == 0 || strcmp(member, ">=") == 0);
+}
+
 static void collect_member_assign(Sema *s, ASTNode *node, Type *owner, Scope *scope) {
     const char *member = node->as.member_assign.member;
     bool is_static = node->as.member_assign.is_static;
@@ -1472,6 +1478,16 @@ static void collect_member_assign(Sema *s, ASTNode *node, Type *owner, Scope *sc
         value->as.extern_def.native_id = native_id;
     }
     node->type = mt;
+    /* `!=`, `>`, `<=` and `>=` are derived from `::==` and `::<`: defining one
+       is a mistake wherever it is written — `T::!=` and `::!=` report alike
+       (the parser accepts them as member names; Decision 2). */
+    if (is_static && is_derived_comparison(member)) {
+        Token at = node->as.member_assign.member_tok;
+        if (!at.length) at = node->token;
+        sema_error(s, at,
+                   "define '::==' and '::<'; the other comparisons follow from them");
+        return;
+    }
     if (is_static) check_comparison_member(s, owner, member, mt, node->token);
     /* A member whose owner's type is not known yet cannot be collected: the
        check phase resolves it once the type is final. (Defining it here would
@@ -2150,6 +2166,10 @@ static Type *resolve_call_overload(Sema *s, ASTNode *callee, Array *args,
             }
         }
         Type *owner = resolve_prefix_type(s, parts, n - 1, scope, callee->token);
+        /* An unresolvable prefix was already reported (a wrong type-argument
+           count, say). Stop here: the caller would otherwise re-resolve the
+           callee and report it a second time (finding 11). */
+        if (owner && owner->kind == TYPE_UNKNOWN) return owner;
         if (owner && owner->members) {
             const char *name = ((PathSegment *)array_get(parts, n - 1))->name;
             collect_scope_symbols(owner->members, name, cands);
@@ -4379,39 +4399,13 @@ static void check_stmt(Sema *s, ASTNode *node, Scope *scope) {
     }
 }
 
-/* A plain `Name` path — no `$` global, no static part, no type arguments. */
-static bool is_plain_path(ASTNode *n) {
-    if (!n || n->kind != AST_PATH || n->as.path.is_global) return false;
-    if (array_length(n->as.path.parts) != 1) return false;
-    PathSegment *seg = (PathSegment *)array_get(n->as.path.parts, 0);
-    return seg && !seg->is_static && !seg->type_args;
-}
-
-/* Check a run of statements. `Type name` with the `=` missing parses as two
-   bare paths on one line (the parser cannot tell that from two reads), so
-   report the missing binding once here instead of two unknown-name errors. */
-static void check_stmts(Sema *s, Array *stmts, Scope *scope) {
-    size_t n = array_length(stmts);
-    for (size_t i = 0; i < n; i++) {
-        ASTNode *stmt = *(ASTNode **)array_get(stmts, i);
-        if (is_plain_path(stmt) && i + 1 < n) {
-            ASTNode *next = *(ASTNode **)array_get(stmts, i + 1);
-            if (is_plain_path(next) && next->token.line == stmt->token.line) {
-                sema_error(s, next->token,
-                           "expected '=' after the name (an explicit binding is "
-                           "'Type name = value')");
-                i++;   /* both halves are the same mistake */
-                continue;
-            }
-        }
-        check_stmt(s, stmt, scope);
-    }
-}
-
 static void check_block(Sema *s, ASTNode *block, Scope *scope) {
     if (!block) return;
     Scope *inner = scope_new(s->arena, scope);
-    check_stmts(s, block->as.block.stmts, inner);
+    Array *stmts = block->as.block.stmts;
+    for (size_t i = 0; i < array_length(stmts); i++) {
+        check_stmt(s, *(ASTNode **)array_get(stmts, i), inner);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -4630,7 +4624,10 @@ void sema_check(Sema *s, ASTNode *program, const char *path) {
     for (size_t i = 0; i < array_length(s->programs); i++) {
         ProgramUnit *u = *(ProgramUnit **)array_get(s->programs, i);
         diag_set_source(s->diag, u->file, u->source);
-        check_stmts(s, u->program->as.program.stmts, s->global);
+        Array *stmts = u->program->as.program.stmts;
+        for (size_t j = 0; j < array_length(stmts); j++) {
+            check_stmt(s, *(ASTNode **)array_get(stmts, j), s->global);
+        }
     }
 
     assign_field_offsets(s);

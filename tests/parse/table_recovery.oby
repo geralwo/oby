@@ -1,5 +1,5 @@
-// error: expected a name after '::', found '+'
+// error: expected a member name after '::'
 Holder = type {
 	x = 0
-	::+ = 5
+	::= 5
 }

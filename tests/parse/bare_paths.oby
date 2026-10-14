@@ -1,0 +1,4 @@
+// error: expected '=' after the name (an explicit binding is 'Type name = value')
+x = 1
+y = 2
+x y

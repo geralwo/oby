@@ -1,0 +1,5 @@
+// An identifier may start with `_`; `_1` is a name, never a number.
+_x = 1
+_1 = 2
+_ = _x + _1
+print("${_}\n")

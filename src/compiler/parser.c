@@ -21,6 +21,7 @@ typedef struct {
     int line;
     Token cur_tok;
     Token prev_tok;
+    size_t deferred_len;   /* length of `p->deferred` when saved */
 } ParserState;
 
 static ParserState save_state(Parser *p) {
@@ -30,6 +31,7 @@ static ParserState save_state(Parser *p) {
     s.line = p->lexer->line;
     s.cur_tok = p->current;
     s.prev_tok = p->previous;
+    s.deferred_len = p->deferred ? array_length(p->deferred) : 0;
     return s;
 }
 
@@ -39,6 +41,10 @@ static void restore_state(Parser *p, ParserState s) {
     p->lexer->line = s.line;
     p->current = s.cur_tok;
     p->previous = s.prev_tok;
+    /* A rewound guess drops the reports it suppressed: they only become real
+       if the guess commits (`parser_flush`). */
+    if (p->deferred && s.deferred_len <= array_length(p->deferred))
+        array_set_length(p->deferred, s.deferred_len);
 }
 
 static void parser_report(Parser *p, Token tok, const char *fmt, ...);
@@ -47,6 +53,34 @@ static void parser_report(Parser *p, Token tok, const char *fmt, ...);
 static bool is_keyword(Token t, const char *kw) {
     size_t len = strlen(kw);
     return t.kind == TOKEN_IDENTIFIER && t.length == len && memcmp(t.start, kw, len) == 0;
+}
+
+/* A member name after `.` or `::`: an identifier or an operator (the
+   overloadable set — `plans/parser_ast_stabilization.md`, Decision 2). */
+static bool is_member_name(Token t) {
+    switch (t.kind) {
+        case TOKEN_IDENTIFIER:
+        case TOKEN_PLUS:
+        case TOKEN_MINUS:
+        case TOKEN_STAR:
+        case TOKEN_SLASH:
+        case TOKEN_PERCENT:
+        case TOKEN_AMP:
+        case TOKEN_PIPE:
+        case TOKEN_CARET:
+        case TOKEN_TILDE:
+        case TOKEN_SHIFT_LEFT:
+        case TOKEN_SHIFT_RIGHT:
+        case TOKEN_EQUAL_EQUAL:
+        case TOKEN_BANG_EQUAL:
+        case TOKEN_LT:
+        case TOKEN_GT:
+        case TOKEN_LESS_EQUAL:
+        case TOKEN_GREATER_EQUAL:
+            return true;
+        default:
+            return false;
+    }
 }
 
 /* True if a statement cannot end on `t`, so a following newline continues it.
@@ -129,19 +163,47 @@ static bool match(Parser *p, TokenKind kind) {
 
 /* Consume `kind` or report an error. `what` describes the construct, e.g.
    "to close the argument list". */
-/* The one diagnostic entry for the parser. A speculative parse has to be both
-   silent and detectable: `quiet` silences it, `reports` counts it, so a trial
-   can tell a failed reading from a reading that never ran. */
+/* One deferred report: a diagnostic a speculative parse suppressed. */
+typedef struct {
+    Token tok;
+    const char *msg;
+} DeferredReport;
+
+/* The one diagnostic entry for the parser. Under `quiet` a report is *held*
+   rather than dropped: if the guess commits, `parser_flush` emits it; if the
+   guess rewinds, `restore_state` truncates it. */
 static void parser_report(Parser *p, Token tok, const char *fmt, ...) {
-    p->reports++;
-    if (p->quiet) return;
     char buf[512];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
+
+    if (p->quiet) {
+        if (p->deferred) {
+            DeferredReport d = { tok, arena_strndup(p->arena, buf, strlen(buf)) };
+            array_push(p->deferred, &d);
+        }
+        return;
+    }
     diag_error(p->diag, tok, "%s", buf);
     p->had_error = true;
+}
+
+/* A speculative parse that commits must surface what it suppressed (`Box<>`
+   in a binding, say). Emitting is the outermost loud boundary's job: while an
+   enclosing guess is still running the reports stay deferred. */
+static void parser_flush(Parser *p) {
+    if (p->quiet || !p->deferred) return;
+    size_t n = array_length(p->deferred);
+    for (size_t i = 0; i < n; i++) {
+        DeferredReport *d = (DeferredReport *)array_get(p->deferred, i);
+        diag_error(p->diag, d->tok, "%s", d->msg);
+    }
+    if (n > 0) {
+        p->had_error = true;
+        array_set_length(p->deferred, 0);
+    }
 }
 
 static void expect(Parser *p, TokenKind kind, const char *what) {
@@ -193,7 +255,11 @@ static void parse_type_args(Parser *p, PathSegment *seg) {
     p->type_arg_depth++;
     advance(p);                      /* '<' */
     Array *args = arena_array_new(p->arena, sizeof(ASTNode *));
-    if (!check(p, TOKEN_GT) && !check(p, TOKEN_EOF)) {
+    if (check(p, TOKEN_GT)) {
+        /* `Name<>`: an empty list is not a list (Decision 7); the report is
+           deferred and surfaces if the enclosing guess commits. */
+        parser_report(p, p->current, "expected a type argument");
+    } else if (!check(p, TOKEN_EOF)) {
         for (;;) {
             ASTNode *arg = parse_type_ref(p);
             if (arg) array_push(args, &arg);
@@ -326,6 +392,8 @@ static ASTNode *parse_interp_expr(Parser *p, Token at, const char *text, size_t 
 
     Parser sp;
     parser_init(&sp, &sub, p->arena, p->diag);
+    sp.quiet = p->quiet;         /* a guess stays a guess inside `${...}` */
+    sp.deferred = p->deferred;   /* and its reports join the same list */
     ASTNode *expr = parse_expr(&sp);
     if (sp.had_error) { p->had_error = true; return NULL; }
     if (sp.current.kind != TOKEN_EOF || expr == NULL) {
@@ -536,9 +604,10 @@ static ASTNode *parse_primary(Parser *p) {
         return NULL;
     }
 
-    /* Error: unexpected token. Consume it to make progress. */
-    parser_report(p, t, "unexpected %s", token_kind_name(t.kind));
-    p->had_error = true;
+    /* Error: unexpected token. Consume it to make progress. A bad character
+       was already named by the lexer (`advance` reports TOKEN_ERROR), so it
+       is not reported twice. */
+    if (t.kind != TOKEN_ERROR) parser_report(p, t, "unexpected %s", token_kind_name(t.kind));
     advance(p);
     return NULL;
 }
@@ -562,7 +631,9 @@ static void try_expression_type_args(Parser *p, ASTNode *left) {
     p->quiet = saved_quiet;
     if (!committed) {
         seg->type_args = NULL;
-        restore_state(p, st);
+        restore_state(p, st);   /* drops the guess's deferred reports */
+    } else {
+        parser_flush(p);
     }
 }
 
@@ -583,6 +654,11 @@ static ASTNode *parse_postfix(Parser *p) {
             bool is_static = check(p, TOKEN_COLON_COLON);
             advance(p);
             Token name = p->current;
+            if (!is_member_name(name)) {
+                parser_report(p, name, "expected a member name after '%s'",
+                              is_static ? "::" : ".");
+                break;
+            }
             advance(p);
             if (left && left->kind == AST_PATH) {
                 PathSegment seg = { arena_strndup(p->arena, name.start, name.length), is_static, NULL, name };
@@ -815,9 +891,11 @@ static ASTNode *try_parse_explicit_bind(Parser *p, bool in_table) {
 
     ParserState s = save_state(p);
     bool saved_quiet = p->quiet;
+    size_t deferred_before = p->deferred ? array_length(p->deferred) : 0;
     p->quiet = true;   /* a failed guess must not report diagnostics */
     ASTNode *type = parse_type_ref(p);
     p->quiet = saved_quiet;
+    bool clean = (p->deferred ? array_length(p->deferred) : 0) == deferred_before;
     if (!type || !check(p, TOKEN_IDENTIFIER)) {
         restore_state(p, s);
         return NULL;
@@ -826,13 +904,17 @@ static ASTNode *try_parse_explicit_bind(Parser *p, bool in_table) {
     Token name = p->current;
     advance(p);
     if (!match(p, TOKEN_EQUAL)) {
-        /* A near miss: `Type name` with no `=`. Two bare reads (`x` then `y`)
-           have the same shape and are legal, so this is only reported if the
-           statement also fails to read as an expression — see parse_stmt. */
-        p->near_miss_tok = name;
-        p->near_miss_msg = in_table
-            ? "expected 'name = value' or 'Type name = value' in a table member"
-            : "expected '=' after the name (an explicit binding is 'Type name = value')";
+        /* A near miss: `Type name` with no `=`. Reported at once — `x` then
+           `y` is no longer a reading (see parse_stmt). Only a guess that
+           parsed cleanly counts: `items[i] = x` makes the type parse report
+           (an `i` is not a length), and that reading is the expression, not
+           a binding. */
+        if (clean) {
+            p->near_miss_tok = name;
+            p->near_miss_msg = in_table
+                ? "expected 'name = value' or 'Type name = value' in a table member"
+                : "expected '=' after the name (an explicit binding is 'Type name = value')";
+        }
         restore_state(p, s);
         return NULL;
     }
@@ -842,6 +924,7 @@ static ASTNode *try_parse_explicit_bind(Parser *p, bool in_table) {
     node->as.bind.type = type;
     node->as.bind.name = arena_strndup(p->arena, name.start, name.length);
     node->as.bind.value = value;
+    parser_flush(p);   /* a committed guess surfaces what it suppressed */
     return node;
 }
 
@@ -849,42 +932,29 @@ static ASTNode *parse_stmt(Parser *p) {
     bool in_table = p->in_table_stmt;   /* a table field, for this call only */
     p->in_table_stmt = false;
     p->near_miss_msg = NULL;            /* no stale near miss from a failed guess */
-    p->near_miss_strong = false;
 
     /* Static member declaration inside a table literal: `::name = value` */
     if (check(p, TOKEN_COLON_COLON)) {
         Token t = p->current;
         advance(p);
         Token name = p->current;
-        if (name.kind == TOKEN_EQUAL_EQUAL || name.kind == TOKEN_LT) {
-            /* The comparison members: `::==` and `::<`. */
-            advance(p);
-        } else if (name.kind == TOKEN_BANG_EQUAL || name.kind == TOKEN_GT ||
-                   name.kind == TOKEN_LESS_EQUAL || name.kind == TOKEN_GREATER_EQUAL) {
-            parser_report(p, name,
-                       "define '::==' and '::<'; the other comparisons follow from them");
-            p->had_error = true;
-            return NULL;
-        } else if (name.kind == TOKEN_IDENTIFIER) {
-            advance(p);
-        } else {
-            parser_report(p, name, "expected a name after '::', found %s",
-                       token_kind_name(name.kind));
-            p->had_error = true;
+        if (!is_member_name(name)) {
+            parser_report(p, name, "expected a member name after '::'");
             return NULL;
         }
+        advance(p);
         if (!match(p, TOKEN_EQUAL)) {
             parser_report(p, p->current,
-                       "expected '=' after static member name (to reference a static "
-                       "member use 'Type::name'), found %s",
-                       token_kind_name(p->current.kind));
-            p->had_error = true;
+                          "expected '=' after static member name (to reference a static "
+                          "member use 'Type::name'), found %s",
+                          token_kind_name(p->current.kind));
             return NULL;
         }
         ASTNode *value = parse_expr(p);
         ASTNode *node = ast_node_new(p->arena, AST_MEMBER_ASSIGN, t);
         node->as.member_assign.target = NULL;
         node->as.member_assign.member = arena_strndup(p->arena, name.start, name.length);
+        node->as.member_assign.member_tok = name;
         node->as.member_assign.value = value;
         node->as.member_assign.is_static = true;
         return node;
@@ -1054,6 +1124,13 @@ static ASTNode *parse_stmt(Parser *p) {
             bind->as.bind.is_local = true;
             return bind;
         }
+        if (p->near_miss_msg) {
+            /* `local Type name` with no `=`: the same binding error. */
+            parser_report(p, p->near_miss_tok, "%s", p->near_miss_msg);
+            p->near_miss_msg = NULL;
+            synchronize(p);
+            return NULL;
+        }
 
         /* `local name = value` infers the type from the value. */
         if (!check(p, TOKEN_IDENTIFIER)) {
@@ -1089,10 +1166,9 @@ static ASTNode *parse_stmt(Parser *p) {
     ASTNode *explicit_bind = try_parse_explicit_bind(p, in_table);
     if (explicit_bind) return explicit_bind;
 
-    /* A failed guess that got as far as `Type name` without `=`: it may be a
-       member missing its default, but `x` then `y` is two valid bare reads
-       with the same shape, so it is only reported if the statement also fails
-       to read as an expression. */
+    /* A near miss — `Type name` with no `=` — is reported at once: two bare
+       paths on one line are no longer a reading (`x` then `y` needs a
+       separator, and the pair is almost always a binding missing its `=`). */
     Token nm_tok = p->near_miss_tok;
     const char *nm_msg = p->near_miss_msg;
     p->near_miss_msg = NULL;
@@ -1106,30 +1182,14 @@ static ASTNode *parse_stmt(Parser *p) {
         nm_msg = p->near_miss_msg;
         p->near_miss_msg = NULL;
     }
-    bool nm_strong = p->near_miss_strong;
-    p->near_miss_strong = false;
-
-    if (nm_msg && nm_strong) {
+    if (nm_msg) {
         parser_report(p, nm_tok, "%s", nm_msg);
         synchronize(p);
         return NULL;
     }
 
     /* Otherwise: an expression, optionally followed by '=' (assignment). */
-    ParserState trial = save_state(p);
-    size_t reports_before = p->reports;
-    bool trial_quiet = p->quiet;
-    if (nm_msg) p->quiet = true;
     ASTNode *expr = parse_expr(p);
-    if (nm_msg) {
-        p->quiet = trial_quiet;
-        if (!expr || p->reports != reports_before) {
-            restore_state(p, trial);
-            parser_report(p, nm_tok, "%s", nm_msg);
-            synchronize(p);
-            return NULL;
-        }
-    }
     if (expr == NULL) return NULL;
 
     /* Compound assignment: `target op= value`. Sema rewrites it into an
@@ -1431,6 +1491,7 @@ static ASTNode *try_parse_type_alias(Parser *p) {
     ASTNode *typeref = NULL;
     bool ok = params == NULL || array_length(params) > 0;
     bool ends = false;
+    size_t deferred_before = p->deferred ? array_length(p->deferred) : 0;
     if (ok && match(p, TOKEN_EQUAL)) {
         typeref = parse_type_ref(p);
         ends = check(p, TOKEN_NEWLINE) || check(p, TOKEN_RIGHT_BRACE) ||
@@ -1444,11 +1505,12 @@ static ASTNode *try_parse_type_alias(Parser *p) {
     if (!ok) {
         /* A generic alias cannot be anything else — `Name<T> = ...` never
            reads as an expression — so a complete right side that is not a
-           function type is reported at once. */
-        if (params && typeref && ends && typeref->kind != AST_FUNC_TYPE) {
+           function type is reported at once. A right side whose own parse
+           reported is not a near miss. */
+        bool clean = (p->deferred ? array_length(p->deferred) : 0) == deferred_before;
+        if (clean && params && typeref && ends && typeref->kind != AST_FUNC_TYPE) {
             p->near_miss_tok = name;
             p->near_miss_msg = "a type alias can only name a function type";
-            p->near_miss_strong = true;
         }
         restore_state(p, s);
         return NULL;
@@ -1458,6 +1520,7 @@ static ASTNode *try_parse_type_alias(Parser *p) {
     alias->as.type_alias.name = arena_strndup(p->arena, name.start, name.length);
     alias->as.type_alias.type = typeref;
     alias->as.type_alias.type_params = params;
+    parser_flush(p);
     return alias;
 }
 
@@ -1547,6 +1610,7 @@ static ASTNode *try_parse_func_literal(Parser *p) {
 
     if (!check(p, TOKEN_LEFT_BRACE)) { p->quiet = saved_quiet; restore_state(p, s); return NULL; }
     p->quiet = saved_quiet;
+    parser_flush(p);   /* committed: the parameter and return types are real now */
     ASTNode *body = parse_block(p);
 
     ASTNode *node = ast_node_new(p->arena, AST_FUNC_LITERAL, start);
@@ -1611,10 +1675,9 @@ void parser_init(Parser *p, Lexer *lexer, Arena *arena, Diagnostics *diag) {
     p->quiet = false;
     p->type_arg_depth = 0;
     p->pending_gt = false;
-    p->reports = 0;
     p->in_table_stmt = false;
     p->near_miss_msg = NULL;
-    p->near_miss_strong = false;
+    p->deferred = arena_array_new(p->arena, sizeof(DeferredReport));
     /* Seed both tokens with a safe sentinel: the first advance copies
        `current` into `previous`, so `current` must not be garbage. */
     Token sentinel;

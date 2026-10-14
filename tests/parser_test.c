@@ -114,6 +114,14 @@ int main(void) {
         "tests/parse/array_length_overflow.oby",
         "tests/parse/type_ref_missing_name.oby",
         "tests/parse/tilde_continue.oby",
+        /* Decision 1: `Type name` without `=` reports at once. */
+        "tests/parse/bare_paths.oby",
+        "tests/parse/array_type_no_default.oby",
+        "tests/parse/member_pair.oby",
+        /* Decision 2: member names are identifier-or-operator. */
+        "tests/parse/member_name.oby",
+        /* Decision 7: an empty type-argument list is not a list. */
+        "tests/parse/empty_type_args.oby",
     };
     size_t n = sizeof cases / sizeof cases[0];
     for (size_t i = 0; i < n; i++) run_case(cases[i]);

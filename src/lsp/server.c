@@ -902,9 +902,9 @@ static Symbol *resolve_name(Scope *global, const char *source, size_t source_len
 
 /* The checked program to answer a completion against. When the document's own
    pass stopped at the parser, its program has no types; re-checking a copy
-   with a sentinel byte spliced in at the cursor (`if x {` stays broken, but
-   `xs.` becomes `xs._`) recovers the types for everything before it. Returns
-   true when `repaired` must be freed. */
+   with a sentinel identifier spliced in at the cursor (`if x {` stays broken,
+   but `xs.` becomes `xs._`) recovers the types for everything before it.
+   Returns true when `repaired` must be freed. */
 static bool completion_program(LspServer *s, LspDocument *doc, size_t offset,
                                Frontend *repaired, const char **source,
                                size_t *source_len, ASTNode **program,

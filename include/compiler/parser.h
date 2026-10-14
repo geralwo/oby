@@ -16,11 +16,12 @@ typedef struct {
     Diagnostics *diag;
     int  type_arg_depth;   /* >0 while parsing a `Name<...>` argument list */
     bool pending_gt;       /* a consumed `>>` still owes a `>` to an enclosing list */
-    size_t reports;        /* monotonic count of parser reports, for trials */
     bool in_table_stmt;    /* the next parse_stmt is a table field */
     Token near_miss_tok;   /* where a recorded near miss would be reported */
     const char *near_miss_msg;   /* NULL = none */
-    bool near_miss_strong; /* report it without trying the expression reading */
+    Array *deferred;       /* reports a speculative parse suppressed (Array of
+                              DeferredReport): flushed on commit, truncated on
+                              a rewind */
 } Parser;
 
 void parser_init(Parser *p, Lexer *lexer, Arena *arena, Diagnostics *diag);

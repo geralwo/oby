@@ -1,0 +1,2 @@
+// A wrong type-argument count is reported once (finding 11).
+xs = List<int, String>::new()

@@ -38,7 +38,7 @@ implemented are listed in [§13](#13-not-yet-implemented).
 
 | Token | Form |
 |-------|------|
-| Identifier | `[A-Za-z][A-Za-z0-9_]*` |
+| Identifier | `[A-Za-z_][A-Za-z0-9_]*` |
 | Integer | `[0-9]+` decimal, `0x1F` hex, `0b1010` binary (no octal); `_` between digits is a separator (`1_000_000`) |
 | Float | `[0-9]+ '.' [0-9]+` or with an exponent `[eE][+-]?[0-9]+`; separators allowed too |
 | String | `"` … `"` — characters up to the next `"` |
@@ -49,7 +49,8 @@ implemented are listed in [§13](#13-not-yet-implemented).
 
 Notes:
 
-- Identifiers always start with a letter.
+- Identifiers start with a letter or `_`; a number never does, so `_1` is a
+  name (`1_000` keeps its separator).
 - A `.` only joins a number when a digit follows, so `1.method` is `1` `.` `method`.
 - **Integer literals** are `0x` hex or `0b` binary only when they start with `0`;
   digits must fit the base (`0x1Fg` and `0b2` are errors), and there is no octal
