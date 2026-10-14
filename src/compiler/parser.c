@@ -182,6 +182,8 @@ typedef struct {
    rather than dropped: if the guess commits, `parser_flush` emits it; if the
    guess rewinds, `restore_state` truncates it. */
 static void parser_report(Parser *p, Token tok, const char *fmt, ...) {
+    if (p->depth_exceeded) return;   /* the guard already reported this one */
+
     char buf[512];
     va_list ap;
     va_start(ap, fmt);
@@ -219,6 +221,40 @@ static void expect(Parser *p, TokenKind kind, const char *what) {
     if (match(p, kind)) return;
     parser_report(p, p->current, "expected %s %s, found %s",
                   token_kind_name(kind), what, token_kind_name(p->current.kind));
+}
+
+/* A recursive descent parser recurses with the nesting it reads, and the C
+   stack is finite: a generated file with a few thousand nested parens,
+   braces, type arguments or unary operators would overflow it (a crash is
+   not diagnosable; the limit is far beyond anything written by hand). One
+   nesting level costs roughly two units (~1.3 KB of stack), so this stays
+   under a 1 MB stack — Windows' default — with room to spare. */
+#define PARSE_MAX_DEPTH 1024
+
+/* Enter a construct that recurses with the source's nesting. Every `enter`
+   pairs with a `leave`, whether it answered true or false; the first
+   crossing reports, and the reports the unwinding would make are dropped
+   (`parser_report`) until the whole statement is unwound. */
+static bool enter_nested(Parser *p) {
+    p->nest_depth++;
+    if (p->nest_depth > PARSE_MAX_DEPTH) {
+        if (!p->depth_exceeded) {
+            /* Loud even inside a trial: how deep the stream nests is a
+               property of the stream, not of the guess — every reading of
+               it recurses as far. One report per statement: the depth can
+               dip below the limit and cross again as recovery proceeds. */
+            diag_error(p->diag, p->current, "nested too deeply to parse");
+            p->had_error = true;
+            p->depth_exceeded = true;
+        }
+        return false;
+    }
+    return true;
+}
+
+static void leave_nested(Parser *p) {
+    p->nest_depth--;
+    if (p->nest_depth == 0) p->depth_exceeded = false;   /* a fresh statement */
 }
 
 /* Error recovery: skip the rest of the current line so one mistake does not
@@ -757,12 +793,22 @@ static bool tokens_touch(const Parser *p) {
            p->current.start == p->previous.start + p->previous.length;
 }
 
+/* `- - - x` recurses here rather than through `parse_expr`, so this path
+   carries the guard too. */
+static ASTNode *parse_unary_inner(Parser *p);
+static ASTNode *parse_unary(Parser *p) {
+    bool ok = enter_nested(p);
+    ASTNode *node = ok ? parse_unary_inner(p) : NULL;
+    leave_nested(p);
+    return node;
+}
+
 /* unary ::= ( '-' | '~' | 'not' ) unary | postfix
    Unary '+' is not part of the language: `x =+ 1` would read as `= (+1)`,
    and `+=` is what such a line means. The same goes for the other reversed
    assignment spellings (`=*`, `=/`, ...): no operator but `-` can start an
    expression, and `=-` is flagged because `-=` is almost always meant. */
-static ASTNode *parse_unary(Parser *p) {
+static ASTNode *parse_unary_inner(Parser *p) {
     if (check(p, TOKEN_MINUS) && p->previous.kind == TOKEN_EQUAL && tokens_touch(p)) {
         if (!p->quiet)
             diag_warning(p->diag, p->current,
@@ -901,7 +947,10 @@ static ASTNode *parse_or(Parser *p) {
 }
 
 static ASTNode *parse_expr(Parser *p) {
-    return parse_or(p);
+    bool ok = enter_nested(p);
+    ASTNode *node = ok ? parse_or(p) : NULL;
+    leave_nested(p);
+    return node;
 }
 
 /* ------------------------------------------------------------------ */
@@ -954,7 +1003,21 @@ static ASTNode *try_parse_explicit_bind(Parser *p, bool in_table) {
     return node;
 }
 
+/* The guard also advances a token: a caller's loop that gets NULL must not
+   spin on the token that overflowed. */
+static ASTNode *parse_stmt_inner(Parser *p);
 static ASTNode *parse_stmt(Parser *p) {
+    if (!enter_nested(p)) {
+        leave_nested(p);
+        advance(p);
+        return NULL;
+    }
+    ASTNode *node = parse_stmt_inner(p);
+    leave_nested(p);
+    return node;
+}
+
+static ASTNode *parse_stmt_inner(Parser *p) {
     bool in_table = p->in_table_stmt;   /* a table field, for this call only */
     p->in_table_stmt = false;
     p->near_miss_msg = NULL;            /* no stale near miss from a failed guess */
@@ -1377,6 +1440,55 @@ static ASTNode *parse_stmt(Parser *p) {
 /* Function literals                                                  */
 /* ------------------------------------------------------------------ */
 
+static void cache_paren(Parser *p, const char *at, TokenKind after) {
+    if (!p->paren_cache) return;
+    size_t slot = (size_t)(at - p->lexer->source) & (PAREN_CACHE - 1);
+    p->paren_cache[slot].at = at;
+    p->paren_cache[slot].after = after;
+}
+
+/* The kind of the token just after the `)` matching the `(` token `open`,
+   or TOKEN_EOF when the parens never close. A function literal needs exactly
+   this shape — a parameter list followed by `{`, or by `-> R {` — so asking
+   first keeps nested groups linear: the trial would otherwise re-read its
+   whole tail at every level, and `((((1))))` used to cost O(n^2). The scan is
+   a flat token walk (no nodes, no diagnostics), and it caches the answer for
+   every `(` it passes, so the deeper levels are answered from the cache. */
+static TokenKind token_after_paren(Parser *p, Token open) {
+    if (p->paren_cache) {
+        size_t slot = (size_t)(open.start - p->lexer->source) & (PAREN_CACHE - 1);
+        if (p->paren_cache[slot].at == open.start)
+            return p->paren_cache[slot].after;
+    }
+
+    Lexer *l = p->lexer;
+    Lexer saved = *l;
+    Array *stack = p->scan_stack;
+    array_set_length(stack, 0);
+    const char *start = open.start;
+    array_push(stack, &start);
+
+    TokenKind after = TOKEN_EOF;
+    const char *closed = NULL;
+    for (;;) {
+        Token t = scan_token(l);
+        if (closed) {
+            cache_paren(p, closed, t.kind);
+            if (closed == open.start) { after = t.kind; break; }
+            closed = NULL;
+        }
+        if (t.kind == TOKEN_EOF) break;
+        if (t.kind == TOKEN_LEFT_PAREN) {
+            array_push(stack, &t.start);
+        } else if (t.kind == TOKEN_RIGHT_PAREN) {
+            const char *at = NULL;
+            if (array_pop(stack, &at)) closed = at;
+        }
+    }
+    *l = saved;   /* only the lexer moved; `current`/`previous` are untouched */
+    return after;
+}
+
 /* typeRef ::= qname [ '<' typeRef { ',' typeRef } '>' ] [ '[' NUMBER? ']' ]
              | '(' [ typeRef { ',' typeRef } ] ')' '->' typeRef   (a function type)
 
@@ -1436,7 +1548,16 @@ static ASTNode *parse_type_suffix(Parser *p, ASTNode *element) {
     return arr;
 }
 
+/* Types nest too: `((((int))))`, `Foo<Foo<Foo<...>>>`. */
+static ASTNode *parse_type_ref_inner(Parser *p);
 static ASTNode *parse_type_ref(Parser *p) {
+    bool ok = enter_nested(p);
+    ASTNode *node = ok ? parse_type_ref_inner(p) : NULL;
+    leave_nested(p);
+    return node;
+}
+
+static ASTNode *parse_type_ref_inner(Parser *p) {
     /* Function type: `(T, U) -> R`. Parens not followed by an arrow group one
        type instead, so a function type can be parenthesized and suffixed. */
     if (check(p, TOKEN_LEFT_PAREN)) {
@@ -1621,6 +1742,11 @@ static ASTNode *parse_block(Parser *p) {
 static ASTNode *try_parse_func_literal(Parser *p) {
     if (!check(p, TOKEN_LEFT_PAREN)) return NULL;
 
+    /* Only this shape can be a function literal. Checking it first keeps
+       nested groups linear; if it fails, the same parens read as a group. */
+    TokenKind after = token_after_paren(p, p->current);
+    if (after != TOKEN_LEFT_BRACE && after != TOKEN_ARROW) return NULL;
+
     ParserState s = save_state(p);
     bool saved_quiet = p->quiet;
     size_t deferred_before = p->deferred ? array_length(p->deferred) : 0;
@@ -1723,7 +1849,12 @@ void parser_init(Parser *p, Lexer *lexer, Arena *arena, Diagnostics *diag) {
     p->pending_gt = false;
     p->in_table_stmt = false;
     p->near_miss_msg = NULL;
+    p->nest_depth = 0;
+    p->depth_exceeded = false;
     p->deferred = arena_array_new(p->arena, sizeof(DeferredReport));
+    p->scan_stack = arena_array_new(p->arena, sizeof(const char *));
+    p->paren_cache = (ParenMatch *)arena_alloc(p->arena, sizeof(ParenMatch) * PAREN_CACHE);
+    if (p->paren_cache) memset(p->paren_cache, 0, sizeof(ParenMatch) * PAREN_CACHE);
     /* Seed both tokens with a safe sentinel: the first advance copies
        `current` into `previous`, so `current` must not be garbage. */
     Token sentinel;

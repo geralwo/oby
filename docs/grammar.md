@@ -6,7 +6,10 @@ way: `tests/parser_test.c` (one snippet per production, exact diagnostics for
 the malformed ones), `tests/roundtrip_test.c` (parse → write out → parse must
 give the same tree; the listed sources must reach every node kind) and
 `tests/parser_fuzz_test.c` (random streams must not crash or hang the parser,
-and a silent parse must produce a tree the grammar describes).
+and a silent parse must produce a tree the grammar describes). One resource
+limit is part of what the parser accepts: it is recursive, so nesting past
+its limit (about 500 nested parentheses; well beyond hand-written code) is
+reported as `nested too deeply to parse` instead of overflowing the stack.
 
 The source of truth for OBY's **syntax**, derived from the implementation
 (`src/compiler/lexer.c`, `src/compiler/parser.c`). `docs/oby.md` describes the
