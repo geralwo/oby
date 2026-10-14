@@ -11,9 +11,8 @@
    reservation is address space; its pages are committed only as the job
    touches them.
 
-   Returns false, running nothing, when no such thread could be started — the
-   caller then runs the job on its own stack, where the parser's own guard
-   keeps a deep input from crashing the compiler. */
-bool stack_run(size_t source_len, void (*job)(void *), void *ctx);
+   When no such thread can be started the job runs on the caller's stack — the
+   parser's own guard keeps a deep input from crashing there. */
+void stack_run(size_t source_len, void (*job)(void *), void *ctx);
 
 #endif // OBY_STACK_H

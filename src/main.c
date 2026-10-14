@@ -6,11 +6,13 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "cli.h"
 #include "util.h"
 #include "core/bundle.h"
 #include "core/os.h"
 #include "core/stack.h"
 #include "core/version.h"
+#include "compiler/ast_emit.h"
 #include "compiler/ast_printer.h"
 #include "compiler/frontend.h"
 #include "compiler/codegen.h"
@@ -19,105 +21,31 @@
 #include "vm/image.h"
 #include "vm/vm.h"
 
-/* Command-line options. */
-typedef struct {
-    const char *input;   /* script to compile, or NULL */
-    const char *output;  /* --bundle: the executable to write */
-    bool bundle;         /* --bundle: build a standalone executable */
-    bool lsp;            /* --lsp: run the language server on stdio */
-    bool print_ast;      /* -printast: dump the typed AST */
-    bool check_only;     /* -check: stop after diagnostics */
-} Options;
+/* Compile an in-memory source buffer and do what `mode` asks of it: run the
+   result, or stop after the frontend with the tree, the written source or
+   nothing. Takes ownership of `source`. Returns the process status.
 
-static void print_usage(const char *prog) {
-    printf("oby %s - compiler for the OBY scripting language\n\n", oby_version_str);
-    printf("usage: %s [options] <script.oby> [arguments...]\n\n", prog);
-    printf("options:\n");
-    printf("  -check         check the script for errors (parse + typecheck)\n");
-    printf("  -printast      print the parsed and typed AST\n");
-    printf("  --lsp          run as a language server, speaking LSP on stdio\n");
-    printf("  --bundle <script.oby> <output>\n");
-    printf("                 create a standalone executable <output>\n");
-    printf("  -h, --help     show this help\n");
-    printf("  -v, --version  show the version\n");
-}
-
-/* Parse argv into `opts`. Returns false on a usage error. */
-static bool parse_args(int argc, char **argv, Options *opts) {
-    opts->input = NULL;
-    opts->output = NULL;
-    opts->bundle = false;
-    opts->lsp = false;
-    opts->print_ast = false;
-    opts->check_only = false;
-
-    for (int i = 1; i < argc; i++) {
-        const char *arg = argv[i];
-
-        /* Everything after the script path belongs to the script. */
-        if (opts->input != NULL) {
-            if (!opts->bundle) break;
-            if (opts->output == NULL) {
-                opts->output = arg;
-                continue;
-            }
-            fprintf(stderr,
-                    "error: --bundle takes an entry script and an output path, not '%s'\n",
-                    arg);
-            return false;
-        }
-
-        if (strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0) {
-            print_usage(argv[0]);
-            exit(0);
-        } else if (strcmp(arg, "-v") == 0 || strcmp(arg, "--version") == 0) {
-            printf("oby %s\n", oby_version_str);
-            exit(0);
-        } else if (strcmp(arg, "--bundle") == 0) {
-            opts->bundle = true;
-        } else if (strcmp(arg, "--lsp") == 0) {
-            opts->lsp = true;
-        } else if (strcmp(arg, "-check") == 0) {
-            opts->check_only = true;
-        } else if (strcmp(arg, "-printast") == 0) {
-            opts->print_ast = true;
-        } else if (arg[0] == '-' && arg[1] != '\0') {
-            fprintf(stderr, "error: unknown option '%s'\n", arg);
-            print_usage(argv[0]);
-            return false;
-        } else {
-            opts->input = arg;
-        }
-    }
-
-    if (opts->bundle && (opts->check_only || opts->print_ast)) {
-        fprintf(stderr, "error: --bundle cannot be combined with -check or -printast\n");
-        return false;
-    }
-    if (opts->bundle && opts->output == NULL) {
-        fprintf(stderr, "error: --bundle needs an entry script and an output path\n");
-        return false;
-    }
-    return true;
-}
-
-/* ------------------------------------------------------------------ */
-/* Compiling                                                          */
-/* ------------------------------------------------------------------ */
-
-/* Compile an in-memory source buffer and, unless `run` is false, run it.
-   Takes ownership of `source`. Returns the process status. */
-static int compile_source(const char *label, char *source, bool run, bool want_ast) {
+   `-emit` reads the tree the parser built, before checking annotates and
+   rewrites it (`i += 1` stays a compound assignment); every other mode wants
+   the checked program. */
+static int compile_source(const char *label, char *source, CliMode mode) {
     Frontend fe;
     frontend_init(&fe);
-    bool ok = frontend_run(&fe, label, source);
-    if (want_ast && fe.diag.error_count == 0) print_ast(fe.program, 0);
+
+    bool ok;
+    if (mode == CLI_MODE_EMIT) {
+        ok = frontend_parse(&fe, label, source);
+        if (ok) fputs(ast_emit(&fe.arena, fe.program), stdout);
+    } else {
+        ok = frontend_run(&fe, label, source);
+        if (ok && mode == CLI_MODE_PRINT_AST) print_ast(fe.program, 0);
+    }
     diag_summary(&fe.diag);
 
     int status = 0;
     if (!ok) {
         status = 1;
-    } else if (run) {
+    } else if (mode == CLI_MODE_RUN) {
         CompiledProgram *prog = codegen_run(&fe.sema, &fe.arena);
         VM vm;
         vm_init(&vm, prog->global_size);
@@ -135,60 +63,25 @@ static int compile_source(const char *label, char *source, bool run, bool want_a
 typedef struct {
     const char *label;
     char *source;
-    bool run;
-    bool want_ast;
+    CliMode mode;
     int status;
 } CompileJob;
 
 static void compile_job(void *raw) {
     CompileJob *job = (CompileJob *)raw;
-    job->status = compile_source(job->label, job->source, job->run, job->want_ast);
+    job->status = compile_source(job->label, job->source, job->mode);
 }
 
 /* Read `path` and compile it. Returns the process status. */
-static int compile_file(const char *path, bool run, bool want_ast) {
+static int compile_file(const char *path, CliMode mode) {
     char *source = read_file(path);
     if (!source) {
         fprintf(stderr, "error: cannot read '%s'\n", path);
         return 1;
     }
-    CompileJob job = { path, source, run, want_ast, 0 };
-    if (!stack_run(strlen(source), compile_job, &job))
-        compile_job(&job);   /* no thread: this stack, and the parser's guard */
+    CompileJob job = { path, source, mode, 0 };
+    stack_run(strlen(source), compile_job, &job);
     return job.status;
-}
-
-/* ------------------------------------------------------------------ */
-/* Bundling                                                           */
-/* ------------------------------------------------------------------ */
-
-/* Read a whole file into memory; `read_file` does not report the size. */
-static unsigned char *read_sized(const char *path, size_t *len) {
-    FILE *file = fopen(path, "rb");
-    if (!file) return NULL;
-    if (fseek(file, 0, SEEK_END) != 0) {
-        fclose(file);
-        return NULL;
-    }
-    long size = ftell(file);
-    if (size <= 0) {
-        fclose(file);
-        return NULL;
-    }
-    rewind(file);
-    unsigned char *buf = (unsigned char *)malloc((size_t)size);
-    if (!buf) {
-        fclose(file);
-        return NULL;
-    }
-    if (fread(buf, 1, (size_t)size, file) != (size_t)size) {
-        free(buf);
-        fclose(file);
-        return NULL;
-    }
-    fclose(file);
-    *len = (size_t)size;
-    return buf;
 }
 
 /* Write `output` as a standalone executable: a copy of this binary, a bytecode
@@ -219,6 +112,7 @@ static int bundle_build(const unsigned char *self_bytes, size_t self_len,
     }
     if (entry_index == count) {
         fprintf(stderr, "error: internal: the entry function is missing\n");
+        compiled_program_free(prog);
         frontend_free(&fe);
         return 1;
     }
@@ -226,6 +120,7 @@ static int bundle_build(const unsigned char *self_bytes, size_t self_len,
     size_t image_len = 0;
     unsigned char *image = image_write(functions, count, entry_index,
                                        prog->global_size, &image_len);
+    compiled_program_free(prog);
     frontend_free(&fe);
 
     if (!image) {
@@ -278,7 +173,7 @@ static int bundle_command(const char *argv0, const char *entry, const char *outp
         return 1;
     }
     size_t self_len = 0;
-    unsigned char *self_bytes = read_sized(self, &self_len);
+    unsigned char *self_bytes = read_file_sized(self, &self_len);
     if (!self_bytes) {
         fprintf(stderr, "error: cannot read '%s'\n", self);
         return 1;
@@ -292,15 +187,10 @@ static int bundle_command(const char *argv0, const char *entry, const char *outp
     }
 
     BundleJob job = { self_bytes, self_len, entry, source, output, 0 };
-    if (!stack_run(strlen(source), bundle_job, &job))
-        bundle_job(&job);   /* no thread: this stack, and the parser's guard */
+    stack_run(strlen(source), bundle_job, &job);
     free(self_bytes);
     return job.status;
 }
-
-/* ------------------------------------------------------------------ */
-/* Bundled binaries                                                   */
-/* ------------------------------------------------------------------ */
 
 /* Run the payload of a bundled bytecode image. */
 static int run_image_payload(FILE *file, const BundleFooter *footer) {
@@ -358,26 +248,40 @@ int main(int argc, char *argv[]) {
         return bundle_status;
     }
 
-    Options opts;
-    if (!parse_args(argc, argv, &opts)) {
-        return 1;
+    CliOptions opts;
+    switch (cli_parse(argc, argv, &opts)) {
+        case CLI_PARSE_HELP:
+            cli_usage(stdout, argv[0]);
+            return 0;
+        case CLI_PARSE_VERSION:
+            printf("oby %s\n", oby_version_str);
+            return 0;
+        case CLI_PARSE_ERROR:
+            cli_usage(stderr, argv[0]);
+            return 1;
+        case CLI_PARSE_OK:
+            break;
     }
 
-    /* `--lsp` is a mode, not a compile: framed messages in on stdin, framed
-       messages out on stdout, no script involved. */
-    if (opts.lsp) return lsp_server_run(stdin, stdout);
+    switch (opts.mode) {
+        /* `--lsp` is a mode, not a compile: framed messages in on stdin,
+           framed messages out on stdout, no script involved. */
+        case CLI_MODE_LSP:
+            return lsp_server_run(stdin, stdout);
 
-    if (opts.input == NULL) {
-        print_usage(argv[0]);
-        return 1;
+        case CLI_MODE_BUNDLE:
+            return bundle_command(argv[0], opts.input, opts.output);
+
+        /* `-check`, `-printast` and `-emit` stop after the frontend; the
+           default mode runs the compiled bytecode. */
+        case CLI_MODE_RUN:
+        case CLI_MODE_CHECK:
+        case CLI_MODE_PRINT_AST:
+        case CLI_MODE_EMIT:
+            break;
     }
 
-    if (opts.bundle) return bundle_command(argv[0], opts.input, opts.output);
-
-    /* `-check` and `-printast` stop after the frontend; the default mode runs
-       the compiled bytecode. */
-    bool run = !opts.check_only && !opts.print_ast;
-    int status = compile_file(opts.input, run, opts.print_ast);
+    int status = compile_file(opts.input, opts.mode);
     /* The script may have read keys; the text buffer is ours to release. */
     input_shutdown();
     return status;

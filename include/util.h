@@ -6,6 +6,10 @@
 
 char* read_file(const char* path);
 
+/* Read a whole file into memory and report its size; NULL when it cannot be
+   read or is empty. Caller frees. */
+unsigned char *read_file_sized(const char *path, size_t *len);
+
 /* True when `c` is a digit of `base` (2, 10, or 16). */
 bool digit_in_base(int base, char c);
 

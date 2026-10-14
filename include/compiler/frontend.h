@@ -28,6 +28,15 @@ typedef struct {
 /* A zeroed frontend, ready for `frontend_run`. */
 void frontend_init(Frontend *fe);
 
+/* Parse `source` into `fe->program`, which is named `label` in diagnostics and
+   is the base `use` resolves against. Takes ownership of `source`. Returns
+   false when the parse reported an error. */
+bool frontend_parse(Frontend *fe, const char *label, char *source);
+
+/* Check the program `frontend_parse` built (sema attaches its annotations and
+   may rewrite nodes). Returns false when any diagnostic was an error. */
+bool frontend_check(Frontend *fe, const char *label);
+
 /* Parse and typecheck `source`, which is named `label` in diagnostics and is
    the base `use` resolves against. Takes ownership of `source`. Returns false
    when any diagnostic was an error. Call `frontend_free` before running a

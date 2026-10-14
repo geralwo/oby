@@ -65,3 +65,33 @@ char* read_file(const char* path) {
     fclose(file);
     return buffer;
 }
+
+/* A binary read: `read_file` stops at the first NUL, which a copy of the
+   compiler's own binary does not have the luxury of. */
+unsigned char *read_file_sized(const char *path, size_t *len) {
+    FILE *file = fopen(path, "rb");
+    if (file == NULL) return NULL;
+    if (fseek(file, 0, SEEK_END) != 0) {
+        fclose(file);
+        return NULL;
+    }
+    long size = ftell(file);
+    if (size <= 0) {
+        fclose(file);
+        return NULL;
+    }
+    rewind(file);
+    unsigned char *buf = (unsigned char *)malloc((size_t)size);
+    if (buf == NULL) {
+        fclose(file);
+        return NULL;
+    }
+    if (fread(buf, 1, (size_t)size, file) != (size_t)size) {
+        free(buf);
+        fclose(file);
+        return NULL;
+    }
+    fclose(file);
+    *len = (size_t)size;
+    return buf;
+}

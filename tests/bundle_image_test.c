@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "util.h"
+
 #define DIR    "build/bundle_image"
 #define SCRIPT DIR "/app.oby"
 #define HELPER DIR "/helper.oby"
@@ -52,27 +54,7 @@ static char *read_all(const char *path) {
     return buf;
 }
 
-/* The same, for binary data that needs its length. */
-static unsigned char *read_sized(const char *path, size_t *len) {
-    FILE *file = fopen(path, "rb");
-    if (!file) return NULL;
-    fseek(file, 0, SEEK_END);
-    long size = ftell(file);
-    rewind(file);
-    unsigned char *buf = (unsigned char *)malloc((size_t)size);
-    if (!buf) {
-        fclose(file);
-        return NULL;
-    }
-    size_t got = fread(buf, 1, (size_t)size, file);
-    fclose(file);
-    if (got != (size_t)size) {
-        free(buf);
-        return NULL;
-    }
-    *len = got;
-    return buf;
-}
+/* The same, for binary data that needs its length: `read_file_sized`. */
 
 int main(void) {
     check("scratch directory", system("mkdir -p " DIR) == 0);
@@ -98,8 +80,8 @@ int main(void) {
     /* The artifact is `oby` itself plus the program: its first bytes are a copy
        of the toolchain that produced it. */
     size_t self_len = 0, app_len = 0;
-    unsigned char *self = read_sized("build/oby", &self_len);
-    unsigned char *app = read_sized(APP, &app_len);
+    unsigned char *self = read_file_sized("build/oby", &self_len);
+    unsigned char *app = read_file_sized(APP, &app_len);
     check("artifact starts as a copy of oby",
           self && app && app_len > self_len && memcmp(app, self, self_len) == 0);
     free(self);

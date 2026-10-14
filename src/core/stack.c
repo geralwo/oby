@@ -22,14 +22,14 @@ static void *stack_trampoline(void *raw) {
     return NULL;
 }
 
-bool stack_run(size_t source_len, void (*job)(void *), void *ctx) {
+void stack_run(size_t source_len, void (*job)(void *), void *ctx) {
     size_t want = STACK_FLOOR;
     if (source_len <= (SIZE_MAX - STACK_FLOOR) / STACK_PER_BYTE)
         want += source_len * STACK_PER_BYTE;
 
-    for (;;) {
+    while (want >= STACK_FLOOR) {
         pthread_attr_t attr;
-        if (pthread_attr_init(&attr) != 0) return false;
+        if (pthread_attr_init(&attr) != 0) break;
 
         bool ran = false;
         if (pthread_attr_setstacksize(&attr, want) == 0) {
@@ -41,10 +41,12 @@ bool stack_run(size_t source_len, void (*job)(void *), void *ctx) {
             }
         }
         pthread_attr_destroy(&attr);
-        if (ran) return true;
+        if (ran) return;
 
         /* The system refused the reservation: ask for less. */
-        if (want <= STACK_FLOOR) return false;
         want /= 2;
     }
+
+    /* No thread at all: this stack, and the parser's guard. */
+    job(ctx);
 }

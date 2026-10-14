@@ -163,23 +163,39 @@ a `use`d file also shows how it was reached:
 
 ## 7. The CLI
 
-`src/main.c`:
+The command line is parsed by `src/cli.c` (`include/cli.h` states the rules);
+`src/main.c` decides what each mode does:
 
 | Invocation | Effect |
 |------------|--------|
 | `oby <script.oby> [arguments...]` | compile and run |
 | `oby -check <script.oby>` | stop after sema (parse + typecheck) |
 | `oby -printast <script.oby>` | print the typed AST (when there are no errors) |
+| `oby -emit <script.oby>` | write the parsed script back out as OBY (`ast_emit`) |
 | `oby --bundle <script.oby> <output>` | write a standalone executable |
+| `oby --lsp` | speak LSP on stdio |
 | `oby -h` / `-v` | help / version |
 
 Everything after the script path belongs to the script, not to `oby`: a flag
 written there is not an option. `args()` is the process's command line — how the
 binary was invoked, then the script path and its arguments — so
 `./build/oby tool.oby -check` runs `tool.oby` with `-check` as `args()[2]`.
+`--` ends the options, so `oby -- -dash.oby` runs a script whose name starts
+with a dash; the `--` itself stays visible in `args()`, which is the raw command
+line.
+
+Help and version answer wherever they appear — `-h` wins over a conflict, but
+not over an unknown option (an option that is not an option is reported where it
+stands). Two different modes in one line are an error naming both, and `--lsp`
+takes no script and no arguments. Diagnostics go to stderr: an error prints its
+message and the usage there and exits non-zero, while `-h` prints the usage to
+stdout and exits 0.
 
 `-printast` output comes from `ast_printer.c`: an indented tree where each node
-shows its kind, its resolved type, and the names involved.
+shows its kind, its resolved type, and the names involved. `-emit` output comes
+from `ast_emit.c`: the source the parser read, conservatively parenthesized. It
+is not a formatter — comments are not in the tree — and it stops before
+checking, so `i += 1` is written back as itself.
 
 **Standalone executables.** `--bundle` compiles the entry with the prelude and
 its imports (`vm/image.c` serializes the result) and writes `<output>` as a

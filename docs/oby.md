@@ -1121,7 +1121,9 @@ owned by its string and is not freed.
 was invoked — `./build/oby`, or the executable itself when the program is bundled
 — then the script path and its arguments, so `./build/oby tool.oby a b` sees all
 four. Nothing after the script path is interpreted by the compiler: a flag there
-belongs to the script.
+belongs to the script. `--` ends the options (`oby -- -dash.oby` runs a script
+whose name starts with a dash), and it is part of that raw command line like
+anything else, so `args()` shows it.
 
 `byte::new` is the explicit narrowing conversion (`byte(300)` is `44`); the type
 system never narrows implicitly. The signed ↔ unsigned constructors

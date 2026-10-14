@@ -11,7 +11,7 @@ void frontend_init(Frontend *fe) {
     diag_init(&fe->diag);
 }
 
-bool frontend_run(Frontend *fe, const char *label, char *source) {
+bool frontend_parse(Frontend *fe, const char *label, char *source) {
     assert(fe->source == NULL);
 
     fe->source = source;
@@ -24,13 +24,20 @@ bool frontend_run(Frontend *fe, const char *label, char *source) {
     parser_init(&parser, &lexer, &fe->arena, &fe->diag);
     fe->program = parse_program(&parser);
 
-    if (parser.had_error) return false;
+    return !parser.had_error;
+}
 
+bool frontend_check(Frontend *fe, const char *label) {
     sema_init(&fe->sema, &fe->arena, &fe->diag);
     fe->sema.read_source = fe->read_source;
     fe->sema.read_ctx = fe->read_ctx;
     sema_check(&fe->sema, fe->program, label);
     return fe->diag.error_count == 0;
+}
+
+bool frontend_run(Frontend *fe, const char *label, char *source) {
+    if (!frontend_parse(fe, label, source)) return false;
+    return frontend_check(fe, label);
 }
 
 void frontend_free(Frontend *fe) {
