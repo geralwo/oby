@@ -1252,11 +1252,12 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
         }
     }
 
-    /* Function-type aliases (`plans/done/function_type_aliases.md`) resolve in a
-       second pass, once every nominal type in this unit (and every import) is
-       registered, so an alias may name a type declared later in the file. They
-       resolve in declaration order, so an earlier alias is visible to a later
-       one; the right side must be a function type. A `Name<T>` alias is a
+    /* Type aliases resolve in a second pass, once every nominal type in this
+       unit (and every import) is registered, so an alias may name a type
+       declared later in the file. They resolve in declaration order, so an
+       earlier alias is visible to a later one. The keyword-free form names a
+       function type (its parser accepts nothing else); `type Name = <type>`
+       (`plans/general_type_aliases.md`) names any type. A `Name<T>` alias is a
        template instead, instantiated per use (`instantiate_alias`). */
     for (size_t i = 0; i < array_length(stmts); i++) {
         ASTNode *stmt = *(ASTNode **)array_get(stmts, i);
@@ -1284,10 +1285,6 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
         }
         Type *t = resolve_type_node(s, stmt->as.type_alias.type, s->global);
         if (!t || t->kind == TYPE_UNKNOWN) continue;
-        if (t->kind != TYPE_FUNC) {
-            sema_error(s, stmt->token, "a type alias must name a function type");
-            continue;
-        }
         stmt->type = t;
         Symbol *sym = scope_define(s->arena, s->global, name, t, SYM_TYPE, false);
         if (sym) {
@@ -2996,7 +2993,7 @@ static Type *instantiate_alias(Sema *s, Symbol *sym, Array *args, Token at) {
     s->inst_depth++;
     Type *t = resolve_type_node(s, alias->as.type_alias.type, subst);
     s->inst_depth--;
-    if (!t || t->kind != TYPE_FUNC) return s->types.unknown;
+    if (!t || t->kind == TYPE_UNKNOWN) return s->types.unknown;
     return t;
 }
 

@@ -1,0 +1,38 @@
+// General type aliases: a name for any type, the keyword-free function alias,
+// and a packed definition under the keyword. Self-check: `1 / cond` is a
+// runtime error when a condition is false.
+
+check = (int cond) {
+	print(int::to_str(1 / cond))
+}
+
+type Numbers = int[]
+type CB = (int, int) -> int
+type Word = packed int[2]
+type Grid<T> = List<T[]>
+type Alias = Numbers
+
+// A function alias under the keyword, as a binding and a parameter.
+add = (int a, int b) -> int { return a + b }
+CB cb = add
+apply = (CB fn, int x) -> int { return fn(x, x) }
+check(apply(add, 21) == 42)
+
+// An array alias, in a binding and a return type.
+Numbers ns = [1, 2, 3]
+first_two = () -> Numbers { return [4, 5] }
+check(ns.length == 3)
+check(first_two().length == 2)
+
+// A packed definition under the keyword.
+Word w = [7, 9]
+check(w[0] == 7 and w[1] == 9)
+
+// A generic alias, instantiated per use.
+Grid<int> g = List<int[]>()
+g.push([1, 2])
+check(g.at(0).length == 2)
+
+// An alias to an alias.
+Alias a = ns
+check(a.length == 3)

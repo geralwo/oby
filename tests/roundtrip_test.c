@@ -157,6 +157,7 @@ static const char *const sources[] = {
     "tests/parse/missing_block.oby",
     "tests/parse/paren_comparison.oby",
     "tests/parse/table_non_member.oby",
+    "tests/parse/type_alias_general.oby",
     "tests/parse/table_recovery.oby",
     "tests/parse/terminators.oby",
     "tests/parse/tilde_continue.oby",

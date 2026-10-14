@@ -1040,6 +1040,15 @@ static ASTNode *try_parse_explicit_bind(Parser *p, bool in_table) {
 /* The guard also advances a token: a caller's loop that gets NULL must not
    spin on the token that overflowed. */
 static ASTNode *parse_stmt_inner(Parser *p);
+/* A one-segment path node for `name`, the way `parse_primary` builds one. */
+static ASTNode *make_name_path(Parser *p, Token name) {
+    ASTNode *node = ast_node_new(p->arena, AST_PATH, name);
+    node->as.path.parts = arena_array_new(p->arena, sizeof(PathSegment));
+    PathSegment seg = { arena_strndup(p->arena, name.start, name.length), false, NULL, name };
+    array_push(node->as.path.parts, &seg);
+    return node;
+}
+
 static ASTNode *parse_stmt(Parser *p) {
     if (!enter_nested(p)) {
         leave_nested(p);
@@ -1285,6 +1294,67 @@ static ASTNode *parse_stmt_inner(Parser *p) {
        guess: `extern f() -> R` has the shape of `Type name` without `=`, and
        only parsed through the expression fallback because of it. */
     if (is_keyword(p->current, "extern")) return parse_extern_def(p);
+
+    /* `type Name [<T, ...>] = <type>` declares a type name for any type
+       (`plans/general_type_aliases.md`): an alias, or a packed definition when
+       the right side is `packed BASE[N]`. The keyword-free form
+       (`Name = (T) -> R`) stays. A `type` that is not followed by a name is a
+       plain name (`type = 5`), so the trial rewinds. */
+    if (is_keyword(p->current, "type")) {
+        ParserState st = save_state(p);
+        advance(p);
+        if (!check(p, TOKEN_IDENTIFIER)) {
+            restore_state(p, st);
+        } else {
+            Token name = p->current;
+            advance(p);
+            Array *params = check(p, TOKEN_LT) ? parse_type_params(p) : NULL;
+            if (!match(p, TOKEN_EQUAL)) {
+                parser_report(p, p->current,
+                              "expected '=' after the type name, found %s",
+                              token_kind_name(p->current.kind));
+                p->had_error = true;
+                return NULL;
+            }
+            if (is_keyword(p->current, "packed")) {
+                Token pt = p->current;
+                advance(p);
+                if (params) {
+                    parser_report(p, pt, "a packed type takes no type parameters");
+                    p->had_error = true;
+                    return NULL;
+                }
+                ASTNode *typeref = parse_type_ref(p);
+                if (!typeref || typeref->kind != AST_ARRAY_TYPE ||
+                    !typeref->as.array_type.has_length) {
+                    parser_report(p, pt, "expected 'BASE[N]' after 'packed', found %s",
+                                  token_kind_name(p->current.kind));
+                    p->had_error = true;
+                    return NULL;
+                }
+                ASTNode *body = NULL;
+                if (check(p, TOKEN_LEFT_BRACE)) body = parse_primary(p);
+                ASTNode *node = ast_node_new(p->arena, AST_PACKED_DEF, pt);
+                node->as.packed_def.target = make_name_path(p, name);
+                node->as.packed_def.element = typeref->as.array_type.element;
+                node->as.packed_def.count = typeref->as.array_type.length;
+                node->as.packed_def.body = body;
+                return node;
+            }
+            ASTNode *type = parse_type_ref(p);
+            if (!type) {
+                parser_report(p, p->current, "expected a type after '=', found %s",
+                              token_kind_name(p->current.kind));
+                p->had_error = true;
+                return NULL;
+            }
+            ASTNode *alias = ast_node_new(p->arena, AST_TYPE_ALIAS, name);
+            alias->as.type_alias.name = arena_strndup(p->arena, name.start, name.length);
+            alias->as.type_alias.type = type;
+            alias->as.type_alias.type_params = params;
+            return alias;
+        }
+    }
 
     /* Explicit binding: `Type name = value`. */
     ASTNode *explicit_bind = try_parse_explicit_bind(p, in_table);

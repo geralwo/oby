@@ -1,0 +1,7 @@
+// The keyword form's mistakes, reported where they stand.
+// error: expected '=' after the type name, found newline
+type Name
+// error: expected a type after '=', found number
+type Other = 5
+// error: a packed type takes no type parameters
+type Word<T> = packed int[2]

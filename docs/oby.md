@@ -439,10 +439,19 @@ SomeFn g = inc
 ```
 
 The right side must be a function type, and the name is a type — it cannot
-redefine an existing type and cannot be used as a value. Only a function type
-can be aliased this way: any other type expression (`Bytes = byte[]`,
-`N = { x = 0 }`, `A = SomeType`) could also be read as a value, so
-`name = <type>` would be ambiguous.
+redefine an existing type and cannot be used as a value. That spelling is
+function-only because any other type expression (`Bytes = byte[]`,
+`N = { x = 0 }`, `A = SomeType`) could also be read as a value assignment. The
+**keyword form** says which is meant and takes any type:
+
+```
+type Bytes = byte[]
+type Word  = packed int[2]      // a definition, like `Word = packed int[2]`
+type CB    = (int, int) -> int  // the same alias as the keyword-free form
+```
+
+`type Name = ...` needs a name after the keyword, so `type = 5` is still an
+assignment to a global named `type`.
 
 An alias may take **type parameters**, and is then instantiated per argument
 list (each instantiation is the one interned function type for those

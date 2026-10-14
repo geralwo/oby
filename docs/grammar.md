@@ -110,6 +110,7 @@ blank lines.
     staticMember  ::= '::' memberName '=' expr
     binding       ::= typeRef name '=' expr
     alias         ::= name [ '<' name { ',' name } '>' ] '=' funcType
+                    | 'type' name [ '<' name { ',' name } '>' ] '=' typeRef
 
     exprStmt      ::= expr assignTail?
     assignTail    ::= compoundOp expr | '=' expr
@@ -124,6 +125,12 @@ Notes:
 - The statement list of a **table body** accepts the member forms: a plain
   `name = expr` (a value or a method literal), a `binding` (`Type name = expr`),
   and a `staticMember` (`::memberName = expr`).
+- The **keyword form of an alias** names any type; the keyword-free form names
+  a function type only, because `name = <type>` could always be read as a value
+  assignment (`type name = <type>` cannot). `type` is a keyword only when a
+  name follows it, so a variable named `type` still reads as one. A
+  `type Name = packed BASE[N]` (with an optional body) *defines* a packed type,
+  exactly like `Name = packed BASE[N]`.
 - `else` may start on the line after the block it belongs to.
 - `local` is allowed in a `for` header even at file scope, and `use` is
   accepted only at the top level (sema enforces that).

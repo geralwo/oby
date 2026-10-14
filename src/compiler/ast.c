@@ -463,10 +463,7 @@ static void validate_node(AstCheck *v, const ASTNode *node) {
 
         case AST_TYPE_ALIAS:
             if (!node->as.type_alias.name) v_missing(v, node, "alias name");
-            if (node->as.type_alias.type &&
-                node->as.type_alias.type->kind != AST_FUNC_TYPE)
-                v_report(v, node, "aliased type is not a function type");
-            v_req(v, node, node->as.type_alias.type, "function type");
+            v_type(v, node, node->as.type_alias.type, "aliased type");
             v_names(v, node, node->as.type_alias.type_params, "type parameter list");
             break;
 

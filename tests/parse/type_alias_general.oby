@@ -1,0 +1,12 @@
+// The keyword form declares a name for any type: an alias, a function type, a
+// packed definition, a generic alias, and an alias to an alias.
+type Bytes = byte[]
+type CB = (int, int) -> int
+type Word = packed int[2]
+type Grid<T> = List<T[]>
+type Alias = Bytes
+
+// The keyword-free function alias still works, and `type` is still a plain
+// name when no name follows it.
+SomeFn = (int, int) -> int
+type = 5

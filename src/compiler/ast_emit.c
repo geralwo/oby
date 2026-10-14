@@ -535,6 +535,9 @@ static void emit_stmt(Text *t, const ASTNode *node, int depth) {
             break;
 
         case AST_TYPE_ALIAS:
+            /* The keyword form: it writes any type, where the keyword-free form
+               only writes a function type. */
+            t_put(t, "type ");
             t_put(t, node->as.type_alias.name ? node->as.type_alias.name : "?");
             if (node->as.type_alias.type_params) {
                 t_char(t, '<');

@@ -156,6 +156,9 @@ int main(void) {
         "tests/parse/type_args_hole.oby",
         /* Slice 7: a parenthesized comparison is not a parameter list. */
         "tests/parse/paren_comparison.oby",
+        /* The keyword form of a type alias (`type Name = <type>`). */
+        "tests/parse/type_alias_general.oby",
+        "tests/parse/type_alias_general_error.oby",
     };
     size_t n = sizeof cases / sizeof cases[0];
     for (size_t i = 0; i < n; i++) run_case(cases[i]);
