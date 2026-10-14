@@ -1,0 +1,5 @@
+// A long line: the rendered snippet is a window around the caret, not the
+// whole line. The warning sits past the window, so the snippet opens with
+// `...` and the caret sits at the token.
+Fn = () -> void
+Fn f = () -> void { print("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); x = 1 }

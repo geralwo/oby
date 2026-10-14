@@ -67,6 +67,13 @@ static void get_line(const char *source, int line, const char **out, size_t *len
     *len = (size_t)(p - s);
 }
 
+/* The snippet under a diagnostic: the whole line when it is short, else a
+   window around the caret with `...` where the line was cut. A generated
+   file keeps everything on one line, and a kilobyte of source with a
+   kilobyte of caret underline is unreadable. */
+#define DIAG_SNIPPET_MAX 100   /* characters shown, at most */
+#define DIAG_SNIPPET_LEAD 30   /* kept before the caret */
+
 static void print_location(Diagnostics *d, int line, const char *pos, size_t len) {
     int col = compute_col(d->source, pos);
 
@@ -78,21 +85,35 @@ static void print_location(Diagnostics *d, int line, const char *pos, size_t len
     int w = snprintf(NULL, 0, "%d", line);
     if (w < 1) w = 1;
 
-    fprintf(stderr, " %*d | %.*s\n", w, line, (int)ll, ls);
-
-    /* Caret line: align under the token, clamped to the line. */
-    size_t caret = len ? len : 1;
-    if ((size_t)(col - 1) >= ll) {
-        /* Token starts past the visible line; point at the end. */
-        col = (int)ll + 1;
-        caret = 1;
-    } else if ((size_t)(col - 1) + caret > ll) {
-        caret = ll - (size_t)(col - 1);
+    /* The window of the line to show, and where the caret sits in it. */
+    size_t at = col > 0 ? (size_t)(col - 1) : 0;
+    size_t start = 0, end = ll;
+    if (ll > DIAG_SNIPPET_MAX) {
+        start = at > DIAG_SNIPPET_LEAD ? at - DIAG_SNIPPET_LEAD : 0;
+        if (start + DIAG_SNIPPET_MAX < ll) {
+            end = start + DIAG_SNIPPET_MAX;
+        } else {
+            end = ll;
+            start = end - DIAG_SNIPPET_MAX;
+        }
     }
+    const char *pre = start > 0 ? "..." : "";
+    const char *post = end < ll ? "..." : "";
+
+    fprintf(stderr, " %*d | %s%.*s%s\n", w, line, pre, (int)(end - start), ls + start, post);
+
+    /* Caret line: the token's span, clipped to the window; a token that runs
+       past the cut ends in `...` too. */
+    if (at > end) at = end;   /* a token past the visible line points at its end */
+    size_t span = len ? len : 1;
+    size_t caret = at + span > end ? end - at : span;
+    if (caret == 0) caret = 1;
+    bool continues = end < ll && at + span > end;
 
     fprintf(stderr, " %*s | ", w, "");
-    for (int i = 1; i < col; i++) fputc(' ', stderr);
+    for (size_t i = 0; i < strlen(pre) + (at - start); i++) fputc(' ', stderr);
     for (size_t i = 0; i < caret; i++) fputc('^', stderr);
+    if (continues) fputs("...", stderr);
     fprintf(stderr, "\n");
 }
 
