@@ -27,7 +27,7 @@ static bool is_float_type(Type *t);
    return its value. Used for enum auto-increment and constant counts. */
 static bool int_const_value(ASTNode *node, long long *out) {
     if (!node) return false;
-    if (node->kind == AST_LITERAL && node->token.kind == TOKEN_NUMBER) {
+    if (node->kind == AST_NUMBER_LITERAL && node->token.kind == TOKEN_NUMBER) {
         unsigned long long v;
         if (!parse_int_literal(node->as.literal.value, &v)) return false;
         *out = (long long)v;
@@ -167,19 +167,19 @@ static TokenKind compound_base_op(TokenKind k) {
 static ASTNode *path_prefix(Sema *s, ASTNode *path, size_t count) {
     ASTNode *n = ast_node_new(s->arena, AST_PATH, path->token);
     n->as.path.parts = arena_array_new(s->arena, sizeof(PathSegment));
-    n->as.path.syms = arena_array_new(s->arena, sizeof(Symbol *));
+    n->sema.syms = arena_array_new(s->arena, sizeof(Symbol *));
     n->as.path.is_global = path->as.path.is_global;
     for (size_t i = 0; i < count; i++) {
         PathSegment *seg = (PathSegment *)array_get(path->as.path.parts, i);
         array_push(n->as.path.parts, seg);
-        if (path->as.path.syms && i < array_length(path->as.path.syms)) {
-            Symbol *sym = *(Symbol **)array_get(path->as.path.syms, i);
-            array_push(n->as.path.syms, &sym);
+        if (path->sema.syms && i < array_length(path->sema.syms)) {
+            Symbol *sym = *(Symbol **)array_get(path->sema.syms, i);
+            array_push(n->sema.syms, &sym);
         }
     }
-    size_t n_syms = array_length(n->as.path.syms);
+    size_t n_syms = array_length(n->sema.syms);
     if (n_syms > 0) {
-        Symbol *last = *(Symbol **)array_get(n->as.path.syms, n_syms - 1);
+        Symbol *last = *(Symbol **)array_get(n->sema.syms, n_syms - 1);
         n->sym = last;
         n->type = last->type;
     }
@@ -209,7 +209,7 @@ static bool literal_int_value(ASTNode *node, bool *neg, unsigned long long *mag)
         node = node->as.unary.operand;
         n = true;
     }
-    if (!node || node->kind != AST_LITERAL || node->token.kind != TOKEN_NUMBER)
+    if (!node || node->kind != AST_NUMBER_LITERAL || node->token.kind != TOKEN_NUMBER)
         return false;
     unsigned long long u;
     if (!parse_int_literal(node->as.literal.value, &u)) return false;
@@ -244,7 +244,7 @@ static Type *adapt_literal_to(Sema *s, ASTNode *node, Type *expect) {
     /* A float literal takes the expected float type: `double d = 1.5` is a
        real double (the constant is stored 64-bit, so no float round trip),
        and `float f = 1.5` keeps the 4-byte meaning (decision 10). */
-    if (node && node->kind == AST_LITERAL && node->token.kind == TOKEN_FLOAT &&
+    if (node && node->kind == AST_NUMBER_LITERAL && node->token.kind == TOKEN_FLOAT &&
         expect && is_float_type(expect)) {
         node->type = expect;
         return expect;
@@ -528,7 +528,6 @@ static ASTNode *receiver_path(Sema *s, Token at) {
     seg.type_args = NULL;
     array_push(recv->as.path.parts, &seg);
     recv->as.path.is_global = false;
-    recv->as.path.syms = NULL;
     return recv;
 }
 
@@ -588,13 +587,13 @@ static void note_capture(Sema *s, Symbol *sym) {
     if (!is_captured(s, sym)) return;
     for (size_t i = array_length(s->func_stack); i > 0; i--) {
         ASTNode *lit = *(ASTNode **)array_get(s->func_stack, i - 1);
-        if (lit->as.func.func_id <= sym->def_func) break;   /* not nested inside it */
-        if (!lit->as.func.upvalues) lit->as.func.upvalues = arena_array_new(s->arena, sizeof(Symbol *));
+        if (lit->sema.func_id <= sym->def_func) break;   /* not nested inside it */
+        if (!lit->sema.upvalues) lit->sema.upvalues = arena_array_new(s->arena, sizeof(Symbol *));
         bool seen = false;
-        for (size_t j = 0; j < array_length(lit->as.func.upvalues); j++) {
-            if (*(Symbol **)array_get(lit->as.func.upvalues, j) == sym) { seen = true; break; }
+        for (size_t j = 0; j < array_length(lit->sema.upvalues); j++) {
+            if (*(Symbol **)array_get(lit->sema.upvalues, j) == sym) { seen = true; break; }
         }
-        if (!seen) array_push(lit->as.func.upvalues, &sym);
+        if (!seen) array_push(lit->sema.upvalues, &sym);
     }
 }
 
@@ -629,7 +628,7 @@ static Type *resolve_path(Sema *s, ASTNode *node, Scope *scope, bool type_pos) {
 
     /* Record the resolved symbol for each segment so codegen can emit loads
        without re-resolving. */
-    node->as.path.syms = arena_array_new(s->arena, sizeof(Symbol *));
+    node->sema.syms = arena_array_new(s->arena, sizeof(Symbol *));
 
     PathSegment *first = (PathSegment *)array_get(parts, 0);
     /* The segment that carries any `<...>` arguments (a rewrite below may
@@ -713,7 +712,7 @@ static Type *resolve_path(Sema *s, ASTNode *node, Scope *scope, bool type_pos) {
         node->type = s->types.unknown;
         return s->types.unknown;
     }
-    array_push(node->as.path.syms, &sym);
+    array_push(node->sema.syms, &sym);
     /* An instance member's declared value is evaluated at construction time,
        where there is no instance to read a sibling from yet. */
     if (s->in_default > 0 && sym->kind == SYM_MEMBER && !sym->is_static) {
@@ -760,7 +759,7 @@ static Type *resolve_path(Sema *s, ASTNode *node, Scope *scope, bool type_pos) {
             cur = s->types.unknown;
             break;
         }
-        array_push(node->as.path.syms, &m);
+        array_push(node->sema.syms, &m);
         sym = m;
         cur = segment_type(s, m, seg, scope, node->token);
     }
@@ -1087,8 +1086,8 @@ static void collect_packed_def(Sema *s, ASTNode *stmt) {
             sym->slot = (int)index;
             sym->decl_tok = field->token;
         }
-        value->as.index.const_index = index;
-        value->as.index.has_const_index = true;
+        value->sema.const_index = index;
+        value->sema.has_const_index = true;
         field->type = elem;
         field->sym = sym;
     }
@@ -1483,7 +1482,7 @@ static void collect_member_assign(Sema *s, ASTNode *node, Type *owner, Scope *sc
         native_id = native_find(value->as.extern_def.name);
         if (native_id < 0)
             sema_error(s, value->token, "unknown native '%s'", value->as.extern_def.name);
-        value->as.extern_def.native_id = native_id;
+        value->sema.native_id = native_id;
     }
     node->type = mt;
     /* `!=`, `>`, `<=` and `>=` are derived from `::==` and `::<`: defining one
@@ -1778,7 +1777,7 @@ static void collect_defs(Sema *s, ASTNode *program) {
                     int id = native_find(value->as.extern_def.name);
                     if (id < 0)
                         sema_error(s, value->token, "unknown native '%s'", value->as.extern_def.name);
-                    value->as.extern_def.native_id = id;
+                    value->sema.native_id = id;
                     Symbol *sym = define_global(s, name, ft, SYM_FUNC, stmt->token);
                     if (sym) sym->native_id = id;
                     stmt->sym = sym;
@@ -1821,7 +1820,7 @@ static void collect_defs(Sema *s, ASTNode *program) {
                 int id = native_find(stmt->as.extern_def.name);
                 if (id < 0)
                     sema_error(s, stmt->token, "unknown native '%s'", stmt->as.extern_def.name);
-                stmt->as.extern_def.native_id = id;
+                stmt->sema.native_id = id;
                 Symbol *sym = define_global(s, stmt->as.extern_def.name, ft, SYM_FUNC,
                                             stmt->token);
                 if (sym) sym->native_id = id;
@@ -1971,7 +1970,7 @@ static bool arg_matches(Sema *s, Type *param, ASTNode *arg, Type *argt) {
         return true;
     if (param && param->kind == TYPE_ARRAY && arg && arg->kind == AST_ARRAY_LITERAL) {
         if (arg->as.array.repeat)
-            return (param->size == 0 || param->size == arg->as.array.count) &&
+            return (param->size == 0 || param->size == arg->sema.count) &&
                    arg_matches(s, param->base, arg->as.array.repeat,
                                arg->as.array.repeat->type);
         Array *elems = arg->as.array.elements;
@@ -2256,7 +2255,6 @@ static void rewrite_comparison(Sema *s, ASTNode *node, Symbol *member) {
     seg.type_args = NULL;
     array_push(callee->as.path.parts, &seg);
     callee->as.path.is_global = false;
-    callee->as.path.syms = NULL;
     callee->sym = member;
     callee->type = member->type;
 
@@ -2265,7 +2263,6 @@ static void rewrite_comparison(Sema *s, ASTNode *node, Symbol *member) {
     call->as.call.args = arena_array_new(s->arena, sizeof(ASTNode *));
     array_push(call->as.call.args, &left);
     array_push(call->as.call.args, &right);
-    call->as.call.builtin = BUILTIN_NONE;
     call->type = lookup_builtin(s, "int");
 
     if (!negate) {
@@ -2320,8 +2317,8 @@ static ASTNode *make_op_call(Sema *s, Type *owner, const char *name, Symbol *ov,
     array_push(callee->as.path.parts, &tseg);
     PathSegment oseg = { (char *)name, true, NULL, tok };
     array_push(callee->as.path.parts, &oseg);
-    callee->as.path.syms = arena_array_new(s->arena, sizeof(Symbol *));
-    array_push(callee->as.path.syms, &ov);
+    callee->sema.syms = arena_array_new(s->arena, sizeof(Symbol *));
+    array_push(callee->sema.syms, &ov);
     callee->sym = ov;
     callee->type = ov->type;
 
@@ -2544,7 +2541,7 @@ static void check_func_body(Sema *s, ASTNode *func, Scope *parent) {
     /* Give this body an id and put its literal on the stack, so that a capture
        is attributed to every function nested inside the declared variable. */
     int my_id = ++s->func_seq;
-    func->as.func.func_id = my_id;
+    func->sema.func_id = my_id;
     array_push(s->func_stack, &func);
     int saved_func = s->cur_func;
     s->cur_func = my_id;
@@ -3138,21 +3135,21 @@ static bool unify_param(Sema *s, Array *names, Type **binds, ASTNode *decl,
 static Symbol *instantiate_func(Sema *s, Symbol *tmpl, Array *args, Type *owner_inst, Token at) {
     ASTNode *decl = tmpl->decl;
     if (!decl) return NULL;
-    if (decl->as.func.insts) {
-        for (size_t i = 0; i < array_length(decl->as.func.insts); i++) {
-            ASTNode *clone = *(ASTNode **)array_get(decl->as.func.insts, i);
-            if (!clone || !clone->as.func.type_args) continue;
-            if (array_length(clone->as.func.type_args) != array_length(args)) continue;
+    if (decl->sema.insts) {
+        for (size_t i = 0; i < array_length(decl->sema.insts); i++) {
+            ASTNode *clone = *(ASTNode **)array_get(decl->sema.insts, i);
+            if (!clone || !clone->sema.type_args) continue;
+            if (array_length(clone->sema.type_args) != array_length(args)) continue;
             bool same = true;
             for (size_t j = 0; j < array_length(args); j++) {
-                Type *a = *(Type **)array_get(clone->as.func.type_args, j);
+                Type *a = *(Type **)array_get(clone->sema.type_args, j);
                 Type *b = *(Type **)array_get(args, j);
                 if (a != b) { same = false; break; }
             }
             if (same) return clone->sym;
         }
     } else {
-        decl->as.func.insts = arena_array_new(s->arena, sizeof(ASTNode *));
+        decl->sema.insts = arena_array_new(s->arena, sizeof(ASTNode *));
     }
 
     const char *name = instance_display_name(s, tmpl->name, args);
@@ -3163,7 +3160,7 @@ static Symbol *instantiate_func(Sema *s, Symbol *tmpl, Array *args, Type *owner_
 
     ASTNode *clone = ast_clone(s->arena, decl);
     if (!clone) return NULL;
-    clone->as.func.type_args = args;
+    clone->sema.type_args = args;
 
     /* Each instantiation owns a global: codegen stores its function value there
        (`gen_func_insts`). */
@@ -3172,7 +3169,7 @@ static Symbol *instantiate_func(Sema *s, Symbol *tmpl, Array *args, Type *owner_
     sym->is_global = true;
     sym->decl_tok = decl->token;
     clone->sym = sym;
-    array_push(decl->as.func.insts, &clone);
+    array_push(decl->sema.insts, &clone);
 
     Scope *subst = scope_new(s->arena, s->global);
     /* A method's body also needs the enclosing type's bindings, exactly as the
@@ -3352,7 +3349,7 @@ static bool try_array_builtin(Sema *s, ASTNode *node, Scope *scope) {
     }
 
     node->as.call.callee = recv;
-    node->as.call.builtin = id;
+    node->sema.builtin = id;
     node->type = (id == BUILTIN_ARRAY_PUSH || id == BUILTIN_ARRAY_INSERT)
                      ? s->types.void_type : et;
     return true;
@@ -3377,7 +3374,7 @@ static void coerce_call_args(Sema *s, Scope *scope, Array *args, Type *ft) {
             unsigned long long mag;
             if (literal_int_value(arg, &neg, &mag))   /* an integer literal */
                 check_expr_as(s, arg, scope, ft->params[i]);
-            else if (arg->kind == AST_LITERAL && arg->token.kind == TOKEN_FLOAT)
+            else if (arg->kind == AST_NUMBER_LITERAL && arg->token.kind == TOKEN_FLOAT)
                 adapt_literal_to(s, arg, ft->params[i]);   /* a float literal */
         }
     }
@@ -3498,10 +3495,10 @@ static Type *try_method_call(Sema *s, ASTNode *node, Scope *scope, Type **arg_ty
            name is overloaded. */
         callee->sym = m;
         callee->type = m->type;
-        if (callee->kind == AST_PATH && callee->as.path.syms &&
-            array_length(callee->as.path.syms) > 0)
-            *(Symbol **)array_get(callee->as.path.syms,
-                                  array_length(callee->as.path.syms) - 1) = m;
+        if (callee->kind == AST_PATH && callee->sema.syms &&
+            array_length(callee->sema.syms) > 0)
+            *(Symbol **)array_get(callee->sema.syms,
+                                  array_length(callee->sema.syms) - 1) = m;
     }
     node->as.call.args = full;   /* the receiver becomes argument 0 */
     return m->type;
@@ -3511,14 +3508,14 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
     if (!node) return s->types.void_type;
 
     switch (node->kind) {
-        case AST_LITERAL:
+        case AST_NUMBER_LITERAL:
             if (node->token.kind == TOKEN_FLOAT) {
                 /* A float literal is a `float`; the lowercase `f` suffix only
                    says so out loud. A `double` is spelled out — `double d =
                    1.5` (the literal takes that type whole, see
                    `adapt_literal_to`) or `double(x)` (decision 10). */
                 node->type = s->types.float_type;
-            } else if (node->token.kind == TOKEN_NUMBER) {
+            } else {
                 /* A bare literal is the smallest of `int` / `int64` / `uint64`
                    that holds the value; anything larger is out of range. */
                 bool neg;
@@ -3535,8 +3532,15 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
                     sema_error(s, node->token, "integer literal does not fit 'uint64'");
                     node->type = s->types.unknown;
                 }
-            } else if (node->token.kind == TOKEN_CHAR) node->type = s->types.byte;
-            else node->type = s->types.string;
+            }
+            return node->type;
+
+        case AST_STRING_LITERAL:
+            node->type = s->types.string;
+            return node->type;
+
+        case AST_CHAR_LITERAL:
+            node->type = s->types.byte;
             return node->type;
 
         case AST_INTERPOLATED_STRING: {
@@ -3691,8 +3695,8 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
                     node->type = s->types.unknown;
                     return node->type;
                 }
-                node->as.index.const_index = (long)ci;
-                node->as.index.has_const_index = true;
+                node->sema.const_index = (long)ci;
+                node->sema.has_const_index = true;
                 node->type = target->base;
                 return node->type;
             }
@@ -3850,8 +3854,8 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
                     if (n < 0) {
                         sema_error(s, node->token, "a repeat count cannot be negative");
                     } else {
-                        node->as.array.count = (size_t)n;
-                        node->as.array.count_const = true;
+                        node->sema.count = (size_t)n;
+                        node->sema.count_const = true;
                     }
                 } else if (!assignable(s, s->types.int_type, ct)) {
                     sema_error(s, node->token, "a repeat count must be an integer");

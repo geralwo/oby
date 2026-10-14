@@ -168,8 +168,8 @@ static void print_ast_p(ASTNode *node, int depth, const char *prefix) {
                     path_to_buf(f->as.assign.target, mname, sizeof(mname));
                     ASTNode *v = f->as.assign.value;
                     print_indent(depth + 1);
-                    if (v && v->kind == AST_INDEX && v->as.index.has_const_index)
-                        printf("%s = %s[%ld]\n", mname, buf, v->as.index.const_index);
+                    if (v && v->kind == AST_INDEX && v->sema.has_const_index)
+                        printf("%s = %s[%ld]\n", mname, buf, v->sema.const_index);
                     else
                         printf("%s = ?\n", mname);
                 }
@@ -381,11 +381,13 @@ static void print_ast_p(ASTNode *node, int depth, const char *prefix) {
             print_ast_p(node->as.unary.operand, depth + 1, prefix);
             return;
 
-        case AST_LITERAL:
-            if (node->token.kind == TOKEN_STRING)
-                printf("Literal: \"%.*s\"\n", (int)node->as.literal.len, node->as.literal.value);
-            else
-                printf("Literal: %.*s\n", (int)node->as.literal.len, node->as.literal.value);
+        case AST_NUMBER_LITERAL:
+        case AST_CHAR_LITERAL:
+            printf("Literal: %.*s\n", (int)node->as.literal.len, node->as.literal.value);
+            break;
+
+        case AST_STRING_LITERAL:
+            printf("Literal: \"%.*s\"\n", (int)node->as.literal.len, node->as.literal.value);
             break;
 
         case AST_INTERPOLATED_STRING:

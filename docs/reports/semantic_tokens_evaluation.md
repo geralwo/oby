@@ -34,7 +34,7 @@ The codebase has **zero semantic tokens support**. No capability advertisement, 
 | 1 | `textDocument/semanticTokens/full` handler in `handle_message` | ❌ |
 | 1 | Classifier walk for **declarations** (types, functions, params, variables, enum members, properties) | ❌ |
 | 1 | Token encoding (5-int groups, utf-16 lengths, sorted, non-overlapping) | ❌ |
-| 2 | **References**: path segments via `node->as.path.syms` | ❌ |
+| 2 | **References**: path segments via `node->sema.syms` | ❌ |
 | 2 | **References**: member accesses via owner type's members scope | ❌ |
 | 2 | **References**: `$name` globals, `::` static form | ❌ |
 | 3 | **Modifiers**: `declaration`, `static`, `defaultLibrary` | ❌ |
@@ -57,7 +57,7 @@ The codebase has **zero semantic tokens support**. No capability advertisement, 
 - Enum items → `enumMember`
 - Static members → `property`
 
-### Reference Mapping (From `node->as.path.syms`)
+### Reference Mapping (From `node->sema.syms`)
 | `sym->kind` | Condition | Token Type |
 |-------------|-----------|------------|
 | `SYM_TYPE` | — | `type` |
@@ -94,4 +94,4 @@ Tokens must be **sorted** (document order) and **non-overlapping** — both are 
 
 ## Notes
 
-The infrastructure is solid — the classifier can lean entirely on existing traversal (`for_each_child`), span resolution (`token_span`), position encoding (`lsp_position_of`), and symbol resolution (`resolve_hit` / `node->as.path.syms`).
+The infrastructure is solid — the classifier can lean entirely on existing traversal (`for_each_child`), span resolution (`token_span`), position encoding (`lsp_position_of`), and symbol resolution (`resolve_hit` / `node->sema.syms`).

@@ -13,7 +13,8 @@ static const char *const ast_kind_names[] = {
     "AST_ASSIGN", "AST_COMPOUND_ASSIGN", "AST_MEMBER_ASSIGN",
     "AST_MEMBER_ACCESS", "AST_CALL", "AST_INDEX", "AST_TABLE_LITERAL",
     "AST_ARRAY_LITERAL", "AST_INTERPOLATED_STRING", "AST_BINARY_EXPR",
-    "AST_UNARY_EXPR", "AST_LITERAL", "AST_PATH", "AST_RETURN", "AST_BREAK",
+    "AST_UNARY_EXPR", "AST_NUMBER_LITERAL", "AST_STRING_LITERAL",
+    "AST_CHAR_LITERAL", "AST_PATH", "AST_RETURN", "AST_BREAK",
     "AST_CONTINUE", "AST_IF", "AST_WHILE", "AST_FOR", "AST_SWITCH",
     "AST_CASE", "AST_NULL", "AST_USE", "AST_FUNC_LITERAL", "AST_EXTERN_DEF",
     "AST_PARAM", "AST_BLOCK",
@@ -190,14 +191,11 @@ ASTNode *ast_clone(Arena *arena, ASTNode *node) {
         case AST_CALL:
             c->as.call.callee = ast_clone(arena, node->as.call.callee);
             c->as.call.args = clone_node_array(arena, node->as.call.args);
-            c->as.call.builtin = node->as.call.builtin;
             break;
 
         case AST_INDEX:
             c->as.index.target = ast_clone(arena, node->as.index.target);
             c->as.index.index = ast_clone(arena, node->as.index.index);
-            c->as.index.const_index = node->as.index.const_index;
-            c->as.index.has_const_index = node->as.index.has_const_index;
             break;
 
         case AST_TABLE_LITERAL:
@@ -208,8 +206,6 @@ ASTNode *ast_clone(Arena *arena, ASTNode *node) {
             c->as.array.elements = clone_node_array(arena, node->as.array.elements);
             c->as.array.repeat = ast_clone(arena, node->as.array.repeat);
             c->as.array.count_expr = ast_clone(arena, node->as.array.count_expr);
-            c->as.array.count = node->as.array.count;
-            c->as.array.count_const = node->as.array.count_const;
             break;
 
         case AST_INTERPOLATED_STRING:
@@ -227,14 +223,15 @@ ASTNode *ast_clone(Arena *arena, ASTNode *node) {
             c->as.unary.operand = ast_clone(arena, node->as.unary.operand);
             break;
 
-        case AST_LITERAL:
+        case AST_NUMBER_LITERAL:
+        case AST_STRING_LITERAL:
+        case AST_CHAR_LITERAL:
             c->as.literal.value = node->as.literal.value;
             c->as.literal.len = node->as.literal.len;
             break;
 
         case AST_PATH:
             c->as.path.parts = clone_path_parts(arena, node->as.path.parts);
-            c->as.path.syms = NULL;
             c->as.path.is_global = node->as.path.is_global;
             break;
 
@@ -282,8 +279,6 @@ ASTNode *ast_clone(Arena *arena, ASTNode *node) {
             c->as.func.params = clone_node_array(arena, node->as.func.params);
             c->as.func.ret_type = ast_clone(arena, node->as.func.ret_type);
             c->as.func.body = ast_clone(arena, node->as.func.body);
-            c->as.func.upvalues = NULL;
-            c->as.func.func_id = 0;
             c->as.func.type_params =
                 node->as.func.type_params
                     ? clone_names(arena, node->as.func.type_params)
@@ -294,7 +289,6 @@ ASTNode *ast_clone(Arena *arena, ASTNode *node) {
             c->as.extern_def.name = node->as.extern_def.name;
             c->as.extern_def.params = clone_node_array(arena, node->as.extern_def.params);
             c->as.extern_def.ret_type = ast_clone(arena, node->as.extern_def.ret_type);
-            c->as.extern_def.native_id = node->as.extern_def.native_id;
             break;
 
         case AST_PARAM:
@@ -421,12 +415,21 @@ static bool is_compound_op(TokenKind kind) {
     }
 }
 
+/* A freshly parsed node carries no annotation: the node was zeroed and the
+   parser wrote syntax only, so every SemaInfo field is clear. */
+static bool sema_is_clear(const SemaInfo *sema) {
+    static const SemaInfo zero;
+    return memcmp(sema, &zero, sizeof zero) == 0;
+}
+
 static void validate_node(AstCheck *v, const ASTNode *node) {
     if (!node) return;
 
     /* A freshly parsed tree carries no annotation yet. */
     if (node->type) v_report(v, node, "SEMA: resolved type set before checking");
     if (node->sym)  v_report(v, node, "SEMA: resolved symbol set before checking");
+    if (!sema_is_clear(&node->sema))
+        v_report(v, node, "SEMA: annotations set before checking");
 
     switch (node->kind) {
         case AST_PROGRAM:
@@ -519,15 +522,11 @@ static void validate_node(AstCheck *v, const ASTNode *node) {
         case AST_CALL:
             v_req(v, node, node->as.call.callee, "callee");
             v_list(v, node, node->as.call.args, "argument list");
-            if (node->as.call.builtin != BUILTIN_NONE)
-                v_report(v, node, "SEMA: an intrinsic is set before checking");
             break;
 
         case AST_INDEX:
             v_req(v, node, node->as.index.target, "target");
             v_req(v, node, node->as.index.index, "index");
-            if (node->as.index.has_const_index || node->as.index.const_index != 0)
-                v_report(v, node, "SEMA: a folded index is set before checking");
             break;
 
         case AST_TABLE_LITERAL:
@@ -552,8 +551,6 @@ static void validate_node(AstCheck *v, const ASTNode *node) {
                 v_opt(v, node->as.array.repeat);
                 v_opt(v, node->as.array.count_expr);
             }
-            if (node->as.array.count_const)
-                v_report(v, node, "SEMA: a folded repeat count is set before checking");
             break;
 
         case AST_INTERPOLATED_STRING:
@@ -569,15 +566,31 @@ static void validate_node(AstCheck *v, const ASTNode *node) {
             v_req(v, node, node->as.unary.operand, "operand");
             break;
 
-        case AST_LITERAL:
+        case AST_NUMBER_LITERAL:
             if (!node->as.literal.value) v_missing(v, node, "literal text");
-            if (node->token.kind != TOKEN_NUMBER && node->token.kind != TOKEN_FLOAT &&
-                node->token.kind != TOKEN_STRING && node->token.kind != TOKEN_CHAR)
-                v_report(v, node, "not a literal token (%s)",
+            if (node->token.kind != TOKEN_NUMBER && node->token.kind != TOKEN_FLOAT)
+                v_report(v, node, "not a number token (%s)",
+                         token_kind_name(node->token.kind));
+            if (node->as.literal.value &&
+                node->as.literal.len != strlen(node->as.literal.value))
+                v_report(v, node, "literal length does not match its text");
+            break;
+
+        case AST_STRING_LITERAL:
+            if (!node->as.literal.value) v_missing(v, node, "literal text");
+            if (node->token.kind != TOKEN_STRING)
+                v_report(v, node, "not a string token (%s)",
                          token_kind_name(node->token.kind));
             /* A string holds bytes, so `len` may exceed strlen (an embedded
-               `\0`); the other literals are plain text. */
-            if (node->as.literal.value && node->token.kind != TOKEN_STRING &&
+               `\0`). */
+            break;
+
+        case AST_CHAR_LITERAL:
+            if (!node->as.literal.value) v_missing(v, node, "literal text");
+            if (node->token.kind != TOKEN_CHAR)
+                v_report(v, node, "not a char token (%s)",
+                         token_kind_name(node->token.kind));
+            if (node->as.literal.value &&
                 node->as.literal.len != strlen(node->as.literal.value))
                 v_report(v, node, "literal length does not match its text");
             break;
@@ -595,8 +608,6 @@ static void validate_node(AstCheck *v, const ASTNode *node) {
                     v_list(v, node, seg->type_args, "type argument list");
                 }
             }
-            if (node->as.path.syms)
-                v_report(v, node, "SEMA: resolved path symbols set before checking");
             break;
 
         case AST_RETURN:
@@ -662,22 +673,12 @@ static void validate_node(AstCheck *v, const ASTNode *node) {
             v_opt_type(v, node, node->as.func.ret_type, "return type");
             v_req(v, node, node->as.func.body, "body");
             v_names(v, node, node->as.func.type_params, "type parameter list");
-            if (node->as.func.upvalues)
-                v_report(v, node, "SEMA: captured values set before checking");
-            if (node->as.func.func_id != 0)
-                v_report(v, node, "SEMA: function id assigned before checking");
-            if (node->as.func.type_args)
-                v_report(v, node, "SEMA: instantiation arguments set before checking");
-            if (node->as.func.insts)
-                v_report(v, node, "SEMA: instantiations set before checking");
             break;
 
         case AST_EXTERN_DEF:
             if (!node->as.extern_def.name) v_missing(v, node, "name");
             v_list(v, node, node->as.extern_def.params, "parameter list");
             v_opt_type(v, node, node->as.extern_def.ret_type, "return type");
-            if (node->as.extern_def.native_id != 0)
-                v_report(v, node, "SEMA: native id set before checking");
             break;
 
         case AST_PARAM:

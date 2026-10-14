@@ -45,7 +45,9 @@ typedef enum {
     AST_INTERPOLATED_STRING,
     AST_BINARY_EXPR,
     AST_UNARY_EXPR,
-    AST_LITERAL,
+    AST_NUMBER_LITERAL,   /* NUMBER and FLOAT tokens; `token.kind` says which */
+    AST_STRING_LITERAL,
+    AST_CHAR_LITERAL,
     AST_PATH,
     AST_RETURN,
     AST_BREAK,
@@ -78,13 +80,36 @@ typedef enum {
     BUILTIN_ARRAY_REMOVE,
 } BuiltinId;
 
+/* What sema learned about a node, kept apart from the syntax: a freshly
+   parsed tree has every field clear (`ast_validate` checks that), and
+   `ast_clone` copies syntax only. */
+typedef struct {
+    /* AST_INDEX: a constant index into a packed type, folded at check time. */
+    long const_index;
+    bool has_const_index;
+    /* AST_CALL: the intrinsic a method-style call resolves to. */
+    int builtin;
+    /* AST_PATH: one resolved symbol per part. */
+    Array *syms;
+    /* AST_FUNC_LITERAL: captures, nesting id, generic instantiation. */
+    Array *upvalues;
+    int func_id;
+    Array *type_args;
+    Array *insts;
+    /* AST_EXTERN_DEF: the native the declaration binds to. */
+    int native_id;
+    /* AST_ARRAY_LITERAL: the folded repeat count. */
+    size_t count;
+    bool count_const;
+} SemaInfo;
+
 /* The syntax tree. `docs/grammar.md` is the syntax it encodes; a tree a
    successful parse produced is fully described by that grammar.
 
    Every node starts zeroed (`ast_node_new`), and the parser writes only
-   syntax. Fields marked SEMA are the annotations sema adds while checking:
-   they stay clear in a freshly parsed tree (`ast_validate` reports a fresh
-   tree that already carries one), and clone does not carry them over.
+   syntax. What sema learns while checking lives in `type`, `sym` and `sema`:
+   all three are clear in a freshly parsed tree (`ast_validate` reports a
+   fresh tree that already carries one), and clone does not carry them over.
 
    A node is read in one of two ways. If a field is "required", the parser
    guarantees it after an error-free parse; "optional" fields are NULL when
@@ -96,6 +121,7 @@ typedef struct ASTNode {
     Type *type;         /* SEMA: the node's resolved type; NULL until checked */
     Symbol *sym;        /* SEMA: the node's resolved symbol (a switch case
                            stores the `::==` member it compares with) */
+    SemaInfo sema;      /* SEMA: the rest of what checking learned */
     Token token;        /* the anchor token, for diagnostics and tooling */
 
     union {
@@ -103,15 +129,14 @@ typedef struct ASTNode {
         struct { struct ASTNode *left; Token op; struct ASTNode *right; } binary;
         /* `op operand` (`-x`, `~x`, `not x`); the operand is required. */
         struct { Token op; struct ASTNode *operand; } unary;
-        /* `callee(args...)`; both required. `builtin` is SEMA: the intrinsic
-           a method-style call resolves to. */
-        struct { struct ASTNode *callee; Array *args; int builtin; } call;
-        /* `target[index]`; both required. */
+        /* `callee(args...)`; both required. A recognized intrinsic is in
+           `node->sema.builtin`. */
+        struct { struct ASTNode *callee; Array *args; } call;
+        /* `target[index]`; both required. A folded constant index is in
+           `node->sema.const_index`/`has_const_index`. */
         struct {
             struct ASTNode *target;
             struct ASTNode *index;
-            long const_index;    /* SEMA: the packed element index, when constant */
-            bool has_const_index;
         } index;
         /* `target = value`; both required. */
         struct { struct ASTNode *target; struct ASTNode *value; } assign;
@@ -158,26 +183,25 @@ typedef struct ASTNode {
         /* A `{ ... }` literal; each field is a member form (AST_ASSIGN,
            AST_BIND or AST_MEMBER_ASSIGN). */
         struct { Array *fields; } table;
-        /* Two forms that never mix: `[a, b]` lists `elements`, `[expr; n]`
-           sets `repeat` and `count_expr` and leaves the element list empty. */
+        /* Two forms that never mix: `[]` and `[a, b]` list `elements` (which
+           may be empty), `[expr; n]` sets `repeat` and `count_expr` and
+           leaves the element list empty. A folded repeat count is in
+           `node->sema.count`/`count_const`. */
         struct {
             Array *elements;          /* `[a, b, c]` */
             struct ASTNode *repeat;   /* `[expr; n]`: the element, or NULL */
             struct ASTNode *count_expr;
-            size_t count;             /* SEMA: the resolved repeat count */
-            bool count_const;         /* SEMA: 1 when `count` is constant */
         } array;
-        /* A number, float, string or char literal, discriminated by
-           `token.kind` (TOKEN_NUMBER/TOKEN_FLOAT/TOKEN_STRING/TOKEN_CHAR).
-           `value` is the text: decimal digits for a number, the unescaped
-           bytes for a string (NUL-terminated; an embedded `\0` makes `len`
-           exceed strlen), the decimal code for a char. */
+        /* A number, string or char literal (one kind each). `value` is the
+           text: decimal digits for a number (a float keeps its `f` suffix),
+           the unescaped bytes for a string (NUL-terminated; an embedded `\0`
+           makes `len` exceed strlen), the decimal code for a char. */
         struct { const char *value; size_t len; } literal;
-        /* `a.b::c`; parts is non-empty. `syms` is SEMA: one resolved symbol
-           per part, or NULL; `is_global` marks `$name`. */
-        struct { Array *parts; Array *syms; bool is_global; } path; // parts: PathSegment*
-        /* `"text ${expr} ..."`; each part is a literal text chunk
-           (AST_LITERAL) or an expression. */
+        /* `a.b::c`; parts is non-empty. `is_global` marks `$name`; the
+           resolved symbols are in `node->sema.syms`. */
+        struct { Array *parts; bool is_global; } path; // parts: PathSegment*
+        /* `"text ${expr} ..."`; each part is a text chunk (AST_STRING_LITERAL)
+           or an expression. */
         struct { Array *parts; } interpolated;
         /* A whole file. */
         struct { Array *stmts; } program;
@@ -213,23 +237,22 @@ typedef struct ASTNode {
         /* `use "path"`; the path is the token's contents (possibly empty). */
         struct { const char *path; } use;
         /* A function literal, `(params) [-> T] block`; params and body are
-           required, `ret_type` is NULL when the return type is omitted. */
+           required, `ret_type` is NULL when the return type is omitted.
+           Captures, the nesting id and the generic instantiation are in
+           `node->sema`. */
         struct {
             Array *params;
             struct ASTNode *ret_type;
             struct ASTNode *body;
-            Array *upvalues;   /* SEMA: Symbol* captured from enclosing functions */
-            int    func_id;    /* SEMA: nesting id assigned while checking */
             /* Generic functions (`plans/done/generics.md` Phase 7): the declaration
                carries the parameter names, the declaration collects a clone
                per instantiation, and each clone carries its argument types. */
             Array *type_params;  /* char* names, on the declaration */
-            Array *type_args;    /* SEMA: Type* arguments, on an instantiation clone */
-            Array *insts;        /* SEMA: ASTNode* clones, on the declaration */
         } func;
         /* `extern name(params) [-> ret]`; name and params are required, the
-           return type is NULL when omitted. */
-        struct { const char *name; Array *params; struct ASTNode *ret_type; int native_id; } extern_def;
+           return type is NULL when omitted. The bound native is in
+           `node->sema.native_id`. */
+        struct { const char *name; Array *params; struct ASTNode *ret_type; } extern_def;
         /* One parameter, `[typeRef] name`; a receiver-type-only parameter
            (`(int)`) has no name, a bare `(x)` no type — never neither. */
         struct { struct ASTNode *type; const char *name; } param;

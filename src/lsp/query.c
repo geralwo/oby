@@ -285,7 +285,9 @@ static void scan(ASTNode *node, const char *source, size_t source_len,
             scan_list(node->as.func_type.params, source, source_len, offset, hit);
             scan(node->as.func_type.ret, source, source_len, offset, hit);
             break;
-        case AST_LITERAL:
+        case AST_NUMBER_LITERAL:
+        case AST_STRING_LITERAL:
+        case AST_CHAR_LITERAL:
         case AST_PATH:
         case AST_NULL:
         case AST_USE:
@@ -304,7 +306,7 @@ static void resolve_hit(Hit *hit) {
     if (!node) return;
 
     if (node->kind == AST_PATH && hit->segment >= 0) {
-        Array *syms = node->as.path.syms;
+        Array *syms = node->sema.syms;
         if (syms && (size_t)hit->segment < array_length(syms))
             hit->target.sym = *(Symbol **)array_get(syms, hit->segment);
         /* Sema sometimes records the symbol on the path itself instead —
@@ -492,7 +494,9 @@ static void for_each_child(ASTNode *node, void *ctx, void (*visit)(ASTNode *, vo
             visit_list(node->as.func_type.params, ctx, visit);
             visit(node->as.func_type.ret, ctx);
             return;
-        case AST_LITERAL:
+        case AST_NUMBER_LITERAL:
+        case AST_STRING_LITERAL:
+        case AST_CHAR_LITERAL:
         case AST_PATH:
         case AST_NULL:
         case AST_USE:

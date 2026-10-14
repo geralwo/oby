@@ -366,7 +366,7 @@ static char *unescape(Arena *arena, const char *src, size_t len, size_t *out_len
 }
 
 static ASTNode *make_string_literal(Parser *p, Token t, const char *src, size_t len) {
-    ASTNode *node = ast_node_new(p->arena, AST_LITERAL, t);
+    ASTNode *node = ast_node_new(p->arena, AST_STRING_LITERAL, t);
     size_t out = 0;
     node->as.literal.value = unescape(p->arena, src, len, &out);
     node->as.literal.len = out;
@@ -385,7 +385,7 @@ static ASTNode *make_char_literal(Parser *p, Token t) {
     }
     char *digits = (char *)arena_alloc(p->arena, 8);
     snprintf(digits, 8, "%d", (int)(unsigned char)(out ? bytes[0] : 0));
-    ASTNode *node = ast_node_new(p->arena, AST_LITERAL, t);
+    ASTNode *node = ast_node_new(p->arena, AST_CHAR_LITERAL, t);
     node->as.literal.value = digits;
     node->as.literal.len = strlen(digits);
     return node;
@@ -486,7 +486,7 @@ static ASTNode *parse_primary(Parser *p) {
 
     if (t.kind == TOKEN_NUMBER || t.kind == TOKEN_FLOAT) {
         advance(p);
-        ASTNode *node = ast_node_new(p->arena, AST_LITERAL, t);
+        ASTNode *node = ast_node_new(p->arena, AST_NUMBER_LITERAL, t);
         /* The lexer validated the digit separators; drop them so everything
            downstream sees a plain number. */
         char *text = arena_strndup(p->arena, t.start, t.length);
@@ -520,7 +520,6 @@ static ASTNode *parse_primary(Parser *p) {
         advance(p);
         ASTNode *node = ast_node_new(p->arena, AST_PATH, t);
         node->as.path.parts = arena_array_new(p->arena, sizeof(PathSegment));
-        node->as.path.syms = NULL;
         node->as.path.is_global = true;
         PathSegment seg = { arena_strndup(p->arena, name.start, name.length), false, NULL, name };
         array_push(node->as.path.parts, &seg);
@@ -582,8 +581,6 @@ static ASTNode *parse_primary(Parser *p) {
         node->as.array.elements = arena_array_new(p->arena, sizeof(ASTNode *));
         node->as.array.repeat = NULL;
         node->as.array.count_expr = NULL;
-        node->as.array.count = 0;
-        node->as.array.count_const = false;
         if (!check(p, TOKEN_RIGHT_BRACKET) && !check(p, TOKEN_EOF)) {
             /* Elements are expressions, not statements: `[x = 1]` used to
                parse and then be dropped silently. */
@@ -688,7 +685,6 @@ static ASTNode *parse_postfix(Parser *p) {
             ASTNode *node = ast_node_new(p->arena, AST_CALL, p->previous);
             node->as.call.callee = left;
             node->as.call.args = arena_array_new(p->arena, sizeof(ASTNode *));
-            node->as.call.builtin = BUILTIN_NONE;
             while (!check(p, TOKEN_RIGHT_PAREN) && !check(p, TOKEN_EOF)) {
                 ASTNode *arg = parse_expr(p);
                 if (arg) array_push(node->as.call.args, &arg);

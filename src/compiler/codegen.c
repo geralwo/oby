@@ -281,12 +281,12 @@ static void gen_chain_store(Codegen *cg, Array *syms, size_t count,
 /* Evaluate `node` into a stack location and return its byte offset. The caller
    must restore `cg->next_off` afterwards. */
 static size_t gen_expr_loc(Codegen *cg, ASTNode *node, Type **out_type, bool *is_temp) {
-    if (node && node->kind == AST_PATH && node->as.path.syms &&
-        array_length(node->as.path.syms) > 0) {
-        Symbol *first = *(Symbol **)array_get(node->as.path.syms, 0);
+    if (node && node->kind == AST_PATH && node->sema.syms &&
+        array_length(node->sema.syms) > 0) {
+        Symbol *first = *(Symbol **)array_get(node->sema.syms, 0);
         if (first->kind != SYM_TYPE)
-            return gen_chain_loc(cg, node->as.path.syms,
-                                 array_length(node->as.path.syms), out_type, is_temp);
+            return gen_chain_loc(cg, node->sema.syms,
+                                 array_length(node->sema.syms), out_type, is_temp);
     }
     size_t off = reg_alloc(cg, node_size(node));
     gen_expr_to(cg, node, off);
@@ -305,8 +305,8 @@ static void gen_packed_sub_store(Codegen *cg, ASTNode *base, size_t off,
     size_t loc = gen_expr_loc(cg, base, &bt, &temp);
     emit(cg, INSTR_ABCN(OP_MOVEN, loc + off, src, 0, (int)size));
     if (temp) {
-        if (base->kind == AST_PATH && base->as.path.syms) {
-            gen_chain_store(cg, base->as.path.syms, array_length(base->as.path.syms),
+        if (base->kind == AST_PATH && base->sema.syms) {
+            gen_chain_store(cg, base->sema.syms, array_length(base->sema.syms),
                             loc, type_size(bt));
         } else if (base->kind == AST_INDEX && bt && bt->kind == TYPE_PACKED &&
                    bt->count > 0) {
@@ -328,7 +328,7 @@ static void gen_packed_sub_store(Codegen *cg, ASTNode *base, size_t off,
 /* Load the value denoted by a path. A path whose first segment is a type is a
    static reference (a global slot); otherwise it is an instance chain. */
 static void gen_path_to(Codegen *cg, ASTNode *node, size_t dest) {
-    Array *syms = node->as.path.syms;
+    Array *syms = node->sema.syms;
     size_t n = syms ? array_length(syms) : 0;
     if (n == 0) { emit(cg, INSTR_ABC(OP_LOADNIL, dest, 0, 0)); return; }
 
@@ -392,7 +392,7 @@ static void gen_array_builtin(Codegen *cg, ASTNode *node, size_t dest) {
     size_t arr = reg_alloc(cg, VSLOT);
     gen_expr_to(cg, recv, arr);   /* the array value */
 
-    switch (node->as.call.builtin) {
+    switch (node->sema.builtin) {
         case BUILTIN_ARRAY_PUSH:
             if (argc >= 1) {
                 size_t v = reg_alloc(cg, esize);
@@ -429,7 +429,7 @@ static void gen_array_builtin(Codegen *cg, ASTNode *node, size_t dest) {
 }
 
 static void gen_call_to(Codegen *cg, ASTNode *node, size_t dest) {
-    if (node->as.call.builtin != BUILTIN_NONE) {
+    if (node->sema.builtin != BUILTIN_NONE) {
         gen_array_builtin(cg, node, dest);
         return;
     }
@@ -542,19 +542,34 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
     if (!node) { emit(cg, INSTR_ABC(OP_LOADNIL, dest, 0, 0)); return; }
 
     switch (node->kind) {
-        case AST_LITERAL: {
+        case AST_NUMBER_LITERAL: {
             Value v;
             if (node->token.kind == TOKEN_FLOAT)
                 v = val_float(atof(node->as.literal.value));
-            else if (node->token.kind == TOKEN_NUMBER || node->token.kind == TOKEN_CHAR) {
+            else {
                 /* 64-bit wide: a literal above int64 range is uint64, and the
                    bits must survive. Sema has already rejected anything out of
                    range, so a parse failure here can only mean a `0` value. */
                 unsigned long long u = 0;
                 parse_int_literal(node->as.literal.value, &u);
                 v = val_int((int64_t)u);
-            } else
-                v = val_string(string_new_len(node->as.literal.value, node->as.literal.len));
+            }
+            int k = function_add_const(cg->fn, v);
+            emit(cg, INSTR_ABXN(OP_LOADK, dest, k, kind_of(node->type)));
+            break;
+        }
+
+        case AST_STRING_LITERAL: {
+            Value v = val_string(string_new_len(node->as.literal.value, node->as.literal.len));
+            int k = function_add_const(cg->fn, v);
+            emit(cg, INSTR_ABXN(OP_LOADK, dest, k, kind_of(node->type)));
+            break;
+        }
+
+        case AST_CHAR_LITERAL: {
+            unsigned long long u = 0;
+            parse_int_literal(node->as.literal.value, &u);
+            Value v = val_int((int64_t)u);
             int k = function_add_const(cg->fn, v);
             emit(cg, INSTR_ABXN(OP_LOADK, dest, k, kind_of(node->type)));
             break;
@@ -594,7 +609,7 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
                 Type *bt = NULL;
                 bool temp = false;
                 size_t loc = gen_expr_loc(cg, target, &bt, &temp);
-                size_t off = loc + (size_t)node->as.index.const_index * type_size(tt->base);
+                size_t off = loc + (size_t)node->sema.const_index * type_size(tt->base);
                 emit(cg, INSTR_ABCN(OP_MOVEN, dest, off, 0, (int)node_size(node)));
                 cg->next_off = saved;
                 break;
@@ -629,7 +644,7 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
                 /* A heap array: allocate, then append each element. */
                 Array *elems = node->as.array.elements;
                 size_t esize = type_size(t->base);
-                if (node->as.array.repeat && !node->as.array.count_const) {
+                if (node->as.array.repeat && !node->sema.count_const) {
                     /* `[expr; n]` with a runtime count: start empty and let
                        the VM append n copies of the value (it is evaluated
                        once, like the constant form). */
@@ -645,7 +660,7 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
                     reg_free(cg, isz);
                     break;
                 }
-                size_t n = node->as.array.repeat ? node->as.array.count
+                size_t n = node->as.array.repeat ? node->sema.count
                                                  : array_length(elems);
                 emit(cg, INSTR_ABC(OP_NEWARRAY, dest, (int)esize, (int)n));
                 if (node->as.array.repeat) {
@@ -880,7 +895,7 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
 
         case AST_FUNC_LITERAL: {
             Function *fn = gen_function(cg, node, "anon");
-            Array *ups = node->as.func.upvalues;
+            Array *ups = node->sema.upvalues;
             size_t nup = ups ? array_length(ups) : 0;
             if (nup == 0 || fn->up_count == 0) {
                 int k = function_add_const(cg->fn, val_func(fn));
@@ -929,7 +944,7 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
             int estimate = 0;
             for (size_t i = 0; i < n; i++) {
                 ASTNode *part = *(ASTNode **)array_get(parts, i);
-                if (part->kind == AST_LITERAL) estimate += (int)part->as.literal.len;
+                if (part->kind == AST_STRING_LITERAL) estimate += (int)part->as.literal.len;
             }
             if (estimate > 255) estimate = 255;
 
@@ -992,7 +1007,7 @@ static Function *gen_function(Codegen *cg, ASTNode *func, const char *name) {
 
     /* Captured state: give each upvalue a fixed byte range so the body (and the
        creation site) can agree on where it lives. */
-    Array *ups = func->as.func.upvalues;
+    Array *ups = func->sema.upvalues;
     size_t nup = ups ? array_length(ups) : 0;
     if (nup) {
         fn->up_off = (size_t *)malloc(sizeof(size_t) * nup);
@@ -1087,9 +1102,9 @@ static void gen_type_statics(Codegen *cg, ASTNode *body) {
                        : (field && field->kind == AST_MEMBER_ASSIGN)
                              ? field->as.member_assign.value
                              : NULL;
-        if (fv && fv->kind == AST_FUNC_LITERAL && fv->as.func.insts) {
-            for (size_t k = 0; k < array_length(fv->as.func.insts); k++) {
-                ASTNode *clone = *(ASTNode **)array_get(fv->as.func.insts, k);
+        if (fv && fv->kind == AST_FUNC_LITERAL && fv->sema.insts) {
+            for (size_t k = 0; k < array_length(fv->sema.insts); k++) {
+                ASTNode *clone = *(ASTNode **)array_get(fv->sema.insts, k);
                 if (clone && clone->sym && clone->sym->is_global)
                     gen_assign(cg, clone->sym, clone);
             }
@@ -1100,9 +1115,9 @@ static void gen_type_statics(Codegen *cg, ASTNode *body) {
 /* A generic function's declaration: one function value per instantiation, each
    stored in the instantiation's own global. */
 static void gen_func_insts(Codegen *cg, ASTNode *decl) {
-    if (!decl || !decl->as.func.insts) return;
-    for (size_t i = 0; i < array_length(decl->as.func.insts); i++) {
-        ASTNode *clone = *(ASTNode **)array_get(decl->as.func.insts, i);
+    if (!decl || !decl->sema.insts) return;
+    for (size_t i = 0; i < array_length(decl->sema.insts); i++) {
+        ASTNode *clone = *(ASTNode **)array_get(decl->sema.insts, i);
         if (clone && clone->sym && clone->sym->is_global)
             gen_assign(cg, clone->sym, clone);
     }
@@ -1152,7 +1167,7 @@ static void gen_stmt(Codegen *cg, ASTNode *node) {
                     size_t size = type_size(et);
                     size_t val = reg_alloc(cg, size);
                     gen_expr_as(cg, node->as.assign.value, val, et);
-                    size_t off = (size_t)target->as.index.const_index * size;
+                    size_t off = (size_t)target->sema.const_index * size;
                     gen_packed_sub_store(cg, target->as.index.target, off, val, size);
                     reg_free(cg, size);
                     break;
