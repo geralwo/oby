@@ -1,5 +1,6 @@
 #include <stdlib.h>
 #include <string.h>
+#include "core/alloc_stats.h"
 #include "core/array.h"
 #include "core/bytes.h"
 #include "native/native.h"
@@ -439,7 +440,9 @@ int image_run(const unsigned char *data, size_t len) {
 
     VM vm;
     vm_init(&vm, image.global_size);
+    alloc_stats_reset();
     int status = vm_run(&vm, image.entry);
+    alloc_stats_dump();
     vm_free(&vm);
     image_free(&image);
     return status;

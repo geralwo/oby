@@ -236,6 +236,21 @@ function _build_exe()
 	gcc $CFLAGS "${objs[@]}" -o "$BUILD_DIR/$BINARY_NAME"
 }
 
+# Build the allocation probe: the runtime compiled with -DOBY_ALLOC_STATS (the
+# counters live in the constructors) and linked with --wrap, so a script's
+# allocation counts and the total malloc/free counts come out together. Not
+# part of `test`; see tools/alloc_probe.c.
+function _build_alloc_probe()
+{
+	if [ ! -d "$BUILD_DIR" ]; then mkdir "$BUILD_DIR"; fi
+	_build_embed
+	gcc $CFLAGS -DOBY_ALLOC_STATS tools/alloc_probe.c \
+		$(grep -v '^src/main.c$' "$SRC_FILE") "$EMBED_SRC" \
+		-o "$BUILD_DIR/alloc_probe" \
+		-Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free
+	echo ":: built $BUILD_DIR/alloc_probe"
+}
+
 # Run one .oby test and print its result lines. Called in a subshell by the
 # pool, so the ok/FAIL lines are the result; the caller counts them.
 function _run_one_oby()
@@ -649,6 +664,9 @@ EOF
 	"test")
 		_run_tests 0
 		;;
+	"alloc-probe")
+		_build_alloc_probe
+		;;
 	"test-update")
 		_run_tests 1
 		;;
@@ -672,6 +690,7 @@ EOF
 		echo " run	- builds and runs the project and passes args"
 		echo " test	- runs tests/*.oby (*_error.oby must report errors, *_runtime_error.oby must fail at runtime, *_warning.oby must report a warning, other .oby must match tests/*.out) and tests/*.c"
 		echo " test-update	- rewrite tests/*.out golden files from current output"
+		echo " alloc-probe	- builds build/alloc_probe, the allocation counter probe"
 		echo " add	- adds a source file to the build config"
 		echo " remove	- removes a source file from the build config"
 		echo " sources  - displays source file inputs"

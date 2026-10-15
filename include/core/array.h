@@ -12,6 +12,7 @@
 /* Bit 2 is the String's constant marker, which lives in its embedded view's
    flags word (`STRING_F_CONST`, core/string.h). */
 #define ARRAY_F_READONLY  (1u << 3)  /* A borrowed buffer: elements cannot be written */
+#define ARRAY_F_SCRATCH   (1u << 4)  /* The interpolation builder: reused, never freed */
 
 /* Array structure */
 typedef struct {

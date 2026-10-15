@@ -20,9 +20,10 @@ typedef struct {
     size_t length;
     size_t hash;
     /* The `byte[]` handed out for `s.buffer`: `buffer` points at the string's
-       bytes and `flags` is 0, so the view never owns them (`ob_free` on it is
-       a no-op) and cannot grow. It is materialized with the string, so
-       `s.buffer` never allocates. */
+       bytes, `flags` marks it read-only, so the view never owns them (`ob_free`
+       on it is a no-op) and cannot grow. It is materialized with the string, so
+       `s.buffer` never allocates. `capacity` is the block's byte capacity (the
+       reader's room in a `string_alloc` result); `length` is the string's. */
     Array  view;
 } String;
 
@@ -31,6 +32,11 @@ typedef struct {
    no separate `data` pointer to free or to dangle. */
 static inline const char *string_data(const String *str) {
     return (const char *)(str + 1);
+}
+
+/* The same bytes, writable: the reader's side of `string_alloc`. */
+static inline char *string_data_mut(String *str) {
+    return (char *)(str + 1);
 }
 
 /* A String's own flags live in its embedded view's `flags` word (the struct has
@@ -50,6 +56,16 @@ static inline bool string_is_const(const String *str) {
 /* Lifecycle */
 String *string_new(const char *data);
 String *string_new_len(const char *data, size_t length);
+/* A String with room for `capacity` bytes and length 0: fill `string_data_mut`
+   and finish with `string_finalize`. The reader's side of the one-block
+   layout — no transient buffer, no copy. */
+String *string_alloc(size_t capacity);
+/* Grow a `string_alloc` result to hold `capacity` bytes. The bytes can move,
+   so re-read `string_data_mut`; the embedded view is re-pointed here. NULL on
+   failure (the original is still valid). */
+String *string_reserve(String *str, size_t capacity);
+/* Set the length and hash once `length` bytes are in `string_data_mut`. */
+void    string_finalize(String *str, size_t length);
 void    string_free(String *str);
 
 /* Basic Operations */

@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <assert.h>
 
+#include "core/alloc_stats.h"
 #include "core/array.h"
 
 void array_init(Array *arr, size_t size_of_element) {
@@ -20,6 +21,7 @@ Array *array_new(size_t size_of_element) {
     if (arr == NULL) {
         return NULL;
     }
+    OBY_ALLOC_STAT(ALLOC_ARRAY, sizeof(Array));
     array_init(arr, size_of_element);
     arr->flags |= ARRAY_F_OWNED;
     return arr;
@@ -52,6 +54,7 @@ int array_reserve(Array *arr, size_t new_capacity) {
             if (new_buffer != NULL || new_capacity == 0) {
                 arr->buffer = new_buffer;
                 arr->capacity = new_capacity;
+                OBY_ALLOC_STAT(ALLOC_ARRAY_BUF, new_capacity * arr->size_of_element);
             }
         }
         return 0;  /* Already sufficient capacity */
@@ -69,6 +72,7 @@ int array_reserve(Array *arr, size_t new_capacity) {
     
     arr->buffer = new_buffer;
     arr->capacity = new_capacity;
+    OBY_ALLOC_STAT(ALLOC_ARRAY_BUF, new_size);
     return 0;
 }
 
@@ -262,9 +266,16 @@ void array_swap(Array *arr, size_t i, size_t j) {
         return;
     }
     
-    char *temp = malloc(arr->size_of_element);
-    if (temp == NULL) {
-        return;  /* Allocation failed, but we can't return an error from void function */
+    /* Every VM value is at most 16 bytes, so the common case swaps through a
+       stack buffer; only a larger element (a packed aggregate) needs the
+       heap. */
+    char inline_temp[16];
+    char *temp = inline_temp;
+    if (arr->size_of_element > sizeof inline_temp) {
+        temp = (char *)malloc(arr->size_of_element);
+        if (temp == NULL) {
+            return;  /* Allocation failed, but we can't return an error from void function */
+        }
     }
     
     void *elem_i = (char *)arr->buffer + (i * arr->size_of_element);
@@ -274,7 +285,7 @@ void array_swap(Array *arr, size_t i, size_t j) {
     memcpy(elem_i, elem_j, arr->size_of_element);
     memcpy(elem_j, temp, arr->size_of_element);
     
-    free(temp);
+    if (temp != inline_temp) free(temp);
 }
 
 void array_iter_init(ArrayIterator *it, const Array *arr) {

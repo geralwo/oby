@@ -261,14 +261,44 @@ static Value nat_str_buf_add_any(Value *args, int argc) {
     return args[0];
 }
 
-/* str_buf_build(byte[]) -> String : copies the bytes out and frees the builder
-   (a compiler temporary, handed to this native exactly once). */
+/* The interpolation builder is compiler-owned by construction: the compiler
+   creates it, the `str_buf_add_*` natives append to it, and `str_buf_build`
+   copies the bytes out. One builder is kept here and reused across
+   interpolations, so `${...}` costs one allocation (the result String) instead
+   of three (the builder, its buffer, the result).
+
+   Only a top-level interpolation uses it — the compiler emits a fresh array
+   for a nested one (`"a${"b${c}"}d"`) — so two live interpolations never
+   share it. A run that ends mid-interpolation leaves it non-empty; the next
+   `str_buf_scratch` empties it, so there is no state to corrupt. */
+static Array *g_scratch;
+
+/* str_buf_scratch() -> byte[] : the reusable builder, emptied. */
+static Value nat_str_buf_scratch(Value *args, int argc) {
+    (void)args;
+    (void)argc;
+    if (!g_scratch) {
+        g_scratch = array_new(1);
+        if (!g_scratch) return val_null();
+        g_scratch->flags |= ARRAY_F_SCRATCH;
+    }
+    g_scratch->length = 0;
+    return val_array(g_scratch);
+}
+
+/* str_buf_build(byte[]) -> String : copies the bytes out. The compiler's
+   scratch builder is emptied and kept; a nested interpolation's fresh builder
+   is freed. */
 static Value nat_str_buf_build(Value *args, int argc) {
     (void)argc;
     if (args[0].tag != VAL_ARRAY) return val_null();
     Array *a = args[0].as.arr;
     String *s = string_new_len(a->buffer ? (const char *)a->buffer : "", a->length);
-    if (a->flags & ARRAY_F_OWNED) array_free(a);
+    if (a->flags & ARRAY_F_SCRATCH) {
+        a->length = 0;
+    } else if (a->flags & ARRAY_F_OWNED) {
+        array_free(a);
+    }
     return s ? val_string(s) : val_null();
 }
 
@@ -285,5 +315,6 @@ void strings_register_natives(void) {
     native_add("str_buf_add_uint64", nat_str_buf_add_uint64);
     native_add("str_buf_add_float", nat_str_buf_add_float);
     native_add("str_buf_add_any", nat_str_buf_add_any);
+    native_add("str_buf_scratch", nat_str_buf_scratch);
     native_add("str_buf_build", nat_str_buf_build);
 }

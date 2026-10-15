@@ -219,6 +219,11 @@ String::chomp = (String s) -> String {
 // interpolation, which is O(N²).
 // ------------------------------------------------------------------ //
 
+// Formatting straight into a buffer: the native formats into a stack buffer
+// and appends, so a number costs no intermediate String.
+str_buf_add_int = extern str_buf_add_int(byte[] buf, int64 n) -> byte[]
+str_buf_add_float = extern str_buf_add_float(byte[] buf, double x) -> byte[]
+
 StringBuilder = type {
 	byte[] bytes = []
 
@@ -238,11 +243,11 @@ StringBuilder = type {
 	}
 
 	append_int = (int64 n) {
-		append(n.to_str())
+		str_buf_add_int(bytes, n)
 	}
 
 	append_float = (double x) {
-		append(x.to_str())
+		str_buf_add_float(bytes, x)
 	}
 
 	length = () -> int {

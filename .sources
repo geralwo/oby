@@ -2,6 +2,7 @@ src/main.c
 src/util.c
 src/core/array.c
 src/core/string.c
+src/core/alloc_stats.c
 src/core/numbers.c
 src/core/object.c
 src/core/closure.c

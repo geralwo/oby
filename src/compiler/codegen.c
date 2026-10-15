@@ -49,6 +49,9 @@ typedef struct {
     /* A member default's expression reads siblings out of the object under
        construction, which is this byte offset (or NO_REG outside one). */
     size_t       default_obj_off;
+    /* How many interpolations enclose the one being generated: only a
+       top-level one may use the shared scratch builder. */
+    int          interp_depth;
 } Codegen;
 
 /* Bytes a value of `node`'s type occupies. */
@@ -946,9 +949,12 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
         case AST_INTERPOLATED_STRING: {
             /* Build the result in a byte buffer, part by part: each part is
                formatted straight into it, so nothing is allocated per part and
-               the result is one String. `str_buf_build` copies the bytes out
-               and frees the builder. The add native is chosen by the part's
-               static kind (a boxed value cannot tell a uint64 from an int64). */
+               the result is one String. A top-level interpolation builds in
+               the shared scratch builder (`str_buf_scratch`), which
+               `str_buf_build` empties instead of freeing; a nested one gets a
+               fresh array, so two live interpolations never share it. The add
+               native is chosen by the part's static kind (a boxed value cannot
+               tell a uint64 from an int64). */
             int add_str_id = native_find("str_buf_add_str");
             int add_int_id = native_find("str_buf_add_int");
             int add_uint32_id = native_find("str_buf_add_uint32");
@@ -977,7 +983,13 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
 
             size_t builder = reg_alloc(cg, VSLOT);
             reg_alloc(cg, VSLOT);                 /* reserved part slot */
-            emit(cg, INSTR_ABC(OP_NEWARRAY, builder, 1, estimate));
+            if (cg->interp_depth == 0) {
+                int scratch_id = native_find("str_buf_scratch");
+                emit(cg, INSTR_ABC(OP_CALLNATIVE, builder, scratch_id, 0));
+            } else {
+                emit(cg, INSTR_ABC(OP_NEWARRAY, builder, 1, estimate));
+            }
+            cg->interp_depth++;
             for (size_t i = 0; i < n; i++) {
                 ASTNode *part = *(ASTNode **)array_get(parts, i);
                 int k = kind_of(part->type);
@@ -999,6 +1011,7 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
                 }
                 emit(cg, INSTR_ABC(OP_CALLNATIVE, builder, add, 2));
             }
+            cg->interp_depth--;
             emit(cg, INSTR_ABC(OP_CALLNATIVE, builder, build_id, 1));
             if (builder != dest) emit(cg, INSTR_ABC(OP_MOVE, dest, builder, 0));
             reg_free(cg, 2 * VSLOT);

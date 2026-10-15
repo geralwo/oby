@@ -4,6 +4,7 @@
 #include "vm/vm.h"
 #include "vm/opcode.h"
 #include "native/native.h"
+#include "core/alloc_stats.h"
 #include "core/array.h"
 #include "core/object.h"
 
@@ -963,6 +964,7 @@ int vm_run(VM *vm, Function *program) {
                 int bx = (int)OP_B(ins);
                 int c = (int)OP_C(ins);
                 Value *args = (Value *)(vm->stack + f->base + a);
+                OBY_ALLOC_NATIVE();
                 R(a) = native_call(bx, args, c);
                 break;
             }

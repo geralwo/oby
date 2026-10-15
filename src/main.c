@@ -8,6 +8,7 @@
 
 #include "cli.h"
 #include "util.h"
+#include "core/alloc_stats.h"
 #include "core/bundle.h"
 #include "core/os.h"
 #include "core/stack.h"
@@ -49,7 +50,9 @@ static int compile_source(const char *label, char *source, CliMode mode) {
         CompiledProgram *prog = codegen_run(&fe.sema, &fe.arena);
         VM vm;
         vm_init(&vm, prog->global_size);
+        alloc_stats_reset();
         status = vm_run(&vm, prog->main);
+        alloc_stats_dump();
         vm_free(&vm);
         compiled_program_free(prog);
     }

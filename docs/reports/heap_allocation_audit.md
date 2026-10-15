@@ -144,23 +144,33 @@ These are not C sites; they are the operations the standard library performs at 
 
 ## 4. Per-operation cost, end to end
 
-| Script | Runtime allocations (peak) |
-|---|---|
-| `a = b + 1` (ints), `if`, `while`, packed types, `vec3i`, member access | **0** |
-| function call (non-capturing) | **0** (frame is static) |
-| `"a" + "b"` | 1 |
-| `"${x}"` | 3 (2 freed) |
-| `[]` empty literal | 1 |
-| `[1, 2, 3]` | 2 |
-| `l.push(x)` | 0 amortized, 1 on growth |
-| `{}` object | 2 |
-| capturing `() -> ...` literal | 1–2 per evaluation |
-| `i.to_str()` | 1 |
-| `s.slice(0, n)` | 1 |
-| `io::read_line(f)` | 2+ (1 freed) |
-| `io::exists(p)` | 1 (freed) — should be 0 |
-| `print(s)` | 0 |
-| `term_move_to(x, y)` | 0 |
+Measured 2026-10-15 with `tools/alloc_probe.c` (`./compile.sh alloc-probe`),
+1000 iterations per script (`build/probe/p_*.oby`), divided by the iteration
+count. "Allocations" counts allocator calls; the compile-time phases are
+excluded (the probe resets the counters before `vm_run`). The one per-run
+allocation not listed is the VM stack's first growth (1 `realloc`).
+
+This is the **baseline**: Phase 1 of `plans/runtime_memory.md` has since
+removed the transient rows (`io::exists` → 0, the read paths → 1, `${...}` →
+1); that plan records the current numbers.
+
+| Script | Runtime allocations (peak) | Measured |
+|---|---|---|
+| `a = b + 1` (ints), `if`, `while`, packed types, `vec3i`, member access | **0** | 0 |
+| function call (non-capturing) | **0** (frame is static) | 0 |
+| `"a" + "b"` | 1 | 1 string |
+| `"${x}"` | 3 (2 freed) | 1 string + 1 array + 1 array_buf, 2 freed |
+| `[]` empty literal | 1 | 1 array |
+| `[1, 2, 3]` | 2 | 1 array + 1 array_buf |
+| `l.push(x)` | 0 amortized, 1 on growth | 1 array + 9 array_buf per 1000 pushes |
+| `{}` object | 2 | 1 `malloc` + 1 `calloc` |
+| capturing `() -> ...` literal | 1–2 per evaluation | 2 (struct + captures) |
+| `i.to_str()` | 1 | 1 string |
+| `s.slice(0, n)` | 1 | 1 string |
+| `io::read_line(f)` | 2+ (1 freed) | 1 string + 1 transient, 1 freed |
+| `io::exists(p)` | 1 (freed) — should be 0 | 1 transient, freed |
+| `print(s)` | 0 | 0 |
+| `term_move_to(x, y)` | 0 | 0 |
 
 ---
 

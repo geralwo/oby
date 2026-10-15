@@ -200,26 +200,31 @@ static void *array_bytes(const Value *v) {
     return arr ? arr->buffer : NULL;
 }
 
-/* A NUL-terminated copy of a String argument, or NULL. */
-static char *path_copy(const Value *v) {
-    if (v->tag != VAL_STRING) return NULL;
-    const String *s = v->as.str;
-    char *p = (char *)malloc(s->length + 1);
-    if (!p) return NULL;
-    memcpy(p, string_data(s), s->length);
-    p[s->length] = '\0';
-    return p;
+/* The path argument's bytes. `string_data` is already NUL-terminated and the
+   syscalls never write to it, so there is nothing to copy; a null String (the
+   type allows it) has no bytes, which the callers treat as a failure. */
+static const char *path_arg(const Value *v) {
+    return (v->tag == VAL_STRING) ? string_data(v->as.str) : NULL;
 }
 
-/* Append to a growable buffer; returns 0 on success. */
-static int buf_append(char **buf, size_t *len, size_t *cap, const void *src, size_t n) {
+/* Append to a line buffer that starts on the stack: the first growth moves it
+   to the heap (`*heap` says whether `*buf` is already heap memory). */
+static int line_append(char **buf, size_t *len, size_t *cap, int *heap,
+                       const void *src, size_t n) {
     if (*len + n > *cap) {
-        size_t cap2 = *cap;
+        size_t cap2 = *cap ? *cap : 128;
         while (cap2 < *len + n) cap2 *= 2;
-        char *p = (char *)realloc(*buf, cap2);
+        char *p;
+        if (*heap) {
+            p = (char *)realloc(*buf, cap2);
+        } else {
+            p = (char *)malloc(cap2);
+            if (p) memcpy(p, *buf, *len);
+        }
         if (!p) return -1;
         *buf = p;
         *cap = cap2;
+        *heap = 1;
     }
     memcpy(*buf + *len, src, n);
     *len += n;
@@ -338,16 +343,16 @@ static Value nat_read_string(Value *args, int argc) {
     int64_t want = args[1].as.i;
     if (want < 0) return val_null();
     size_t count = (size_t)want;
-    char *buf = (char *)malloc(count ? count : 1);
-    if (!buf) return val_null();
-    ssize_t got = read_new(fd, buf, count);
+    /* Read straight into the result: the String's own bytes are the buffer. */
+    String *s = string_alloc(count);
+    if (!s) return val_null();
+    ssize_t got = read_new(fd, string_data_mut(s), count);
     if (got < 0) {
-        free(buf);
+        string_free(s);
         return io_fail_null();
     }
-    String *s = string_new_len(buf, (size_t)got);
-    free(buf);
-    return s ? val_string(s) : val_null();
+    string_finalize(s, (size_t)got);
+    return val_string(s);
 }
 
 /* io_read_bytes(int fd, int count) -> byte[] : fill a fresh byte[]; null at
@@ -382,9 +387,13 @@ static Value nat_read_line(Value *args, int argc) {
     (void)argc;
     int fd = (int)args[0].as.i;
     ReadBuf *rb = readbuf_get(fd);
-    size_t cap = 128, len = 0;
-    char *line = (char *)malloc(cap);
-    if (!line) return val_null();
+
+    /* Most lines are short: scan into a stack buffer, and only a longer line
+       moves to the heap. */
+    char stack_buf[512];
+    char *line = stack_buf;
+    size_t cap = sizeof stack_buf, len = 0;
+    int heap = 0;
 
     int eof = 0;
     for (;;) {
@@ -392,7 +401,7 @@ static Value nat_read_line(Value *args, int argc) {
             if (readbuf_avail(rb) == 0) {
                 ssize_t n = readbuf_fill(rb);
                 if (n < 0) {
-                    free(line);
+                    if (heap) free(line);
                     return io_fail_null();
                 }
                 if (n == 0) {
@@ -404,8 +413,8 @@ static Value nat_read_line(Value *args, int argc) {
             while (i < rb->len && rb->buf[i] != '\n') i++;
             size_t take = i - rb->pos;
             if (i < rb->len) take++;   /* the newline is part of the line */
-            if (buf_append(&line, &len, &cap, rb->buf + rb->pos, take) != 0) {
-                free(line);
+            if (line_append(&line, &len, &cap, &heap, rb->buf + rb->pos, take) != 0) {
+                if (heap) free(line);
                 return val_null();
             }
             rb->pos = (i < rb->len) ? i + 1 : i;
@@ -415,26 +424,26 @@ static Value nat_read_line(Value *args, int argc) {
             char c;
             ssize_t n = read(fd, &c, 1);
             if (n < 0) {
-                free(line);
+                if (heap) free(line);
                 return io_fail_null();
             }
             if (n == 0) {
                 eof = 1;
                 break;
             }
-            if (buf_append(&line, &len, &cap, &c, 1) != 0) {
-                free(line);
+            if (line_append(&line, &len, &cap, &heap, &c, 1) != 0) {
+                if (heap) free(line);
                 return val_null();
             }
             if (c == '\n') break;
         }
     }
     if (len == 0 && eof) {
-        free(line);
+        if (heap) free(line);
         return val_null();
     }
     String *s = string_new_len(line, len);
-    free(line);
+    if (heap) free(line);
     return s ? val_string(s) : val_null();
 }
 
@@ -458,35 +467,49 @@ static Value nat_read_char(Value *args, int argc) {
 static Value nat_read_all(Value *args, int argc) {
     (void)argc;
     int fd = (int)args[0].as.i;
-    size_t cap = 4096, len = 0;
-    char *buf = (char *)malloc(cap);
-    if (!buf) return val_null();
 
+    /* A regular file's remaining size is known, so the result is sized exactly
+       and read into; a pipe or terminal has no size, so it starts at 4 KB and
+       grows. */
     ReadBuf *rb = readbuf_find(fd);
-    if (rb && readbuf_avail(rb) > 0) {
-        if (buf_append(&buf, &len, &cap, rb->buf + rb->pos, readbuf_avail(rb)) != 0) {
-            free(buf);
-            return val_null();
+    size_t buffered = rb ? readbuf_avail(rb) : 0;
+    size_t cap = 4096;
+    int exact = 0;
+    struct stat st;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+        off_t pos = lseek(fd, 0, SEEK_CUR);
+        if (pos >= 0 && st.st_size >= pos) {
+            cap = (size_t)(st.st_size - pos) + buffered;
+            exact = 1;
         }
+    }
+
+    String *s = string_alloc(cap);
+    if (!s) return val_null();
+    size_t len = 0;
+
+    if (buffered > 0) {
+        memcpy(string_data_mut(s), rb->buf + rb->pos, buffered);
+        len = buffered;
         rb->pos = rb->len;
     }
     for (;;) {
         if (len == cap) {
-            char *p = (char *)realloc(buf, cap * 2);
+            if (exact) break;   /* a regular file: that was all of it */
+            String *p = string_reserve(s, cap ? cap * 2 : 4096);
             if (!p) {
-                free(buf);
+                string_free(s);
                 return val_null();
             }
-            buf = p;
-            cap *= 2;
+            s = p;
+            cap = cap ? cap * 2 : 4096;
         }
-        ssize_t n = read(fd, buf + len, cap - len);
+        ssize_t n = read(fd, string_data_mut(s) + len, cap - len);
         if (n <= 0) break;
         len += (size_t)n;
     }
-    String *s = string_new_len(buf, len);
-    free(buf);
-    return s ? val_string(s) : val_null();
+    string_finalize(s, len);
+    return val_string(s);
 }
 
 /* ------------------------------------------------------------------ */
@@ -513,7 +536,7 @@ static Value nat_write(Value *args, int argc) {
 /* io_open(String path, io::Open flags) -> int : open(2) with the flag bits. */
 static Value nat_open(Value *args, int argc) {
     (void)argc;
-    char *path = path_copy(&args[0]);
+    const char *path = path_arg(&args[0]);
     if (!path) return val_int(-1);
     int64_t flags = args[1].as.i;
     int access = (int)(flags & OBY_OPEN_ACCESS_MASK);
@@ -525,7 +548,6 @@ static Value nat_open(Value *args, int argc) {
     if (flags & OBY_OPEN_APPEND) oflags |= O_APPEND;
     if (flags & OBY_OPEN_EXCL) oflags |= O_EXCL;
     int fd = open(path, oflags, 0644);
-    free(path);
     if (fd < 0) return io_fail();
     return val_int((int64_t)fd);
 }
@@ -579,11 +601,10 @@ static Value nat_is_tty(Value *args, int argc) {
 /* io_size(String path) -> int64 : stat; -1 on failure. */
 static Value nat_size(Value *args, int argc) {
     (void)argc;
-    char *path = path_copy(&args[0]);
+    const char *path = path_arg(&args[0]);
     if (!path) return val_int(-1);
     struct stat st;
     int r = stat(path, &st);
-    free(path);
     if (r != 0) return io_fail();
     return val_int((int64_t)st.st_size);
 }
@@ -599,31 +620,26 @@ static Value nat_fd_size(Value *args, int argc) {
 /* io_exists(String path) -> int */
 static Value nat_exists(Value *args, int argc) {
     (void)argc;
-    char *path = path_copy(&args[0]);
+    const char *path = path_arg(&args[0]);
     if (!path) return val_int(0);
-    int r = access(path, F_OK) == 0;
-    free(path);
-    return val_int(r);
+    return val_int(access(path, F_OK) == 0);
 }
 
 /* io_is_dir(String path) -> int */
 static Value nat_is_dir(Value *args, int argc) {
     (void)argc;
-    char *path = path_copy(&args[0]);
+    const char *path = path_arg(&args[0]);
     if (!path) return val_int(0);
     struct stat st;
-    int r = stat(path, &st) == 0 && S_ISDIR(st.st_mode);
-    free(path);
-    return val_int(r);
+    return val_int(stat(path, &st) == 0 && S_ISDIR(st.st_mode));
 }
 
 /* io_remove(String path) -> int : unlink(2). */
 static Value nat_remove(Value *args, int argc) {
     (void)argc;
-    char *path = path_copy(&args[0]);
+    const char *path = path_arg(&args[0]);
     if (!path) return val_int(-1);
     int r = unlink(path);
-    free(path);
     if (r != 0) return io_fail();
     return val_int(0);
 }
@@ -631,16 +647,10 @@ static Value nat_remove(Value *args, int argc) {
 /* io_rename(String from, String to) -> int */
 static Value nat_rename(Value *args, int argc) {
     (void)argc;
-    char *from = path_copy(&args[0]);
-    char *to = path_copy(&args[1]);
-    if (!from || !to) {
-        free(from);
-        free(to);
-        return val_int(-1);
-    }
+    const char *from = path_arg(&args[0]);
+    const char *to = path_arg(&args[1]);
+    if (!from || !to) return val_int(-1);
     int r = rename(from, to);
-    free(from);
-    free(to);
     if (r != 0) return io_fail();
     return val_int(0);
 }
@@ -648,10 +658,9 @@ static Value nat_rename(Value *args, int argc) {
 /* io_mkdir(String path) -> int : one directory, mode 0755. */
 static Value nat_mkdir(Value *args, int argc) {
     (void)argc;
-    char *path = path_copy(&args[0]);
+    const char *path = path_arg(&args[0]);
     if (!path) return val_int(-1);
     int r = mkdir(path, 0755);
-    free(path);
     if (r != 0) return io_fail();
     return val_int(0);
 }
@@ -659,10 +668,9 @@ static Value nat_mkdir(Value *args, int argc) {
 /* io_rmdir(String path) -> int : removes an empty directory. */
 static Value nat_rmdir(Value *args, int argc) {
     (void)argc;
-    char *path = path_copy(&args[0]);
+    const char *path = path_arg(&args[0]);
     if (!path) return val_int(-1);
     int r = rmdir(path);
-    free(path);
     if (r != 0) return io_fail();
     return val_int(0);
 }
@@ -671,10 +679,9 @@ static Value nat_rmdir(Value *args, int argc) {
    in readdir order; null when the directory cannot be opened. */
 static Value nat_read_dir(Value *args, int argc) {
     (void)argc;
-    char *path = path_copy(&args[0]);
+    const char *path = path_arg(&args[0]);
     if (!path) return val_null();
     DIR *d = opendir(path);
-    free(path);
     if (!d) return io_fail_null();
 
     Array *out = array_new(sizeof(Value));
@@ -682,6 +689,9 @@ static Value nat_read_dir(Value *args, int argc) {
         closedir(d);
         return val_null();
     }
+    /* A modest reserve: the count is unknown up front, but most directories
+       are small, so this skips the first few growth reallocs. */
+    array_reserve(out, 8);
     struct dirent *e;
     while ((e = readdir(d)) != NULL) {
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
@@ -705,6 +715,8 @@ static Value nat_args(Value *args, int argc) {
     (void)argc;
     Array *out = array_new(sizeof(Value));
     if (!out) return val_null();
+    /* The count is known: reserve it, so the pushes never grow. */
+    array_reserve(out, (size_t)os_args_count());
     for (int i = 0; i < os_args_count(); i++) {
         const char *value = os_arg(i);
         if (!value) continue;
@@ -739,10 +751,9 @@ static Value nat_cwd(Value *args, int argc) {
    not set (an empty value is ""). */
 static Value nat_getenv(Value *args, int argc) {
     (void)argc;
-    char *name = path_copy(&args[0]);
+    const char *name = path_arg(&args[0]);
     if (!name) return val_null();
     char *v = getenv(name);
-    free(name);
     if (!v) return val_null();
     String *s = string_new(v);
     return s ? val_string(s) : val_null();
