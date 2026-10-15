@@ -621,6 +621,18 @@ static Type *resolve_type_node(Sema *s, ASTNode *node, Scope *scope) {
     return s->types.unknown;
 }
 
+/* The member's declaration position in `owner`'s member scope, or -1.
+   `scope_define` appends, so the position is declaration order — the order the
+   fields are initialised in. */
+static int member_index(Type *owner, Symbol *member) {
+    if (!owner || !owner->members || !member) return -1;
+    Array *syms = owner->members->symbols;
+    for (size_t i = 0; syms && i < array_length(syms); i++) {
+        if (*(Symbol **)array_get(syms, i) == member) return (int)i;
+    }
+    return -1;
+}
+
 static Type *resolve_path(Sema *s, ASTNode *node, Scope *scope, bool type_pos) {
     Array *parts = node->as.path.parts;
     size_t n = array_length(parts);
@@ -713,13 +725,23 @@ static Type *resolve_path(Sema *s, ASTNode *node, Scope *scope, bool type_pos) {
         return s->types.unknown;
     }
     array_push(node->sema.syms, &sym);
-    /* An instance member's declared value is evaluated at construction time,
-       where there is no instance to read a sibling from yet. */
+    /* A member's initializer is evaluated while the object is being built, so
+       it can read a sibling only when that one already has its value: members
+       are built in declaration order. Reading itself, or a later member, would
+       read a field that was not initialised yet. */
     if (s->in_default > 0 && sym->kind == SYM_MEMBER && !sym->is_static) {
-        sema_error(s, node->token,
-                   "a member default cannot read another member ('%s')", first->name);
-        node->type = s->types.unknown;
-        return s->types.unknown;
+        int at = member_index(s->cur_owner, sym);
+        int self = member_index(s->cur_owner, s->default_member);
+        if (self < 0 || at < 0 || at >= self) {
+            sema_error(s, node->token,
+                       self >= 0 && at == self
+                           ? "a member default cannot read itself ('%s')"
+                           : "'%s' is declared after this member; a default can only "
+                             "read members declared before it",
+                       first->name);
+            node->type = s->types.unknown;
+            return s->types.unknown;
+        }
     }
     note_capture(s, sym);
 
@@ -2793,9 +2815,12 @@ static void check_table(Sema *s, ASTNode *table, Type *owner, Scope *scope) {
         if (field->sym && field->sym->is_generic) continue;   /* checked per call */
         if (field->kind == AST_ASSIGN) {
             Type *expect = field->sym ? field->sym->type : NULL;
+            Symbol *saved_member = s->default_member;
             s->in_default++;
+            s->default_member = field->sym;
             Type *vt = check_expr_as(s, field->as.assign.value, field_scope, expect);
             s->in_default--;
+            s->default_member = saved_member;
             if (!field->type) field->type = vt;
             /* An inferred member's type comes from this value; `null` cannot
                supply one (a coerced literal's member is already typed). */
@@ -2807,9 +2832,12 @@ static void check_table(Sema *s, ASTNode *table, Type *owner, Scope *scope) {
         } else if (field->kind == AST_BIND) {
             /* `Type name = value`: the declared type is the authority. */
             Type *declared = field->sym ? field->sym->type : NULL;
+            Symbol *saved_member = s->default_member;
             s->in_default++;
+            s->default_member = field->sym;
             Type *vt = check_expr_as(s, field->as.bind.value, field_scope, declared);
             s->in_default--;
+            s->default_member = saved_member;
             if (declared && !assignable(s, declared, vt)) {
                 char want[64], got[64];
                 type_str(declared, want, sizeof(want));
@@ -4496,6 +4524,7 @@ void sema_init(Sema *s, Arena *arena, Diagnostics *diag) {
     s->loop_depth = 0;
     s->allow_local = 0;
     s->in_default = 0;
+    s->default_member = NULL;
     s->cur_func = 0;
     s->func_seq = 0;
     s->func_stack = arena_array_new(s->arena, sizeof(ASTNode *));

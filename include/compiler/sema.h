@@ -49,6 +49,7 @@ typedef struct {
     Array *func_stack;      /* Array of ASTNode* (function literals being checked, innermost last) */
     int allow_local;        /* >0 while a `local` is permitted even outside a function */
     int in_default;         /* >0 while checking an instance member's initializer */
+    Symbol *default_member;  /* the member whose initializer is being checked, or NULL */
     Scope *field_enclosing; /* scope around a `{}` literal whose members shadow it */
     Type *cur_owner;        /* type whose member function body is being checked */
     Symbol *cur_receiver;   /* that method's receiver parameter, or NULL */

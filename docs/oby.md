@@ -323,8 +323,14 @@ f({ name = "x" })           // a `test` argument
 - A member may be defaulted to `null` on purpose (`String s = null`); reading
   through it is then a runtime error. Nothing else can leave a *reference* member
   unset.
-- A default is evaluated on its own: it may not read a **sibling member**
-  (`b = a + 1`), since those values are being built at the same time.
+- A default may read a **sibling member declared before it** (`b = a + 1`), because
+  the object is built in declaration order: an earlier member already has its
+  value when a later default runs. Reading the member itself or one declared
+  after it is an error (`a member default cannot read itself ('c')`, `'e' is
+  declared after this member; a default can only read members declared before
+  it`). A `{}` literal follows the same order: a member the literal writes takes
+  its value where it is declared, so a later default sees it and a written member
+  can read an earlier one (`Box z = { b = a + 100 }`).
 - A `::name = value` entry in a type body is a **static** — initialized once, not
   per construction — and one inside a `{}` literal refers to a **static** of the
   target.

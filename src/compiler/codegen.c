@@ -46,6 +46,9 @@ typedef struct {
     Array       *loops;      /* Array of LoopEntry (innermost last) */
     Array       *caps;       /* Array of Symbol*: the current function's upvalues */
     Array       *fn_cache;   /* Array of FnCacheEntry: literal -> compiled function */
+    /* A member default's expression reads siblings out of the object under
+       construction, which is this byte offset (or NO_REG outside one). */
+    size_t       default_obj_off;
 } Codegen;
 
 /* Bytes a value of `node`'s type occupies. */
@@ -54,13 +57,18 @@ static size_t node_size(ASTNode *node) {
 }
 
 /* True when a `{}` literal writes `m` itself (so its default must not run). */
-static bool table_writes_member(ASTNode *table, Symbol *m) {
+/* The value a `{}` literal writes for `m`, or NULL when it leaves `m` to its
+   declared default. */
+static ASTNode *table_field_value(ASTNode *table, Symbol *m) {
     Array *fields = table->as.table.fields;
     for (size_t i = 0; i < array_length(fields); i++) {
         ASTNode *f = *(ASTNode **)array_get(fields, i);
-        if (f && f->sym == m) return true;
+        if (f && f->sym == m) {
+            if (f->kind == AST_BIND) return f->as.bind.value;
+            if (f->kind == AST_ASSIGN) return f->as.assign.value;
+        }
     }
-    return false;
+    return NULL;
 }
 
 /* True if `t` is the contextual keyword `kw`. */
@@ -208,6 +216,19 @@ static size_t gen_chain_loc(Codegen *cg, Array *syms, size_t count,
                 return off;
             }
         }
+        /* A member read with no receiver has one only in a member default:
+           the object under construction. Its fields are already laid out, so
+           the read is a field load. (A packed type's body holds index aliases,
+           not defaults, so the object here is never packed.) */
+        if (first->kind == SYM_MEMBER && !first->is_global &&
+            cg->default_obj_off != NO_REG) {
+            size_t off = reg_alloc(cg, type_size(cur_type));
+            emit(cg, INSTR_ABCN(OP_GETFIELD, off, cg->default_obj_off, first->slot,
+                                (int)type_size(cur_type)));
+            if (out_type) *out_type = cur_type;
+            if (is_temp) *is_temp = true;
+            return off;
+        }
         size_t off = reg_alloc(cg, type_size(cur_type));
         gen_symbol_to(cg, first, off);
         if (out_type) *out_type = cur_type;
@@ -334,6 +355,16 @@ static void gen_path_to(Codegen *cg, ASTNode *node, size_t dest) {
 
     Symbol *first = *(Symbol **)array_get(syms, 0);
     Symbol *last = *(Symbol **)array_get(syms, n - 1);
+
+    /* A member read with no receiver has one in a member default: the object
+       under construction, whose fields are already laid out (see
+       `gen_chain_loc`). */
+    if (n == 1 && first->kind == SYM_MEMBER && !first->is_global &&
+        cg->default_obj_off != NO_REG) {
+        emit(cg, INSTR_ABCN(OP_GETFIELD, dest, cg->default_obj_off, first->slot,
+                            (int)type_size(first->type)));
+        return;
+    }
 
     /* A path that begins at a type (`T::m`), or that ends at a static, a
        constant or an enum item (`v::static_fn`, `ns::Enum::ITEM`), names
@@ -854,31 +885,27 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
             size_t fields_n = t ? t->size : 0;
             emit(cg, INSTR_ABX(OP_NEWOBJ, dest, (int)fields_n));
             Array *fields = node->as.table.fields;
-            for (size_t i = 0; i < array_length(fields); i++) {
-                ASTNode *field = *(ASTNode **)array_get(fields, i);
-                if (!field || (field->kind != AST_ASSIGN && field->kind != AST_BIND)) continue;
-                Symbol *m = field->sym;
-                if (!m) continue;
-                ASTNode *value = (field->kind == AST_BIND) ? field->as.bind.value
-                                                          : field->as.assign.value;
-                Type *ft = m->type;
-                size_t v = reg_alloc(cg, type_size(ft));
-                gen_expr_as(cg, value, v, ft);
-                emit(cg, INSTR_ABCN(OP_SETFIELD, dest, m->slot, v, (int)type_size(ft)));
-                reg_free(cg, type_size(ft));
-            }
-            /* Members the literal omits start at their declared default. A
-               tagged default (`s = ""`, `xs = [0; 16]`) allocates a fresh value
-               per construction, so no two instances share one. */
+
+            /* The object is built in declaration order: each member takes the
+               value the literal writes for it, else its declared default.
+               A default may read a member declared before it (`check_table`
+               enforces that), whose value is stored by the time it runs. A
+               tagged default (`s = ""`, `xs = [0; 16]`) allocates a fresh
+               value per construction, so no two instances share one. */
             if (t && t->members) {
                 Array *ms = t->members->symbols;
                 for (size_t i = 0; i < array_length(ms); i++) {
                     Symbol *m = *(Symbol **)array_get(ms, i);
-                    if (!m || m->is_static || m->kind == SYM_TYPE || !m->init) continue;
-                    if (table_writes_member(node, m)) continue;
+                    if (!m || m->is_static || m->kind == SYM_TYPE) continue;
+                    ASTNode *value = table_field_value(node, m);
+                    if (!value) value = m->init;   /* nothing to start it with */
+                    if (!value) continue;
                     size_t sz = type_size(m->type);
                     size_t v = reg_alloc(cg, sz);
-                    gen_expr_as(cg, m->init, v, m->type);
+                    size_t saved_obj = cg->default_obj_off;
+                    cg->default_obj_off = dest;
+                    gen_expr_as(cg, value, v, m->type);
+                    cg->default_obj_off = saved_obj;
                     emit(cg, INSTR_ABCN(OP_SETFIELD, dest, m->slot, v, (int)sz));
                     reg_free(cg, sz);
                 }
@@ -1032,6 +1059,7 @@ static Function *gen_function(Codegen *cg, ASTNode *func, const char *name) {
     size_t saved_locals = array_length(cg->locals);
     size_t saved_base = cg->locals_base;
     Array *saved_caps = cg->caps;
+    size_t saved_obj = cg->default_obj_off;
 
     cg->fn = fn;
     cg->caps = ups;
@@ -1039,6 +1067,9 @@ static Function *gen_function(Codegen *cg, ASTNode *func, const char *name) {
     cg->ret_type = (func->type && func->type->kind == TYPE_FUNC) ? func->type->ret : NULL;
     cg->next_off = 0;
     cg->frame_size = 0;
+    /* The object under construction belongs to the enclosing frame's
+       registers, which this body cannot address. */
+    cg->default_obj_off = NO_REG;
 
     Array *params = func->as.func.params;
     int nparams = (int)array_length(params);
@@ -1059,6 +1090,7 @@ static Function *gen_function(Codegen *cg, ASTNode *func, const char *name) {
     cg->locals_base = saved_base;
     cg->next_off = saved_next;
     cg->frame_size = saved_frame;
+    cg->default_obj_off = saved_obj;
     while (array_length(cg->locals) > saved_locals) array_pop(cg->locals, NULL);
 
     return fn;
@@ -1513,6 +1545,7 @@ CompiledProgram *codegen_run(Sema *sema, Arena *arena) {
     cg.functions = array_new(sizeof(Function *));
     cg.locals = array_new(sizeof(Local));
     cg.locals_base = 0;
+    cg.default_obj_off = NO_REG;
     cg.loops = array_new(sizeof(LoopEntry));
     cg.caps = NULL;
     cg.fn_cache = array_new(sizeof(FnCacheEntry));
