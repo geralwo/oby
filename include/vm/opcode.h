@@ -38,8 +38,9 @@ typedef enum {
    (a local's register), the frame pool's, or the frame arena's. */
 typedef enum {
     OWN_DURABLE = 0,    /* plain heap: the script owns it, nothing reclaims it */
-    OWN_POOLED  = 1,    /* heap, with a frame pool entry */
+    OWN_POOLED  = 1,    /* heap, with a frame pool entry (a temporary) */
     OWN_ARENA   = 2,    /* the frame arena: reclaimed by its reset */
+    OWN_LOCAL   = 3,    /* heap, with a frame pool entry (a local's value) */
 } OwnKind;
 
 typedef enum {
@@ -103,6 +104,8 @@ typedef enum {
     OP_CLOSURE,     /* A B C N: R[A] = closure(consts[B].fn), captures from R[C..];
                        N = pool */
     OP_PROMOTE,     /* A    : clear the pooled bit of the tagged value at R[A] */
+    OP_RELEASE,     /* A    : the value at R[A] is being dropped: if the frame
+                       owns it, reclaim it now */
     OP_COLLECT,     /*      : reclaim the current frame's pooled values */
     OP_COUNT
 } OpCode;

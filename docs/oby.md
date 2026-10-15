@@ -1140,10 +1140,13 @@ allocated (numbers, functions) are ignored, and so is a string constant (a
 literal): the program owns it, not the script. A view such as `s.buffer` is
 owned by its string and is not freed.
 
-A value the script never stored anywhere — an unnamed temporary, like the result
-of `"${x}"` or `s.trim()` — is reclaimed by the VM itself at the next loop head
-or return (the frame pool, `docs/vm.md` §3). Freeing one by hand is allowed and
-is applied at that same point.
+A value the script never stored anywhere is reclaimed by the VM itself: an
+unnamed temporary (the result of `"${x}"` or `s.trim()`) at the next loop head
+or return, and a `local`'s value at the frame's end — or as soon as the local
+is overwritten. A value that escapes (stored in a global, a field, an array
+element, a closure, or returned) is the script's, exactly as before: free it,
+or leak it. Freeing a frame-owned value by hand is allowed and is applied at
+that same point.
 
 `args()` is the command line as the process saw it: `args()[0]` is how the binary
 was invoked — `./build/oby`, or the executable itself when the program is bundled

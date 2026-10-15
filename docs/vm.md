@@ -115,6 +115,7 @@ operand from `B+C`; `OP_SBX` sign-extends it for jumps.
 | `GETUPVAL` | `A B C` | copy `C` bytes from the current closure's upvalue `B` to `R[A]` |
 | `CLOSURE` | `A B C N` | `R[A] = closure(K[B].fn)`, captures copied from `R[C..]`; `N` = ownership |
 | `PROMOTE` | `A` | the tagged value at `R[A]` is script-owned now (see §3) |
+| `RELEASE` | `A` | a store is about to overwrite `R[A]`: demote a frame-owned value to a temporary |
 | `COLLECT` | — | reclaim the current frame's pooled values (see §3) |
 
 `R(i)` denotes the bytes at `stack + base + i`. Tagged operations read those
@@ -171,23 +172,36 @@ The stack starts at `VM_STACK_INIT` (4096 bytes) and doubles as needed; at most
 ### The frame pool
 
 A heap value created into a *temporary* register is **frame-owned**: the VM
-appends it to the frame pool (`VM.pool`), a stack of `Obj *` with a per-frame
+appends it to the frame pool (`VM.pool`), a stack of entries with a per-frame
 watermark (`Frame.pool_base`). A durable store — a global, a field, an array
-element, a closure capture, a local, or a returned value — **promotes** it
+element, a closure capture, or a returned value — **promotes** it
 (`OBJ_F_PROMOTED`), and a collect frees every entry above the frame's watermark
 that no store promoted.
 
-- **Creation sites** carry the pool flag in `N` (`NEWARRAY`, `NEWOBJ`,
-  `CLOSURE`, `CALLNATIVE`); codegen sets it only when the destination is not a
-  local's own register. A native result that pointer-equals an argument is never
-  pooled — `CALLNATIVE`'s `C` is the argument block size, the guard's bound.
+An entry has a **kind**:
+
+- `POOL_TEMP` — a temporary's value. A loop head reclaims it (the loop head
+dominates the back-edge and every `continue`), and so does a return.
+- `POOL_LOCAL` — a `local`'s value, created into the local's own register. It
+  outlives a loop, so a loop head keeps it; the frame's end reclaims it, and so
+  does the store that overwrites it (`RELEASE`, which *demotes* the old value to
+  a temporary rather than freeing it — an accumulator reads it while the new
+  value is computed).
+
+A local declared inside a loop body stays script-owned: a store may overwrite
+it every pass, and the slot's old value cannot be told from a dead temporary's.
+
+- **Creation sites** carry the ownership in `N` (`NEWARRAY`, `NEWOBJ`,
+  `CLOSURE`, `CALLNATIVE`); codegen decides from the consumer and the
+  destination (see "The frame arena" below). A native result that
+  pointer-equals an argument is never pooled — `CALLNATIVE`'s `C` is the
+  argument block size, the guard's bound.
 - **Promotion** is `PROMOTE`, emitted before every durable store of a tagged
-  value. `RETURN` promotes the returned value, or — when the call site's result
-  slot is a temporary (`CALL`'s `N`) — moves its pool entry into the caller's
-  region instead, so the caller's collect reclaims it.
-- **Collect points**: one `COLLECT` at every loop head (it dominates the
-  back-edge and every `continue`), `RETURN` for the ending frame's region, and
-  `vm_free` for an aborted run.
+  value. `RETURN` promotes the returned value, or — when the call site's slot is
+  frame-owned (`CALL`'s `N`) — moves its pool entry into the caller's region
+  instead, so the caller's collect (or its own store) reclaims it.
+- **Collect points**: one `COLLECT` at every loop head, `RETURN` for the ending
+  frame's region, and `vm_free` for an aborted run.
 - **`object::free` on a pool-tracked value** defers to the next collect (the
   pool's entry is the owner); a value whose entry has been popped is
   script-owned and frees immediately.
@@ -209,9 +223,10 @@ the stack, and the collect's watermark reset reclaims it with no per-value
 
 | `N` | Ownership |
 |---|---|
-| `OWN_DURABLE` | the script's own storage (a local's register): plain heap |
-| `OWN_POOLED` | heap, with a frame pool entry |
+| `OWN_DURABLE` | the script's own storage: plain heap |
+| `OWN_POOLED` | heap, with a frame pool entry (a temporary) |
 | `OWN_ARENA` | the frame arena: reclaimed by its reset |
+| `OWN_LOCAL` | heap, with a frame pool entry (a local's value) |
 
 Codegen decides at the creation site from the consumer: a store, a return, a
 closure capture, an array/object literal element or a call to an OBY function

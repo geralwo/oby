@@ -13,6 +13,9 @@
 typedef struct {
     Symbol *sym;
     size_t  off;   /* byte offset */
+    bool    in_loop; /* declared inside a loop body: a store may overwrite it
+                        every pass, and the slot's old value cannot be told
+                        from a dead temporary's, so it is not frame-owned */
 } Local;
 
 /* An enclosing loop, for `break`. */
@@ -57,6 +60,10 @@ typedef struct {
        value can live in the frame arena. A store, a return, a capture or a
        call to an OBY function clears it. */
     bool         arena_ok;
+    /* The register a creation was just made into, when that register is a
+       local's own (see `own_kind`): `gen_assign` uses it to tell a fresh
+       creation from a copy. */
+    size_t       made_local;
 } Codegen;
 
 /* Bytes a value of `node`'s type occupies. */
@@ -130,22 +137,30 @@ static void emit(Codegen *cg, Instruction ins) { function_emit(cg->fn, ins); }
 /* The frame pool                                                     */
 /* ------------------------------------------------------------------ */
 
-/* Is `off` a local's own register (a durable slot)? A value created into one
-   is never pooled: the script owns it. */
-static bool is_local_off(Codegen *cg, size_t off) {
+/* The local whose own register is `off`, or NULL. */
+static Local *local_at(Codegen *cg, size_t off) {
     for (size_t i = array_length(cg->locals); i > cg->locals_base; i--) {
         Local *l = (Local *)array_get(cg->locals, i - 1);
-        if (l->off == off) return true;
+        if (l->off == off) return l;
     }
-    return false;
+    return NULL;
 }
 
 /* How a fresh value's storage is owned: the script's (a local's own register),
    the frame pool's (a heap value the pool reclaims), or the frame arena's (a
-   value consumed here and never stored). */
+   value consumed here and never stored). A creation into a local's register is
+   frame-owned too: the frame's end releases it, or the store that overwrites
+   it does. A local declared inside a loop is the exception — a store may
+   overwrite it every pass, and the slot's old value cannot be told from a dead
+   temporary's, so it stays script-owned (free it or leak it). */
 static int own_kind(Codegen *cg, size_t dest, Type *t) {
     if (!type_is_tagged(t)) return OWN_DURABLE;
-    if (is_local_off(cg, dest)) return OWN_DURABLE;
+    Local *l = local_at(cg, dest);
+    if (l) {
+        if (l->in_loop) return OWN_DURABLE;
+        cg->made_local = dest;
+        return OWN_LOCAL;
+    }
     return cg->arena_ok ? OWN_ARENA : OWN_POOLED;
 }
 
@@ -160,7 +175,7 @@ static void promote(Codegen *cg, size_t reg, Type *t) {
 /* ------------------------------------------------------------------ */
 
 static void local_set(Codegen *cg, Symbol *sym, size_t off) {
-    Local l = { sym, off };
+    Local l = { sym, off, array_length(cg->loops) > 0 };
     array_push(cg->locals, &l);
 }
 
@@ -1180,6 +1195,7 @@ static Function *gen_function(Codegen *cg, ASTNode *func, const char *name) {
     cg->next_off = 0;
     cg->frame_size = 0;
     cg->arena_ok = false;
+    cg->made_local = NO_REG;
     /* The object under construction belongs to the enclosing frame's
        registers, which this body cannot address. */
     cg->default_obj_off = NO_REG;
@@ -1224,11 +1240,22 @@ static void gen_assign(Codegen *cg, Symbol *sym, ASTNode *value) {
         reg_free(cg, size);
     } else if (sym) {
         size_t r = local_get(cg, sym);
-        if (r == NO_REG) { r = reg_alloc(cg, size); local_set(cg, sym, r); }
+        bool first = (r == NO_REG);
+        if (first) { r = reg_alloc(cg, size); local_set(cg, sym, r); }
+        else if (type_is_tagged(st)) {
+            /* The store overwrites a slot that already holds this local's
+               value: reclaim it if the frame owns it. (A first store's slot
+               may hold a dead temporary's bytes, so it is left alone.) */
+            emit(cg, INSTR_ABC(OP_RELEASE, r, 0, 0));
+        }
+        size_t saved_made = cg->made_local;
+        cg->made_local = NO_REG;
         gen_expr_as_owned(cg, value, r, st, false);
-        /* A local is a durable slot: a value copied into one (a parameter
-           alias, a `s.buffer` view) must not stay frame-owned. */
-        promote(cg, r, st);
+        /* A value copied into a local (a parameter alias, a `s.buffer` view,
+           another local's value) is shared with its source: it must not stay
+           frame-owned. A fresh creation into the slot is the frame's. */
+        if (cg->made_local != r) promote(cg, r, st);
+        cg->made_local = saved_made;
     } else {
         gen_expr(cg, value);
         reg_free(cg, node_size(value));
@@ -1683,6 +1710,7 @@ CompiledProgram *codegen_run(Sema *sema, Arena *arena) {
     cg.functions = array_new(sizeof(Function *));
     cg.locals = array_new(sizeof(Local));
     cg.locals_base = 0;
+    cg.made_local = NO_REG;
     cg.default_obj_off = NO_REG;
     cg.loops = array_new(sizeof(LoopEntry));
     cg.caps = NULL;

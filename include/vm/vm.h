@@ -24,13 +24,25 @@ typedef struct {
 } Frame;
 
 /* The frame pool: one stack of frame-owned heap values, with a per-frame
-   watermark. A value is appended when it is created into a temporary slot; a
-   durable store marks it promoted (`OBJ_F_PROMOTED`), and a collect frees
-   every entry above the frame's watermark that no store promoted. */
+   watermark. A value is appended when it is created into a temporary slot
+   (kind `POOL_TEMP`) or into a local's own register (`POOL_LOCAL`); a durable
+   store marks it promoted (`OBJ_F_PROMOTED`), and a collect frees every entry
+   above the frame's watermark that no store promoted. A loop head keeps the
+   local entries (a local outlives the loop); a return frees them. */
+typedef enum {
+    POOL_TEMP = 0,   /* a temporary: reclaimed at a loop head or a return */
+    POOL_LOCAL = 1,  /* a local's value: reclaimed at a return, or by a store */
+} PoolKind;
+
 typedef struct {
-    Obj   **entries;
-    size_t  count;
-    size_t  cap;
+    Obj     *obj;
+    uint8_t  kind;   /* PoolKind */
+} PoolEntry;
+
+typedef struct {
+    PoolEntry *entries;
+    size_t     count;
+    size_t     cap;
 } ObjPool;
 
 typedef struct {
