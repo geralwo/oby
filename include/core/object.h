@@ -31,6 +31,7 @@ typedef enum {
 #define OBJ_F_SCRATCH  (1u << 5)  /* The interpolation builder: reused, never freed */
 #define OBJ_F_PROMOTED (1u << 6)  /* A durable store made it script-owned: the pool
                                      must not reclaim it */
+#define OBJ_F_ARENA    (1u << 7)  /* Frame-arena memory: the arena's reset releases it */
 
 typedef struct Obj {
     uint8_t  kind;
@@ -40,10 +41,19 @@ typedef struct Obj {
 } Obj;
 
 /* One allocation for a heap value: the header plus `total` bytes. The payload
-   is not zeroed; a constructor that needs zeros does it itself. */
+   is not zeroed; a constructor that needs zeros does it itself. With an arena
+   set (below), the block comes from it and is marked `OBJ_F_ARENA`. */
 Obj *ob_alloc(ObjKind kind, size_t total);
 /* Release a heap value: the kind decides what the payload owns. */
 void ob_free(Obj *obj);
+
+/* The arena fresh values are allocated from, or NULL for the heap. The VM sets
+   it around a native call or a creation whose value is frame-scoped, so the
+   value (and anything the native allocates for it) dies with the frame's
+   region instead of costing a `malloc`/`free` pair. */
+typedef struct Arena Arena;
+void   ob_set_arena(Arena *a);
+Arena *ob_arena(void);
 
 /*
  * A `{}` object (dynamic or nominal): the header plus the field bytes. The

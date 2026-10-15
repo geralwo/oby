@@ -41,6 +41,30 @@ char *arena_strndup(Arena *a, const char *s, size_t len) {
     return copy;
 }
 
+ArenaMark arena_mark(const Arena *a) {
+    ArenaMark m;
+    m.chunk = a->head;
+    m.used = a->head ? a->head->used : 0;
+    return m;
+}
+
+void arena_reset(Arena *a, ArenaMark mark) {
+    /* Chunks are prepended, so everything above the mark's chunk is newer. A
+       mark taken on an empty arena keeps the bottom chunk as a spare: a loop
+       reuses it instead of asking the allocator for a new one every pass. */
+    while (a->head && a->head != mark.chunk) {
+        if (!mark.chunk && !a->head->next) {
+            a->head->used = 0;
+            return;
+        }
+        ArenaChunk *c = a->head;
+        a->head = c->next;
+        free(c->data);
+        free(c);
+    }
+    if (a->head) a->head->used = mark.used;
+}
+
 /* Record `ptr` so `arena_free` releases it: `is_array` decides between the
    array's buffer and a plain `free`. */
 static void track(Arena *a, void *ptr, bool is_array) {

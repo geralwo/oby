@@ -1,6 +1,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "core/alloc_stats.h"
+#include "core/arena.h"
 #include "core/string.h"
 
 static size_t calculate_hash(const char *data, size_t length) {
@@ -57,6 +58,19 @@ String *string_alloc(size_t capacity) {
 String *string_reserve(String *str, size_t capacity) {
     if (capacity <= str->view.capacity) return str;
     size_t total = sizeof(String) + capacity + 1;
+    if (str->base.flags & OBJ_F_ARENA) {
+        /* The block cannot be reallocated: take a fresh arena block and copy
+           the header, the struct and the bytes; the old one is abandoned. */
+        Arena *a = ob_arena();
+        String *p = a ? (String *)arena_alloc(a, total) : NULL;
+        if (!p) return NULL;
+        memcpy(p, str, sizeof(String) + str->length + 1);
+        p->base.size = (uint32_t)(total - sizeof(Obj));
+        p->view.buffer = string_data_mut(p);
+        p->view.capacity = capacity;
+        OBY_ALLOC_STAT(ALLOC_STRING, total);
+        return p;
+    }
     String *p = (String *)realloc(str, total);
     if (!p) return NULL;
     p->base.size = (uint32_t)(total - sizeof(Obj));

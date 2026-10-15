@@ -1,8 +1,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include "core/alloc_stats.h"
+#include "core/arena.h"
 #include "core/array.h"
 #include "core/object.h"
+
+/* The arena fresh values come from, or NULL for the heap. */
+static Arena *g_arena = NULL;
+
+void ob_set_arena(Arena *a) { g_arena = a; }
+Arena *ob_arena(void) { return g_arena; }
 
 #ifdef OBY_ALLOC_STATS
 /* The counter a kind's allocations land in. */
@@ -19,10 +26,17 @@ static AllocKind alloc_kind(ObjKind kind) {
 #endif
 
 Obj *ob_alloc(ObjKind kind, size_t total) {
-    Obj *o = (Obj *)malloc(total);
-    if (!o) return NULL;
+    Obj *o;
+    if (g_arena) {
+        o = (Obj *)arena_alloc(g_arena, total);
+        if (!o) return NULL;
+        o->flags = OBJ_F_ARENA;
+    } else {
+        o = (Obj *)malloc(total);
+        if (!o) return NULL;
+        o->flags = 0;
+    }
     o->kind = (uint8_t)kind;
-    o->flags = 0;
     o->pad = 0;
     o->size = (uint32_t)(total - sizeof(Obj));
     OBY_ALLOC_STAT(alloc_kind(kind), total);
@@ -31,6 +45,8 @@ Obj *ob_alloc(ObjKind kind, size_t total) {
 
 void ob_free(Obj *obj) {
     if (!obj) return;
+    /* Arena memory is released by the arena's reset, not here. */
+    if (obj->flags & OBJ_F_ARENA) return;
     /* A pool-tracked value is freed by the frame pool at the next collect:
        freeing it here would leave the pool's entry dangling. Clearing the
        promoted mark makes the collect free it. */

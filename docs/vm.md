@@ -99,8 +99,8 @@ operand from `B+C`; `OP_SBX` sign-extends it for jumps.
 | `TEST` | `A N` | if `R[A]` is truthy, skip the next instruction |
 | `GETFIELD` | `A B C N` | copy `N` bytes from `R[B].field[C]` to `R[A]` |
 | `SETFIELD` | `A B C N` | copy `N` bytes from `R[C]` to `R[A].field[B]` |
-| `NEWOBJ` | `A Bx N` | allocate an object with `Bx` bytes of field storage; `N` = pool |
-| `NEWARRAY` | `A B C N` | allocate an array with element size `B` and capacity `C`; `N` = pool |
+| `NEWOBJ` | `A Bx N` | allocate an object with `Bx` bytes of field storage; `N` = ownership |
+| `NEWARRAY` | `A B C N` | allocate an array with element size `B` and capacity `C`; `N` = ownership |
 | `APPEND` | `A B N` | append `N` bytes from `R[B]` to the array at `R[A]` |
 | `GETINDEX` | `A B C` | `R[A] = arr(R[B])[R[C]]`; `C` is an `int32` index, bounds-checked |
 | `SETINDEX` | `A B C` | `arr(R[A])[R[B]] = R[C]`; `B` is an `int32` index, bounds-checked |
@@ -108,12 +108,12 @@ operand from `B+C`; `OP_SBX` sign-extends it for jumps.
 | `ARRAY_INSERT` | `A B C` | insert `R[C]` into `arr(R[A])` at `int32` index `R[B]` |
 | `ARRAY_REMOVE` | `A B C` | `R[C] = remove(arr(R[A]), int32 index R[B])` |
 | `ARRAY_FIXED` | `A` | mark `arr(R[A])` fixed: it can no longer be resized |
-| `CALL` | `A B C N` | call `R[A]` with `B` arguments; `N` = the result slot is a temporary |
-| `CALLNATIVE` | `A B C N` | call native `B`; `C` is the argument block size, `N` = pool the result |
+| `CALL` | `A B C N` | call `R[A]` with `B` arguments; `N` = how the result slot is owned |
+| `CALLNATIVE` | `A B C N` | call native `B`; `C` is the argument block size, `N` = ownership of the result |
 | `RETURN` | `A B N` | return `B` bytes from `R[A]`; `N` = the result is tagged |
 | `CONV` | `A B C N` | convert `R[B]` from kind `C` to kind `N` |
 | `GETUPVAL` | `A B C` | copy `C` bytes from the current closure's upvalue `B` to `R[A]` |
-| `CLOSURE` | `A B C N` | `R[A] = closure(K[B].fn)`, captures copied from `R[C..]`; `N` = pool |
+| `CLOSURE` | `A B C N` | `R[A] = closure(K[B].fn)`, captures copied from `R[C..]`; `N` = ownership |
 | `PROMOTE` | `A` | the tagged value at `R[A]` is script-owned now (see §3) |
 | `COLLECT` | — | reclaim the current frame's pooled values (see §3) |
 
@@ -198,6 +198,39 @@ The pool is an optimization, never a correctness requirement: a value that
 cannot be pooled (a constant, the interpolation builder, a failed grow) is
 simply script-owned, as before.
 
+### The frame arena
+
+A value that is **consumed where it is created** — read by a member access, a
+comparison, an index, a native call, or discarded — never needs the heap at
+all: it lives in the frame arena (`VM.arena`), a chunked bump allocator beside
+the stack, and the collect's watermark reset reclaims it with no per-value
+`free`. The creation instructions' `N` says which of the three applies
+(`OwnKind` in `include/vm/opcode.h`):
+
+| `N` | Ownership |
+|---|---|
+| `OWN_DURABLE` | the script's own storage (a local's register): plain heap |
+| `OWN_POOLED` | heap, with a frame pool entry |
+| `OWN_ARENA` | the frame arena: reclaimed by its reset |
+
+Codegen decides at the creation site from the consumer: a store, a return, a
+closure capture, an array/object literal element or a call to an OBY function
+may keep the value, so those are heap; everything else is arena. A native
+borrows its arguments and never retains them, so a native call site is arena
+for both its arguments and its result — the call site sets the allocation
+context (`ob_set_arena`), so whatever the native allocates for the result
+(`to_str`, `str_slice`, `str_concat`, `read_*`) lands in the arena too.
+
+A **String** returned from an OBY call may be built in the callee's arena: the
+return keeps it when the caller's slot is arena too (the reset is skipped, and
+the caller's next collect reclaims it), and copies it to the heap otherwise —
+a string copy is invisible, because strings compare by content. Any other kind
+is heap from the start (a copy would change its identity).
+
+`ob_free` on an arena value is a no-op, and an arena array's buffer comes from
+the arena as well (growth copies instead of `realloc`), so the reset releases
+the whole value.
+
 ## 4. Globals
 
 Globals live in a separate byte-addressed block (`VM.globals`), sized by
@@ -254,6 +287,8 @@ packed integer is tested as raw bytes, a tagged value is true unless it is
   callee's function type.
 - A pool entry is only ever freed by a collect: `object::free` on a
   pool-tracked value defers, so no entry can dangle.
+- An arena value is never stored: `PROMOTE` asserts on one, and the codegen
+  classification is what keeps the two apart.
 
 ## 10. Images
 

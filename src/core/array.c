@@ -5,6 +5,7 @@
 #include <assert.h>
 
 #include "core/alloc_stats.h"
+#include "core/arena.h"
 #include "core/array.h"
 
 void array_init(Array *arr, size_t size_of_element) {
@@ -45,11 +46,25 @@ size_t array_length(const Array *arr) {
     return arr ? arr->length : 0;
 }
 
+/* A buffer of `size` bytes holding the array's `length` elements. An arena
+   array's buffer comes from the arena too (the old block is abandoned there),
+   so the reset releases it; a heap array grows with `realloc`. */
+static void *array_rebuffer(Array *arr, size_t size) {
+    if (arr->base.flags & OBJ_F_ARENA) {
+        Arena *a = ob_arena();
+        void *p = a ? arena_alloc(a, size) : NULL;
+        if (!p) return NULL;
+        if (arr->buffer) memcpy(p, arr->buffer, arr->length * arr->size_of_element);
+        return p;
+    }
+    return realloc(arr->buffer, size);
+}
+
 int array_reserve(Array *arr, size_t new_capacity) {
     assert(arr != NULL);
     if (new_capacity < arr->capacity) {
         if (new_capacity == arr->length) {
-            void *new_buffer = realloc(arr->buffer, new_capacity * arr->size_of_element);
+            void *new_buffer = array_rebuffer(arr, new_capacity * arr->size_of_element);
             if (new_buffer != NULL || new_capacity == 0) {
                 arr->buffer = new_buffer;
                 arr->capacity = new_capacity;
@@ -64,7 +79,7 @@ int array_reserve(Array *arr, size_t new_capacity) {
     }
     
     size_t new_size = new_capacity * arr->size_of_element;
-    void *new_buffer = realloc(arr->buffer, new_size);
+    void *new_buffer = array_rebuffer(arr, new_size);
     if (new_buffer == NULL) {
         return -1;  /* Allocation failed */
     }
@@ -78,7 +93,7 @@ int array_reserve(Array *arr, size_t new_capacity) {
 int array_shrink_to_fit(Array *arr) {
     assert(arr != NULL);
     if (arr->length == 0) {
-        free(arr->buffer);
+        if (!(arr->base.flags & OBJ_F_ARENA)) free(arr->buffer);
         arr->buffer = NULL;
         arr->capacity = 0;
         return 0;

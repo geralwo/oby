@@ -21,13 +21,24 @@ typedef struct ArenaTrack {
     bool is_array;
 } ArenaTrack;
 
-typedef struct {
+typedef struct Arena {
     ArenaChunk *head;
     ArenaTrack *tracked;
 } Arena;
 
+/* A position in the arena: `arena_reset` releases everything allocated after
+   it (the chunks above the mark's, and the tail of the mark's own). */
+typedef struct {
+    ArenaChunk *chunk;
+    size_t      used;
+} ArenaMark;
+
 void arena_init(Arena *a);
 void *arena_alloc(Arena *a, size_t size);
+/* The current position, for a later `arena_reset`. */
+ArenaMark arena_mark(const Arena *a);
+/* Release everything allocated since `mark`. Never moves what is left. */
+void arena_reset(Arena *a, ArenaMark mark);
 /* A NUL-terminated copy of `s[0..len)`, owned by the arena. */
 char *arena_strndup(Arena *a, const char *s, size_t len);
 /* An `Array` that lives and dies with the arena: the struct is arena memory,

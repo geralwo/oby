@@ -34,6 +34,14 @@ typedef enum {
     KIND_UINT64  = 7,   /* 8 bytes, unsigned integer */
 } ValueKind;
 
+/* What a creation instruction's `N` field asks for: the script's own storage
+   (a local's register), the frame pool's, or the frame arena's. */
+typedef enum {
+    OWN_DURABLE = 0,    /* plain heap: the script owns it, nothing reclaims it */
+    OWN_POOLED  = 1,    /* heap, with a frame pool entry */
+    OWN_ARENA   = 2,    /* the frame arena: reclaimed by its reset */
+} OwnKind;
+
 typedef enum {
     OP_HALT = 0,
     OP_LOADK,       /* A Bx N: R[A] = K[Bx] as kind N */

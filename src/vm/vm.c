@@ -1,3 +1,4 @@
+#include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -176,10 +177,11 @@ static bool cmp_float(OpCode op, double x, double y) {
 /* ------------------------------------------------------------------ */
 
 /* A value the pool may own: not program-owned (a constant), not the reused
-   interpolation builder, not a borrowed view, and not already tracked. */
+   interpolation builder, not a borrowed view, not arena memory, and not
+   already tracked. */
 static bool poolable(const Obj *o) {
     return o && !(o->flags & (OBJ_F_CONST | OBJ_F_SCRATCH | OBJ_F_READONLY |
-                              OBJ_F_POOLED | OBJ_F_PROMOTED));
+                              OBJ_F_ARENA | OBJ_F_POOLED | OBJ_F_PROMOTED));
 }
 
 /* Append `o` to the pool and mark it frame-owned. A failed grow leaves it
@@ -258,12 +260,16 @@ void vm_init(VM *vm, size_t global_size) {
     vm->pool.entries = NULL;
     vm->pool.count = 0;
     vm->pool.cap = 0;
+    arena_init(&vm->arena);
+    ob_set_arena(NULL);
 }
 
 void vm_free(VM *vm) {
     /* Still-pooled values are unreachable by construction: an aborted run
        strands nothing. */
     pool_collect(vm, 0);
+    arena_free(&vm->arena);
+    ob_set_arena(NULL);
     free(vm->pool.entries);
     free(vm->globals);
     free(vm->stack);
@@ -290,7 +296,8 @@ int vm_run(VM *vm, Function *program) {
     f->base = 0;
     f->ret_base = 0;
     f->pool_base = 0;
-    f->ret_temp = false;
+    f->arena_mark = arena_mark(&vm->arena);
+    f->ret_own = OWN_DURABLE;
     vm->frame_count = 1;
 
 /* Registers are byte offsets from the frame base. A tagged register holds a
@@ -772,9 +779,12 @@ int vm_run(VM *vm, Function *program) {
             }
 
             case OP_NEWOBJ: {
+                int own = (int)OP_N(ins);
+                if (own == OWN_ARENA) ob_set_arena(&vm->arena);
                 Object *o = object_new((size_t)OP_BX(ins));
+                if (own == OWN_ARENA) ob_set_arena(NULL);
                 R(OP_A(ins)) = (void *)o;
-                if (OP_N(ins) && poolable((Obj *)o)) pool_add(vm, (Obj *)o);
+                if (own == OWN_POOLED && poolable((Obj *)o)) pool_add(vm, (Obj *)o);
                 break;
             }
 
@@ -782,13 +792,21 @@ int vm_run(VM *vm, Function *program) {
                 size_t a = (size_t)OP_A(ins);
                 size_t esize = (size_t)OP_B(ins);
                 size_t cap = (size_t)OP_C(ins);
+                int own = (int)OP_N(ins);
+                if (own == OWN_ARENA) ob_set_arena(&vm->arena);
                 Array *arr = array_new(esize);
-                if (!arr || (cap && array_reserve(arr, cap) != 0)) {
+                if (arr && cap && array_reserve(arr, cap) != 0) {
+                    ob_set_arena(NULL);
+                    fprintf(stderr, "vm error: out of memory\n");
+                    return 1;
+                }
+                if (own == OWN_ARENA) ob_set_arena(NULL);
+                if (!arr) {
                     fprintf(stderr, "vm error: out of memory\n");
                     return 1;
                 }
                 R(a) = arr;
-                if (OP_N(ins) && poolable((Obj *)arr)) pool_add(vm, (Obj *)arr);
+                if (own == OWN_POOLED && poolable((Obj *)arr)) pool_add(vm, (Obj *)arr);
                 break;
             }
 
@@ -1006,7 +1024,8 @@ int vm_run(VM *vm, Function *program) {
                 nf->base = base;
                 nf->ret_base = f->base + a;
                 nf->pool_base = vm->pool.count;
-                nf->ret_temp = OP_N(ins) != 0;
+                nf->arena_mark = arena_mark(&vm->arena);
+                nf->ret_own = (int)OP_N(ins);
                 f = nf;
                 break;
             }
@@ -1032,7 +1051,7 @@ int vm_run(VM *vm, Function *program) {
                            vm->stack + f->base + c + cfn->up_off[i],
                            cfn->up_size[i]);
                 R(a) = cl;
-                if (OP_N(ins) && poolable((Obj *)cl)) pool_add(vm, (Obj *)cl);
+                if (OP_N(ins) == OWN_POOLED && poolable((Obj *)cl)) pool_add(vm, (Obj *)cl);
                 break;
             }
 
@@ -1053,15 +1072,19 @@ int vm_run(VM *vm, Function *program) {
                 size_t a = (size_t)OP_A(ins);
                 int bx = (int)OP_B(ins);
                 size_t block = (size_t)OP_C(ins);   /* argument block size */
-                bool pool = OP_N(ins) != 0;
+                int own = (int)OP_N(ins);
                 uint8_t *base = vm->stack + f->base + a;
                 /* The result overwrites the first argument's slot, so the
                    alias guard needs its value from before the call. */
                 void *first = NULL;
-                if (pool) memcpy(&first, base, sizeof(void *));
+                if (own == OWN_POOLED) memcpy(&first, base, sizeof(void *));
+                /* An arena call site: whatever the native allocates for its
+                   result dies with the frame's region. */
+                if (own == OWN_ARENA) ob_set_arena(&vm->arena);
                 OBY_ALLOC_NATIVE();
                 native_call(bx, base, base);
-                if (pool) {
+                if (own == OWN_ARENA) ob_set_arena(NULL);
+                if (own == OWN_POOLED) {
                     Obj *res = *(Obj **)base;
                     if (poolable(res) && res != first && !arg_alias(base, block, res))
                         pool_add(vm, res);
@@ -1071,12 +1094,18 @@ int vm_run(VM *vm, Function *program) {
 
             case OP_PROMOTE: {
                 Obj *o = R(OP_A(ins));
-                if (o) promote_target(o)->flags |= OBJ_F_PROMOTED;
+                if (o) {
+                    /* A durable store of an arena value would dangle at the
+                       next reset: codegen must have classified it as heap. */
+                    assert(!(o->flags & OBJ_F_ARENA));
+                    promote_target(o)->flags |= OBJ_F_PROMOTED;
+                }
                 break;
             }
 
             case OP_COLLECT:
                 pool_collect(vm, f->pool_base);
+                arena_reset(&vm->arena, f->arena_mark);
                 break;
 
             case OP_RETURN: {
@@ -1085,11 +1114,27 @@ int vm_run(VM *vm, Function *program) {
                 size_t ret_base = f->ret_base;
                 uint8_t *results = vm->stack + f->base + a;
                 Obj *carry = NULL;
+                bool keep_arena = false;
                 if (OP_N(ins) && b >= sizeof(void *)) {
                     Obj *res = *(Obj **)results;
-                    if (res && (res->flags & OBJ_F_POOLED) &&
-                        !(res->flags & OBJ_F_PROMOTED)) {
-                        if (f->ret_temp) {
+                    if (res && (res->flags & OBJ_F_ARENA)) {
+                        /* A String built in the callee's arena. The caller's
+                           slot decides: arena keeps it (its reset reclaims
+                           it), anything else gets a heap copy. */
+                        assert(res->kind == OBJ_STRING);
+                        if (f->ret_own == OWN_ARENA) {
+                            keep_arena = true;
+                        } else {
+                            String *s = (String *)res;
+                            String *copy = string_new_len(string_data(s), s->length);
+                            *(String **)results = copy;
+                            /* The copy is added after this frame's collect,
+                               like a carried entry. */
+                            if (copy && f->ret_own == OWN_POOLED) carry = (Obj *)copy;
+                        }
+                    } else if (res && (res->flags & OBJ_F_POOLED) &&
+                               !(res->flags & OBJ_F_PROMOTED)) {
+                        if (f->ret_own == OWN_POOLED) {
                             /* The caller's slot is a temporary: move the entry
                                into the caller's region, so its collect
                                reclaims the value. */
@@ -1106,10 +1151,15 @@ int vm_run(VM *vm, Function *program) {
                 vm->frame_count--;
                 if (vm->frame_count == 0) {
                     pool_collect(vm, f->pool_base);
+                    arena_reset(&vm->arena, f->arena_mark);
                     return 0;
                 }
                 if (b) memmove(vm->stack + ret_base, results, b);
                 pool_collect(vm, f->pool_base);
+                /* A kept arena value sits above both marks, so this return
+                   skips the reset: the caller's next collect reclaims it (and
+                   the callee's other arena garbage with it). */
+                if (!keep_arena) arena_reset(&vm->arena, f->arena_mark);
                 if (carry) pool_add(vm, carry);
                 f = &vm->frames[vm->frame_count - 1];
                 break;

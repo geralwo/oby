@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include "core/arena.h"
 #include "core/closure.h"
 #include "vm/function.h"
 
@@ -18,7 +19,8 @@ typedef struct {
     size_t    base;      /* byte offset of R[0] */
     size_t    ret_base;  /* caller's byte offset for results */
     size_t    pool_base; /* frame pool height at entry: the frame's region */
-    bool      ret_temp;  /* the caller's result slot is a temporary */
+    ArenaMark arena_mark;/* frame arena position at entry: the frame's region */
+    int       ret_own;   /* how the caller's result slot is owned (OwnKind) */
 } Frame;
 
 /* The frame pool: one stack of frame-owned heap values, with a per-frame
@@ -39,6 +41,7 @@ typedef struct {
     Frame    frames[VM_FRAMES_MAX];
     int      frame_count;
     ObjPool  pool;
+    Arena    arena;       /* frame-scoped values: reset at the collect points */
 } VM;
 
 void vm_init(VM *vm, size_t global_size);
