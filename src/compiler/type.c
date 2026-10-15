@@ -272,6 +272,20 @@ bool type_is_unsigned(const Type *t) {
     return t->name[0] == 'u';
 }
 
+bool type_is_tagged(const Type *t) {
+    if (!t) return false;
+    switch (t->kind) {
+        case TYPE_OBJ:
+        case TYPE_STRING:
+        case TYPE_ARRAY:
+        case TYPE_FUNC:
+        case TYPE_NULL:
+            return true;
+        default:
+            return false;
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* Scopes                                                             */
 /* ------------------------------------------------------------------ */

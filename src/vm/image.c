@@ -35,7 +35,7 @@
  */
 
 #define IMAGE_MAGIC "OBYIMAGE"
-#define IMAGE_VERSION 2u
+#define IMAGE_VERSION 3u
 #define IMAGE_HEADER_SIZE 36
 
 _Static_assert(sizeof(IMAGE_MAGIC) - 1 == 8, "image magic must be 8 bytes");

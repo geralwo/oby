@@ -24,11 +24,13 @@ typedef enum {
 
 /* Flags */
 #define OBJ_F_CONST    (1u << 0)  /* Program-owned: `object::free` ignores it */
-#define OBJ_F_POOLED   (1u << 1)  /* Frame-owned: the pool reclaims it */
+#define OBJ_F_POOLED   (1u << 1)  /* Frame-owned: the pool holds an entry for it */
 #define OBJ_F_FIXED    (1u << 2)  /* Array: cannot grow or shrink */
 #define OBJ_F_OWNED    (1u << 3)  /* Array: owns its buffer */
 #define OBJ_F_READONLY (1u << 4)  /* Array: a borrowed buffer, elements cannot be written */
 #define OBJ_F_SCRATCH  (1u << 5)  /* The interpolation builder: reused, never freed */
+#define OBJ_F_PROMOTED (1u << 6)  /* A durable store made it script-owned: the pool
+                                     must not reclaim it */
 
 typedef struct Obj {
     uint8_t  kind;

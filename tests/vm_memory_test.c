@@ -37,6 +37,23 @@ static const char *kScript =
     "total = run(500)\n"
     "total += 1\n";
 
+/* The shapes no script can name: an interpolation result read in place, a
+   prelude helper's returned intermediate (`trim`'s slice), and a `+` result
+   dropped. The frame pool reclaims all of them at the loop head. */
+static const char *kTempScript =
+    "run = (int n) -> int {\n"
+    "\tlocal total = 0\n"
+    "\tlocal s = \"  hello  \"\n"
+    "\tfor (local i = 0; i < n; i += 1) {\n"
+    "\t\ttotal += \"${i}\".length\n"
+    "\t\ttotal += s.trim().length\n"
+    "\t\ttotal += (s + \"!\").length\n"
+    "\t}\n"
+    "\treturn total\n"
+    "}\n"
+    "total = run(500)\n"
+    "total += 1\n";
+
 static size_t heap_used(void) {
     struct mallinfo2 mi = mallinfo2();
     return mi.uordblks;
@@ -66,13 +83,17 @@ int main(int argc, char **argv) {
 
     native_init();
     /* Warm up: one-time state (the native registry, allocator warm-up). */
-    if (run_script(kScript) != 0 || run_script(kScript) != 0) {
+    if (run_script(kScript) != 0 || run_script(kScript) != 0 ||
+        run_script(kTempScript) != 0 || run_script(kTempScript) != 0) {
         printf("FAIL: the script did not run\n");
         return 1;
     }
 
     size_t before = heap_used();
-    for (int i = 0; i < cycles; i++) run_script(kScript);
+    for (int i = 0; i < cycles; i++) {
+        run_script(kScript);
+        run_script(kTempScript);
+    }
     size_t after = heap_used();
 
     size_t grew = after - before;

@@ -1,6 +1,7 @@
 #ifndef OBY_VM_H
 #define OBY_VM_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include "core/closure.h"
 #include "vm/function.h"
@@ -16,7 +17,19 @@ typedef struct {
     uint32_t  ip;
     size_t    base;      /* byte offset of R[0] */
     size_t    ret_base;  /* caller's byte offset for results */
+    size_t    pool_base; /* frame pool height at entry: the frame's region */
+    bool      ret_temp;  /* the caller's result slot is a temporary */
 } Frame;
+
+/* The frame pool: one stack of frame-owned heap values, with a per-frame
+   watermark. A value is appended when it is created into a temporary slot; a
+   durable store marks it promoted (`OBJ_F_PROMOTED`), and a collect frees
+   every entry above the frame's watermark that no store promoted. */
+typedef struct {
+    Obj   **entries;
+    size_t  count;
+    size_t  cap;
+} ObjPool;
 
 typedef struct {
     uint8_t *globals;     /* byte-addressed */
@@ -25,6 +38,7 @@ typedef struct {
     size_t   stack_cap;   /* bytes */
     Frame    frames[VM_FRAMES_MAX];
     int      frame_count;
+    ObjPool  pool;
 } VM;
 
 void vm_init(VM *vm, size_t global_size);

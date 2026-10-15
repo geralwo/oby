@@ -99,8 +99,8 @@ operand from `B+C`; `OP_SBX` sign-extends it for jumps.
 | `TEST` | `A N` | if `R[A]` is truthy, skip the next instruction |
 | `GETFIELD` | `A B C N` | copy `N` bytes from `R[B].field[C]` to `R[A]` |
 | `SETFIELD` | `A B C N` | copy `N` bytes from `R[C]` to `R[A].field[B]` |
-| `NEWOBJ` | `A Bx` | allocate an object with `Bx` bytes of field storage |
-| `NEWARRAY` | `A B C` | allocate an array with element size `B` and capacity `C` |
+| `NEWOBJ` | `A Bx N` | allocate an object with `Bx` bytes of field storage; `N` = pool |
+| `NEWARRAY` | `A B C N` | allocate an array with element size `B` and capacity `C`; `N` = pool |
 | `APPEND` | `A B N` | append `N` bytes from `R[B]` to the array at `R[A]` |
 | `GETINDEX` | `A B C` | `R[A] = arr(R[B])[R[C]]`; `C` is an `int32` index, bounds-checked |
 | `SETINDEX` | `A B C` | `arr(R[A])[R[B]] = R[C]`; `B` is an `int32` index, bounds-checked |
@@ -108,12 +108,14 @@ operand from `B+C`; `OP_SBX` sign-extends it for jumps.
 | `ARRAY_INSERT` | `A B C` | insert `R[C]` into `arr(R[A])` at `int32` index `R[B]` |
 | `ARRAY_REMOVE` | `A B C` | `R[C] = remove(arr(R[A]), int32 index R[B])` |
 | `ARRAY_FIXED` | `A` | mark `arr(R[A])` fixed: it can no longer be resized |
-| `CALL` | `A B C` | call `R[A]` with `B` arguments |
-| `CALLNATIVE` | `A B C` | call native `B` with `C` arguments |
-| `RETURN` | `A B` | return `B` bytes from `R[A]` |
+| `CALL` | `A B C N` | call `R[A]` with `B` arguments; `N` = the result slot is a temporary |
+| `CALLNATIVE` | `A B C N` | call native `B`; `C` is the argument block size, `N` = pool the result |
+| `RETURN` | `A B N` | return `B` bytes from `R[A]`; `N` = the result is tagged |
 | `CONV` | `A B C N` | convert `R[B]` from kind `C` to kind `N` |
 | `GETUPVAL` | `A B C` | copy `C` bytes from the current closure's upvalue `B` to `R[A]` |
-| `CLOSURE` | `A B C` | `R[A] = closure(K[B].fn)`, captures copied from `R[C..]` |
+| `CLOSURE` | `A B C N` | `R[A] = closure(K[B].fn)`, captures copied from `R[C..]`; `N` = pool |
+| `PROMOTE` | `A` | the tagged value at `R[A]` is script-owned now (see §3) |
+| `COLLECT` | — | reclaim the current frame's pooled values (see §3) |
 
 `R(i)` denotes the bytes at `stack + base + i`. Tagged operations read those
 bytes as a pointer to an `Obj`; packed operations read them as the kind's C
@@ -130,6 +132,8 @@ typedef struct {
     uint32_t  ip;
     size_t    base;      /* byte offset of R[0] */
     size_t    ret_base;  /* caller's byte offset for results */
+    size_t    pool_base; /* frame pool height at entry: the frame's region */
+    bool      ret_temp;  /* the caller's result slot is a temporary */
 } Frame;
 ```
 
@@ -163,6 +167,36 @@ releases the closure and its captured bytes (not the values they point at).
 
 The stack starts at `VM_STACK_INIT` (4096 bytes) and doubles as needed; at most
 `VM_FRAMES_MAX` (256) frames may be active.
+
+### The frame pool
+
+A heap value created into a *temporary* register is **frame-owned**: the VM
+appends it to the frame pool (`VM.pool`), a stack of `Obj *` with a per-frame
+watermark (`Frame.pool_base`). A durable store — a global, a field, an array
+element, a closure capture, a local, or a returned value — **promotes** it
+(`OBJ_F_PROMOTED`), and a collect frees every entry above the frame's watermark
+that no store promoted.
+
+- **Creation sites** carry the pool flag in `N` (`NEWARRAY`, `NEWOBJ`,
+  `CLOSURE`, `CALLNATIVE`); codegen sets it only when the destination is not a
+  local's own register. A native result that pointer-equals an argument is never
+  pooled — `CALLNATIVE`'s `C` is the argument block size, the guard's bound.
+- **Promotion** is `PROMOTE`, emitted before every durable store of a tagged
+  value. `RETURN` promotes the returned value, or — when the call site's result
+  slot is a temporary (`CALL`'s `N`) — moves its pool entry into the caller's
+  region instead, so the caller's collect reclaims it.
+- **Collect points**: one `COLLECT` at every loop head (it dominates the
+  back-edge and every `continue`), `RETURN` for the ending frame's region, and
+  `vm_free` for an aborted run.
+- **`object::free` on a pool-tracked value** defers to the next collect (the
+  pool's entry is the owner); a value whose entry has been popped is
+  script-owned and frees immediately.
+- A `s.buffer` view is embedded in its `String`: promoting a view promotes the
+  string, so the pool cannot free bytes a live view aliases.
+
+The pool is an optimization, never a correctness requirement: a value that
+cannot be pooled (a constant, the interpolation builder, a failed grow) is
+simply script-owned, as before.
 
 ## 4. Globals
 
@@ -218,6 +252,8 @@ packed integer is tested as raw bytes, a tagged value is true unless it is
 - `CALL`'s `C` operand is reserved (the VM ignores it).
 - `Function.param_count` is informational; the caller lays out arguments from the
   callee's function type.
+- A pool entry is only ever freed by a collect: `object::free` on a
+  pool-tracked value defers, so no entry can dangle.
 
 ## 10. Images
 
@@ -231,7 +267,8 @@ The layout is a header (magic, format version, native fingerprint,
 `global_size`, function count, entry index) and then one record per function:
 its name, the raw `uint64` instruction array, the constant pool, and the closure
 metadata (`up_off`/`up_size`/`up_total`). Everything is little-endian, field by
-field, so the layout does not depend on the machine.
+field, so the layout does not depend on the machine. The format version is 3
+(the frame pool's `PROMOTE`/`COLLECT` and the `N` fields above).
 
 Two properties are worth knowing:
 

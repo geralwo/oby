@@ -31,6 +31,13 @@ Obj *ob_alloc(ObjKind kind, size_t total) {
 
 void ob_free(Obj *obj) {
     if (!obj) return;
+    /* A pool-tracked value is freed by the frame pool at the next collect:
+       freeing it here would leave the pool's entry dangling. Clearing the
+       promoted mark makes the collect free it. */
+    if (obj->flags & OBJ_F_POOLED) {
+        obj->flags &= ~OBJ_F_PROMOTED;
+        return;
+    }
     /* Only an array owns a second block; every other payload rides in the
        object's own allocation. */
     if (obj->kind == OBJ_ARRAY) {

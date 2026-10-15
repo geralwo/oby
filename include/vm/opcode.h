@@ -14,6 +14,11 @@
  * tagged value (String, Array, {}, function, closure, null) is a pointer to
  * its `Obj` — null is NULL. Instructions that touch packed data carry a
  * `ValueKind` in N (or C, for OP_CONV).
+ *
+ * The frame pool: a heap value created into a temporary slot is frame-owned
+ * (`OBJ_F_POOLED`), and `OP_COLLECT` reclaims the ones no durable store has
+ * promoted. The creation instructions carry the pool flag in N; the durable
+ * stores are preceded by `OP_PROMOTE`.
  */
 typedef uint64_t Instruction;
 
@@ -69,8 +74,8 @@ typedef enum {
     OP_TEST,        /* A N  : if R[A] is truthy, skip the next instruction */
     OP_GETFIELD,    /* A B C N: copy N bytes from R[B].field[C] to R[A] */
     OP_SETFIELD,    /* A B C N: copy N bytes from R[C] to R[A].field[B] */
-    OP_NEWOBJ,      /* A Bx : R[A] = new object with Bx fields */
-    OP_NEWARRAY,    /* A B C: R[A] = new array, element size B, capacity C */
+    OP_NEWOBJ,      /* A Bx N: R[A] = new object with Bx fields; N = pool */
+    OP_NEWARRAY,    /* A B C N: R[A] = new array, element size B, capacity C; N = pool */
     OP_APPEND,      /* A B N: append N bytes from R[B] to the array at R[A] */
     OP_GETINDEX,    /* A B C: R[A] = arr(R[B])[R[C]]; C is an int32 index */
     OP_SETINDEX,    /* A B C: arr(R[A])[R[B]] = R[C]; B is an int32 index */
@@ -79,12 +84,18 @@ typedef enum {
     OP_ARRAY_REMOVE, /* A B C: R[C] = remove(arr(R[A]), int32 index R[B]) */
     OP_ARRAY_FIXED,  /* A: mark arr(R[A]) as fixed (cannot be resized) */
     OP_ARRAY_REPEAT, /* A B C: append R[C] to arr(R[A]), int32 R[B] times */
-    OP_CALL,        /* A B C: call R[A] with B args at R[A+8..]; C reserved */
-    OP_CALLNATIVE,  /* A B C: R[A] = native[B](R[A..]); C is the argument count */
-    OP_RETURN,      /* A B  : return R[A..A+B-1] */
+    OP_CALL,        /* A B C N: call R[A] with B args at R[A+8..]; N = the result
+                       slot is a temporary (a returned pooled value is carried
+                       into this frame's region instead of promoted) */
+    OP_CALLNATIVE,  /* A B C N: R[A] = native[B](R[A..]); C is the argument block
+                       size (the alias guard's bound), N = pool the result */
+    OP_RETURN,      /* A B N: return R[A..A+B-1]; N = the result is tagged */
     OP_CONV,        /* A B C N: R[A] = convert R[B] from kind C to kind N */
     OP_GETUPVAL,    /* A B C: copy C bytes from the closure's upvalue B to R[A] */
-    OP_CLOSURE,     /* A B C: R[A] = closure(consts[B].fn), captures from R[C..] */
+    OP_CLOSURE,     /* A B C N: R[A] = closure(consts[B].fn), captures from R[C..];
+                       N = pool */
+    OP_PROMOTE,     /* A    : clear the pooled bit of the tagged value at R[A] */
+    OP_COLLECT,     /*      : reclaim the current frame's pooled values */
     OP_COUNT
 } OpCode;
 

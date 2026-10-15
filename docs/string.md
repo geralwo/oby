@@ -23,7 +23,7 @@ the struct, the bytes and the view together.
 - **`base`**: The shared heap header (`core/object.h`): `kind` is `OBJ_STRING`, and `flags` carries `OBJ_F_CONST` for an image constant (program-owned, so `object::free` ignores it, like a number).
 - **`length`**: Stores the exact length of the string. This allows OBY to support strings containing null bytes (`\0`) and provides $O(1)$ access to string length.
 - **`hash`**: A precomputed hash value (DJB2). This is critical for performance, as it allows the VM to compare strings or perform hash table lookups in $O(1)$ time after the initial hash check. `string_concat` continues the left operand's hash over the right one, so a concatenation is hashed exactly once.
-- **`view`**: The embedded `byte[]` handed out for `s.buffer`. Its `buffer` points at the string's bytes and it is marked `OBJ_F_READONLY`, so it never owns them (`object::free` on it is a no-op) and cannot grow (that is a runtime error). It is materialized with the string, so touching `s.buffer` allocates nothing.
+- **`view`**: The embedded `byte[]` handed out for `s.buffer`. Its `buffer` points at the string's bytes and it is marked `OBJ_F_READONLY`, so it never owns them (`object::free` on it is a no-op) and cannot grow (that is a runtime error). It is materialized with the string, so touching `s.buffer` allocates nothing. A view that is stored anywhere promotes its string (`docs/vm.md` §3), so the frame pool cannot free bytes a live view aliases.
 
 ## Design Philosophy
 

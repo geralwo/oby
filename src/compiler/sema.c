@@ -299,22 +299,6 @@ static bool is_packed_agg(Type *t) {
     return t && t->kind == TYPE_PACKED && t->count > 0;
 }
 
-/* True for a type stored as a pointer on the stack, so `null` fits it.
-   Packed values are raw bytes and can never be null. */
-static bool is_tagged_type(Type *t) {
-    if (!t) return false;
-    switch (t->kind) {
-        case TYPE_OBJ:
-        case TYPE_STRING:
-        case TYPE_ARRAY:
-        case TYPE_FUNC:
-        case TYPE_NULL:
-            return true;
-        default:
-            return false;
-    }
-}
-
 /* An inferred type that came from `null` alone is unusable — nothing is
    assignable to it — so such a declaration has to name a type. */
 static bool null_inferred(Type *t) {
@@ -809,13 +793,13 @@ static bool assignable(Sema *s, Type *target, Type *value) {
        (`return f()` inside a `-> void` function). */
     if (value->kind == TYPE_VOID) return target->kind == TYPE_VOID;
     /* `null` fits any tagged type; nothing but `null` fits the `null` type. */
-    if (value->kind == TYPE_NULL) return is_tagged_type(target);
+    if (value->kind == TYPE_NULL) return type_is_tagged(target);
     if (target->kind == TYPE_NULL) return value->kind == TYPE_NULL;
     /* The open base `object`: any *tagged* value fits it, and only a tagged
        one — the slot is a pointer, so a packed value (a scalar or an
        aggregate) cannot be stored in it. Identity, like `is_nominal_obj`: it
        is one built-in type, not a name. */
-    if (target == s->types.object) return is_tagged_type(value);
+    if (target == s->types.object) return type_is_tagged(value);
     /* An enum target accepts only its own constants (not a bare int). */
     if (target->kind == TYPE_ENUM) return value->kind == TYPE_ENUM && target == value;
     /* An enum value is assignable to its underlying type. */
@@ -3835,7 +3819,7 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
                    `::<`); the other four operators follow from those two. */
                 Symbol *cmp = (l == r && !other) ? comparison_member(l, op) : NULL;
                 if (other && other->kind != TYPE_NULL && other->kind != TYPE_UNKNOWN &&
-                    !is_tagged_type(other)) {
+                    !type_is_tagged(other)) {
                     char a[64], b[64];
                     type_str(l, a, sizeof(a));
                     type_str(r, b, sizeof(b));

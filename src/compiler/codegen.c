@@ -122,6 +122,32 @@ static void reg_free(Codegen *cg, size_t size) { cg->next_off -= size; }
 static void emit(Codegen *cg, Instruction ins) { function_emit(cg->fn, ins); }
 
 /* ------------------------------------------------------------------ */
+/* The frame pool                                                     */
+/* ------------------------------------------------------------------ */
+
+/* Is `off` a local's own register (a durable slot)? A value created into one
+   is never pooled: the script owns it. */
+static bool is_local_off(Codegen *cg, size_t off) {
+    for (size_t i = array_length(cg->locals); i > cg->locals_base; i--) {
+        Local *l = (Local *)array_get(cg->locals, i - 1);
+        if (l->off == off) return true;
+    }
+    return false;
+}
+
+/* A fresh tagged value created into a temporary slot is frame-owned: the pool
+   reclaims it unless a durable store promotes it. */
+static bool pool_dest(Codegen *cg, size_t dest, Type *t) {
+    return type_is_tagged(t) && !is_local_off(cg, dest);
+}
+
+/* A durable store of a tagged value promotes it: the script owns it now, so
+   the pool must not reclaim it. */
+static void promote(Codegen *cg, size_t reg, Type *t) {
+    if (type_is_tagged(t)) emit(cg, INSTR_ABC(OP_PROMOTE, reg, 0, 0));
+}
+
+/* ------------------------------------------------------------------ */
 /* Locals                                                             */
 /* ------------------------------------------------------------------ */
 
@@ -278,6 +304,7 @@ static void gen_chain_store(Codegen *cg, Array *syms, size_t count,
 
     if (count == 1) {
         if (first->is_global) {
+            promote(cg, src, first->type);
             emit(cg, INSTR_ABXN(OP_SETGLOBAL, src, first->slot, (int)size));
         } else {
             size_t off = local_get(cg, first);
@@ -298,6 +325,7 @@ static void gen_chain_store(Codegen *cg, Array *syms, size_t count,
         emit(cg, INSTR_ABCN(OP_MOVEN, parent + moff, src, 0, (int)size));
         if (ptemp) gen_chain_store(cg, syms, count - 1, parent, type_size(pt));
     } else {
+        promote(cg, src, m->type);
         emit(cg, INSTR_ABCN(OP_SETFIELD, parent, m->slot, src, (int)type_size(m->type)));
     }
     cg->next_off = saved;
@@ -432,6 +460,7 @@ static void gen_array_builtin(Codegen *cg, ASTNode *node, size_t dest) {
             if (argc >= 1) {
                 size_t v = reg_alloc(cg, esize);
                 gen_expr_as(cg, *(ASTNode **)array_get(args, 0), v, et);
+                promote(cg, v, et);
                 emit(cg, INSTR_ABCN(OP_APPEND, arr, v, 0, (int)esize));
                 reg_free(cg, esize);
             }
@@ -445,6 +474,7 @@ static void gen_array_builtin(Codegen *cg, ASTNode *node, size_t dest) {
                 gen_expr_as(cg, *(ASTNode **)array_get(args, 0), idx, it);
                 size_t v = reg_alloc(cg, esize);
                 gen_expr_as(cg, *(ASTNode **)array_get(args, 1), v, et);
+                promote(cg, v, et);
                 emit(cg, INSTR_ABC(OP_ARRAY_INSERT, arr, idx, v));
                 reg_free(cg, type_size(it) + esize);
             }
@@ -498,7 +528,8 @@ static void gen_call_to(Codegen *cg, ASTNode *node, size_t dest) {
                            ? ft->params[i] : NULL;
             gen_expr_as(cg, arg, base + offs[i], pt);
         }
-        emit(cg, INSTR_ABC(OP_CALLNATIVE, base, target->native_id, (int)argc));
+        emit(cg, INSTR_ABCN(OP_CALLNATIVE, base, target->native_id, (int)off,
+                            pool_dest(cg, dest, node->type) ? 1 : 0));
         if (node->type && node->type->kind != TYPE_VOID && base != dest)
             emit(cg, INSTR_ABCN(OP_MOVEN, dest, base, 0, (int)node_size(node)));
         reg_free(cg, need);
@@ -563,7 +594,8 @@ static void gen_call_to(Codegen *cg, ASTNode *node, size_t dest) {
         Type *pt = (ft && ft->kind == TYPE_FUNC && i < ft->param_count) ? ft->params[i] : NULL;
         gen_expr_as(cg, arg, base + offs[i], pt);
     }
-    emit(cg, INSTR_ABC(OP_CALL, base, (int)argc, 1));
+    emit(cg, INSTR_ABCN(OP_CALL, base, (int)argc, 1,
+                        is_local_off(cg, dest) ? 0 : 1));
     if (base != dest)
         emit(cg, INSTR_ABCN(OP_MOVEN, dest, base, 0, (int)node_size(node)));
     reg_free(cg, off);
@@ -683,13 +715,15 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
                     /* `[expr; n]` with a runtime count: start empty and let
                        the VM append n copies of the value (it is evaluated
                        once, like the constant form). */
-                    emit(cg, INSTR_ABC(OP_NEWARRAY, dest, (int)esize, 0));
+                    emit(cg, INSTR_ABCN(OP_NEWARRAY, dest, (int)esize, 0,
+                                        pool_dest(cg, dest, t) ? 1 : 0));
                     size_t isz = type_size(cg->sema->types.int_type);
                     size_t cnt = reg_alloc(cg, isz);
                     gen_expr_as(cg, node->as.array.count_expr, cnt,
                                 cg->sema->types.int_type);
                     size_t v = reg_alloc(cg, esize);
                     gen_expr_as(cg, node->as.array.repeat, v, t->base);
+                    promote(cg, v, t->base);
                     emit(cg, INSTR_ABC(OP_ARRAY_REPEAT, dest, cnt, v));
                     reg_free(cg, esize);
                     reg_free(cg, isz);
@@ -697,11 +731,13 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
                 }
                 size_t n = node->as.array.repeat ? node->sema.count
                                                  : array_length(elems);
-                emit(cg, INSTR_ABC(OP_NEWARRAY, dest, (int)esize, (int)n));
+                emit(cg, INSTR_ABCN(OP_NEWARRAY, dest, (int)esize, (int)n,
+                                    pool_dest(cg, dest, t) ? 1 : 0));
                 if (node->as.array.repeat) {
                     /* `[expr; n]`: evaluate once, append n times. */
                     size_t v = reg_alloc(cg, esize);
                     gen_expr_as(cg, node->as.array.repeat, v, t->base);
+                    promote(cg, v, t->base);
                     for (size_t i = 0; i < n; i++)
                         emit(cg, INSTR_ABCN(OP_APPEND, dest, v, 0, (int)esize));
                     reg_free(cg, esize);
@@ -710,6 +746,7 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
                         ASTNode *e = *(ASTNode **)array_get(elems, i);
                         size_t v = reg_alloc(cg, esize);
                         gen_expr_as(cg, e, v, t->base);
+                        promote(cg, v, t->base);
                         emit(cg, INSTR_ABCN(OP_APPEND, dest, v, 0, (int)esize));
                         reg_free(cg, esize);
                     }
@@ -827,7 +864,8 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
                 reg_alloc(cg, VSLOT);
                 gen_expr_as(cg, ln, base, cg->sema->types.string);
                 gen_expr_as(cg, rn, base + VSLOT, cg->sema->types.string);
-                emit(cg, INSTR_ABC(OP_CALLNATIVE, base, concat_id, 2));
+                emit(cg, INSTR_ABCN(OP_CALLNATIVE, base, concat_id, 2 * VSLOT,
+                                    pool_dest(cg, dest, node->type) ? 1 : 0));
                 if (base != dest) emit(cg, INSTR_ABC(OP_MOVE, dest, base, 0));
                 cg->next_off = saved;
                 break;
@@ -887,7 +925,8 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
         case AST_TABLE_LITERAL: {
             Type *t = node->type;
             size_t fields_n = t ? t->size : 0;
-            emit(cg, INSTR_ABX(OP_NEWOBJ, dest, (int)fields_n));
+            emit(cg, INSTR_ABXN(OP_NEWOBJ, dest, (int)fields_n,
+                                pool_dest(cg, dest, t) ? 1 : 0));
             Array *fields = node->as.table.fields;
 
             /* The object is built in declaration order: each member takes the
@@ -910,6 +949,7 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
                     cg->default_obj_off = dest;
                     gen_expr_as(cg, value, v, m->type);
                     cg->default_obj_off = saved_obj;
+                    promote(cg, v, m->type);
                     emit(cg, INSTR_ABCN(OP_SETFIELD, dest, m->slot, v, (int)sz));
                     reg_free(cg, sz);
                 }
@@ -940,9 +980,13 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
             for (size_t i = 0; i < nup; i++) {
                 Symbol *u = *(Symbol **)array_get(ups, i);
                 gen_symbol_to(cg, u, src + fn->up_off[i]);
+                /* A capture makes the value reachable from the closure, which
+                   may outlive the frame: promote it. */
+                promote(cg, src + fn->up_off[i], u ? u->type : NULL);
             }
             int k = function_add_const(cg->fn, const_func(fn));
-            emit(cg, INSTR_ABC(OP_CLOSURE, dest, k, (int)src));
+            emit(cg, INSTR_ABCN(OP_CLOSURE, dest, k, (int)src,
+                                pool_dest(cg, dest, node->type) ? 1 : 0));
             cg->next_off = saved;
             break;
         }
@@ -988,6 +1032,8 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
             size_t builder = reg_alloc(cg, VSLOT + VSLOT);
             if (cg->interp_depth == 0) {
                 int scratch_id = native_find("str_buf_scratch");
+                /* The scratch builder is process-global and reused: never
+                   pooled (N = 0). */
                 emit(cg, INSTR_ABC(OP_CALLNATIVE, builder, scratch_id, 0));
             } else {
                 emit(cg, INSTR_ABC(OP_NEWARRAY, builder, 1, estimate));
@@ -997,13 +1043,14 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
                 ASTNode *part = *(ASTNode **)array_get(parts, i);
                 int k = kind_of(part->type);
                 int add = add_any_id;
+                Type *want = part->type;
                 if (part->type && part->type->kind == TYPE_STRING) {
                     gen_expr_to(cg, part, builder + VSLOT);
                     add = add_str_id;
                 } else if (k == KIND_TAGGED) {
                     gen_expr_to(cg, part, builder + VSLOT);
                 } else {
-                    Type *want = cg->sema->types.int64_type;
+                    want = cg->sema->types.int64_type;
                     if (k == KIND_UINT32) {
                         add = add_uint32_id;
                         want = cg->sema->types.uint_type;
@@ -1018,10 +1065,14 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
                     }
                     gen_expr_as(cg, part, builder + VSLOT, want);
                 }
-                emit(cg, INSTR_ABC(OP_CALLNATIVE, builder, add, 2));
+                /* The add natives return the builder itself, so the call is
+                   never pooled (N = 0); C is the block size. */
+                emit(cg, INSTR_ABCN(OP_CALLNATIVE, builder, add,
+                                    (int)(VSLOT + type_size(want)), 0));
             }
             cg->interp_depth--;
-            emit(cg, INSTR_ABC(OP_CALLNATIVE, builder, build_id, 1));
+            emit(cg, INSTR_ABCN(OP_CALLNATIVE, builder, build_id, VSLOT,
+                                pool_dest(cg, dest, node->type) ? 1 : 0));
             if (builder != dest) emit(cg, INSTR_ABC(OP_MOVE, dest, builder, 0));
             reg_free(cg, VSLOT + VSLOT);
             break;
@@ -1127,12 +1178,16 @@ static void gen_assign(Codegen *cg, Symbol *sym, ASTNode *value) {
     if (sym && sym->is_global) {
         size_t r = reg_alloc(cg, size);
         gen_expr_as(cg, value, r, st);
+        promote(cg, r, st);
         emit(cg, INSTR_ABXN(OP_SETGLOBAL, r, sym->slot, (int)size));
         reg_free(cg, size);
     } else if (sym) {
         size_t r = local_get(cg, sym);
         if (r == NO_REG) { r = reg_alloc(cg, size); local_set(cg, sym, r); }
         gen_expr_as(cg, value, r, st);
+        /* A local is a durable slot: a value copied into one (a parameter
+           alias, a `s.buffer` view) must not stay frame-owned. */
+        promote(cg, r, st);
     } else {
         gen_expr(cg, value);
         reg_free(cg, node_size(value));
@@ -1235,6 +1290,7 @@ static void gen_stmt(Codegen *cg, ASTNode *node) {
                     gen_expr_as(cg, target->as.index.index, idx, cg->sema->types.int_type);
                     size_t val = reg_alloc(cg, size);
                     gen_expr_as(cg, node->as.assign.value, val, et);
+                    promote(cg, val, et);
                     emit(cg, INSTR_ABC(OP_SETINDEX, arr, idx, val));
                     cg->next_off = saved;
                     break;
@@ -1281,6 +1337,7 @@ static void gen_stmt(Codegen *cg, ASTNode *node) {
             gen_expr_to(cg, target, obj);
             size_t val = reg_alloc(cg, type_size(ft));
             gen_expr_as(cg, node->as.member_assign.value, val, ft);
+            promote(cg, val, ft);
             emit(cg, INSTR_ABCN(OP_SETFIELD, obj, sym ? sym->slot : 0, val,
                                 (int)type_size(ft)));
             reg_free(cg, VSLOT + type_size(ft));
@@ -1294,7 +1351,10 @@ static void gen_stmt(Codegen *cg, ASTNode *node) {
                 size_t size = type_size(rt);
                 size_t r = reg_alloc(cg, size);
                 gen_expr_as(cg, value, r, rt);
-                emit(cg, INSTR_ABC(OP_RETURN, r, (int)size, 0));
+                /* N tells the VM the result is tagged: it promotes the value
+                   or carries it into the caller's region. */
+                emit(cg, INSTR_ABCN(OP_RETURN, r, (int)size, 0,
+                                    type_is_tagged(rt) ? 1 : 0));
                 reg_free(cg, size);
             } else {
                 emit(cg, INSTR_ABC(OP_RETURN, 0, 0, 0));
@@ -1322,7 +1382,10 @@ static void gen_stmt(Codegen *cg, ASTNode *node) {
         }
 
         case AST_WHILE: {
+            /* The loop head reclaims the frame's temporaries: it dominates the
+               back-edge and every `continue`. */
             int start = (int)cg->fn->code_len;
+            emit(cg, INSTR_ABC(OP_COLLECT, 0, 0, 0));
             ASTNode *c = node->as.while_stmt.cond;
             size_t cond = reg_alloc(cg, node_size(c));
             gen_expr_to(cg, c, cond);
@@ -1357,6 +1420,7 @@ static void gen_stmt(Codegen *cg, ASTNode *node) {
             gen_stmt(cg, node->as.for_stmt.init);
 
             int cond_pos = (int)cg->fn->code_len;
+            emit(cg, INSTR_ABC(OP_COLLECT, 0, 0, 0));
             ASTNode *c = node->as.for_stmt.cond;
             /* An empty condition (`for (;;)`) has no test and no exit jump:
                the loop only leaves through `break` (Decision 5). */
@@ -1465,7 +1529,7 @@ static void gen_stmt(Codegen *cg, ASTNode *node) {
                         gen_symbol_to(cg, c->sym, base);
                         emit(cg, INSTR_ABC(OP_MOVE, a0, sv, 0));
                         emit(cg, INSTR_ABC(OP_MOVE, a1, cv, 0));
-                        emit(cg, INSTR_ABC(OP_CALL, base, 2, 1));
+                        emit(cg, INSTR_ABCN(OP_CALL, base, 2, 1, 1));
                         jump_unless(cg, base, KIND_INT32, misses);
                         reg_free(cg, VSLOT * 3);
                         reg_free(cg, csize);

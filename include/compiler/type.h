@@ -166,6 +166,10 @@ void type_str(const Type *t, char *buf, size_t cap);
    numeric conversion rules and to pick the VM kind. */
 bool type_is_unsigned(const Type *t);
 
+/* True when a value of `t` is a heap pointer (String, Array, `{}`, function,
+   closure, null) rather than packed bytes. */
+bool type_is_tagged(const Type *t);
+
 /* Scopes. */
 Scope *scope_new(Arena *arena, Scope *parent);
 Symbol *scope_define(Arena *arena, Scope *scope, const char *name, Type *type,

@@ -172,6 +172,80 @@ static bool cmp_float(OpCode op, double x, double y) {
 }
 
 /* ------------------------------------------------------------------ */
+/* The frame pool                                                     */
+/* ------------------------------------------------------------------ */
+
+/* A value the pool may own: not program-owned (a constant), not the reused
+   interpolation builder, not a borrowed view, and not already tracked. */
+static bool poolable(const Obj *o) {
+    return o && !(o->flags & (OBJ_F_CONST | OBJ_F_SCRATCH | OBJ_F_READONLY |
+                              OBJ_F_POOLED | OBJ_F_PROMOTED));
+}
+
+/* Append `o` to the pool and mark it frame-owned. A failed grow leaves it
+   unpooled — the value is then script-owned, which is always safe. */
+static bool pool_add(VM *vm, Obj *o) {
+    if (vm->pool.count == vm->pool.cap) {
+        size_t cap = vm->pool.cap ? vm->pool.cap * 2 : 64;
+        Obj **p = (Obj **)realloc(vm->pool.entries, cap * sizeof(Obj *));
+        if (!p) return false;
+        vm->pool.entries = p;
+        vm->pool.cap = cap;
+    }
+    o->flags |= OBJ_F_POOLED;
+    o->flags &= ~OBJ_F_PROMOTED;
+    vm->pool.entries[vm->pool.count++] = o;
+    return true;
+}
+
+/* Free every entry above `base` that no durable store promoted. A promoted
+   value is script-owned and skipped; the mark is the tombstone, so no scan is
+   needed. Popping an entry clears the pooled mark: the object is no longer
+   pool-tracked, so a later `ob_free` frees it directly. */
+static void pool_collect(VM *vm, size_t base) {
+    while (vm->pool.count > base) {
+        Obj *o = vm->pool.entries[--vm->pool.count];
+        bool promoted = (o->flags & OBJ_F_PROMOTED) != 0;
+        o->flags &= ~OBJ_F_POOLED;
+        if (!promoted) ob_free(o);
+    }
+}
+
+/* Drop `o`'s entry from the region above `base`, if it is there: the return
+   carry moves a value's entry into the caller's region. */
+static void pool_remove(VM *vm, size_t base, Obj *o) {
+    for (size_t i = base; i < vm->pool.count; i++) {
+        if (vm->pool.entries[i] == o) {
+            vm->pool.entries[i] = vm->pool.entries[--vm->pool.count];
+            o->flags &= ~OBJ_F_POOLED;
+            return;
+        }
+    }
+}
+
+/* Does the result pointer equal a tagged argument? The block is laid out with
+   C alignment, so a pointer argument sits at an 8-aligned offset; the first
+   argument's slot is overwritten by the result, so it was snapshotted before
+   the call. A packed argument that happens to match only skips the pool. */
+static bool arg_alias(const uint8_t *base, size_t block, const Obj *res) {
+    for (size_t off = sizeof(void *); off + sizeof(void *) <= block;
+         off += sizeof(void *)) {
+        void *arg;
+        memcpy(&arg, base + off, sizeof(void *));
+        if (arg == (const void *)res) return true;
+    }
+    return false;
+}
+
+/* A `s.buffer` view is embedded in its String: promoting a view promotes the
+   string, so the pool cannot free the bytes the view aliases. */
+static Obj *promote_target(Obj *o) {
+    if (o && o->kind == OBJ_ARRAY && (o->flags & OBJ_F_READONLY))
+        return (Obj *)((uint8_t *)o - offsetof(String, view));
+    return o;
+}
+
+/* ------------------------------------------------------------------ */
 /* VM lifecycle                                                       */
 /* ------------------------------------------------------------------ */
 
@@ -181,11 +255,21 @@ void vm_init(VM *vm, size_t global_size) {
     vm->stack = NULL;
     vm->stack_cap = 0;
     vm->frame_count = 0;
+    vm->pool.entries = NULL;
+    vm->pool.count = 0;
+    vm->pool.cap = 0;
 }
 
 void vm_free(VM *vm) {
+    /* Still-pooled values are unreachable by construction: an aborted run
+       strands nothing. */
+    pool_collect(vm, 0);
+    free(vm->pool.entries);
     free(vm->globals);
     free(vm->stack);
+    vm->pool.entries = NULL;
+    vm->pool.count = 0;
+    vm->pool.cap = 0;
     vm->globals = NULL;
     vm->stack = NULL;
     vm->stack_cap = 0;
@@ -205,6 +289,8 @@ int vm_run(VM *vm, Function *program) {
     f->ip = 0;
     f->base = 0;
     f->ret_base = 0;
+    f->pool_base = 0;
+    f->ret_temp = false;
     vm->frame_count = 1;
 
 /* Registers are byte offsets from the frame base. A tagged register holds a
@@ -618,6 +704,10 @@ int vm_run(VM *vm, Function *program) {
                        embedded view, so handing it out allocates nothing. */
                     String *s = (String *)obj;
                     if (c == 0) {
+                        /* The view aliases the string's bytes. It is handed
+                           out freely: a store of it promotes the parent
+                           (`OP_PROMOTE`), so the pool cannot free the bytes
+                           while the view is live. */
                         *(Array **)dst = &s->view;
                     } else if (c == 1) {
                         int64_t len = (int64_t)s->length;
@@ -681,9 +771,12 @@ int vm_run(VM *vm, Function *program) {
                 break;
             }
 
-            case OP_NEWOBJ:
-                R(OP_A(ins)) = (void *)object_new((size_t)OP_BX(ins));
+            case OP_NEWOBJ: {
+                Object *o = object_new((size_t)OP_BX(ins));
+                R(OP_A(ins)) = (void *)o;
+                if (OP_N(ins) && poolable((Obj *)o)) pool_add(vm, (Obj *)o);
                 break;
+            }
 
             case OP_NEWARRAY: {
                 size_t a = (size_t)OP_A(ins);
@@ -695,6 +788,7 @@ int vm_run(VM *vm, Function *program) {
                     return 1;
                 }
                 R(a) = arr;
+                if (OP_N(ins) && poolable((Obj *)arr)) pool_add(vm, (Obj *)arr);
                 break;
             }
 
@@ -911,6 +1005,8 @@ int vm_run(VM *vm, Function *program) {
                 nf->ip = 0;
                 nf->base = base;
                 nf->ret_base = f->base + a;
+                nf->pool_base = vm->pool.count;
+                nf->ret_temp = OP_N(ins) != 0;
                 f = nf;
                 break;
             }
@@ -936,6 +1032,7 @@ int vm_run(VM *vm, Function *program) {
                            vm->stack + f->base + c + cfn->up_off[i],
                            cfn->up_size[i]);
                 R(a) = cl;
+                if (OP_N(ins) && poolable((Obj *)cl)) pool_add(vm, (Obj *)cl);
                 break;
             }
 
@@ -955,19 +1052,65 @@ int vm_run(VM *vm, Function *program) {
             case OP_CALLNATIVE: {
                 size_t a = (size_t)OP_A(ins);
                 int bx = (int)OP_B(ins);
+                size_t block = (size_t)OP_C(ins);   /* argument block size */
+                bool pool = OP_N(ins) != 0;
+                uint8_t *base = vm->stack + f->base + a;
+                /* The result overwrites the first argument's slot, so the
+                   alias guard needs its value from before the call. */
+                void *first = NULL;
+                if (pool) memcpy(&first, base, sizeof(void *));
                 OBY_ALLOC_NATIVE();
-                native_call(bx, vm->stack + f->base + a, vm->stack + f->base + a);
+                native_call(bx, base, base);
+                if (pool) {
+                    Obj *res = *(Obj **)base;
+                    if (poolable(res) && res != first && !arg_alias(base, block, res))
+                        pool_add(vm, res);
+                }
                 break;
             }
+
+            case OP_PROMOTE: {
+                Obj *o = R(OP_A(ins));
+                if (o) promote_target(o)->flags |= OBJ_F_PROMOTED;
+                break;
+            }
+
+            case OP_COLLECT:
+                pool_collect(vm, f->pool_base);
+                break;
 
             case OP_RETURN: {
                 size_t a = (size_t)OP_A(ins);
                 size_t b = (size_t)OP_B(ins);   /* bytes */
                 size_t ret_base = f->ret_base;
                 uint8_t *results = vm->stack + f->base + a;
+                Obj *carry = NULL;
+                if (OP_N(ins) && b >= sizeof(void *)) {
+                    Obj *res = *(Obj **)results;
+                    if (res && (res->flags & OBJ_F_POOLED) &&
+                        !(res->flags & OBJ_F_PROMOTED)) {
+                        if (f->ret_temp) {
+                            /* The caller's slot is a temporary: move the entry
+                               into the caller's region, so its collect
+                               reclaims the value. */
+                            pool_remove(vm, f->pool_base, res);
+                            carry = res;
+                        } else {
+                            res->flags |= OBJ_F_PROMOTED;   /* the caller owns it */
+                        }
+                    } else if (res && (res->flags & OBJ_F_READONLY)) {
+                        /* A returned view: its parent must outlive it. */
+                        promote_target(res)->flags |= OBJ_F_PROMOTED;
+                    }
+                }
                 vm->frame_count--;
-                if (vm->frame_count == 0) return 0;
+                if (vm->frame_count == 0) {
+                    pool_collect(vm, f->pool_base);
+                    return 0;
+                }
                 if (b) memmove(vm->stack + ret_base, results, b);
+                pool_collect(vm, f->pool_base);
+                if (carry) pool_add(vm, carry);
                 f = &vm->frames[vm->frame_count - 1];
                 break;
             }

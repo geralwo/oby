@@ -1140,6 +1140,11 @@ allocated (numbers, functions) are ignored, and so is a string constant (a
 literal): the program owns it, not the script. A view such as `s.buffer` is
 owned by its string and is not freed.
 
+A value the script never stored anywhere — an unnamed temporary, like the result
+of `"${x}"` or `s.trim()` — is reclaimed by the VM itself at the next loop head
+or return (the frame pool, `docs/vm.md` §3). Freeing one by hand is allowed and
+is applied at that same point.
+
 `args()` is the command line as the process saw it: `args()[0]` is how the binary
 was invoked — `./build/oby`, or the executable itself when the program is bundled
 — then the script path and its arguments, so `./build/oby tool.oby a b` sees all
