@@ -170,6 +170,56 @@ static void promote(Codegen *cg, size_t reg, Type *t) {
     if (type_is_tagged(t)) emit(cg, INSTR_ABC(OP_PROMOTE, reg, 0, 0));
 }
 
+/* Does `node` contain a call? An interpolation part that calls an OBY function
+   can re-enter an interpolation, and the shared scratch builder is not
+   reentrant (the inner one resets it), so such a part needs a fresh builder. */
+static bool expr_has_call(ASTNode *node) {
+    if (!node) return false;
+    switch (node->kind) {
+        case AST_CALL:
+            return true;
+        case AST_BINARY_EXPR:
+            return expr_has_call(node->as.binary.left) ||
+                   expr_has_call(node->as.binary.right);
+        case AST_UNARY_EXPR:
+            return expr_has_call(node->as.unary.operand);
+        case AST_MEMBER_ACCESS:
+            return expr_has_call(node->as.member_access.object);
+        case AST_INDEX:
+            return expr_has_call(node->as.index.target) ||
+                   expr_has_call(node->as.index.index);
+        case AST_INTERPOLATED_STRING: {
+            Array *parts = node->as.interpolated.parts;
+            for (size_t i = 0; i < array_length(parts); i++) {
+                if (expr_has_call(*(ASTNode **)array_get(parts, i))) return true;
+            }
+            return false;
+        }
+        case AST_ARRAY_LITERAL: {
+            Array *elems = node->as.array.elements;
+            for (size_t i = 0; i < array_length(elems); i++) {
+                if (expr_has_call(*(ASTNode **)array_get(elems, i))) return true;
+            }
+            return expr_has_call(node->as.array.repeat) ||
+                   expr_has_call(node->as.array.count_expr);
+        }
+        case AST_TABLE_LITERAL: {
+            Array *fields = node->as.table.fields;
+            for (size_t i = 0; i < array_length(fields); i++) {
+                ASTNode *f = *(ASTNode **)array_get(fields, i);
+                if (!f) continue;
+                if (f->kind == AST_ASSIGN && expr_has_call(f->as.assign.value)) return true;
+                if (f->kind == AST_BIND && expr_has_call(f->as.bind.value)) return true;
+                if (f->kind == AST_MEMBER_ASSIGN &&
+                    expr_has_call(f->as.member_assign.value)) return true;
+            }
+            return false;
+        }
+        default:
+            return false;
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* Locals                                                             */
 /* ------------------------------------------------------------------ */
@@ -1082,7 +1132,14 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
                <part>; }`: the part sits right after the builder's pointer
                slot, converted to the native's parameter type. */
             size_t builder = reg_alloc(cg, VSLOT + VSLOT);
-            if (cg->interp_depth == 0) {
+            /* The scratch builder is shared and not reentrant: a part that
+               calls an OBY function can re-enter an interpolation and wipe
+               what this one has built, so such a part gets a fresh builder. */
+            bool scratch_ok = cg->interp_depth == 0;
+            for (size_t i = 0; scratch_ok && i < n; i++) {
+                if (expr_has_call(*(ASTNode **)array_get(parts, i))) scratch_ok = false;
+            }
+            if (scratch_ok) {
                 int scratch_id = native_find("str_buf_scratch");
                 /* The scratch builder is process-global and reused: never
                    pooled (N = 0). */

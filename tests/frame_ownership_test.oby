@@ -1,0 +1,169 @@
+// Frame ownership: the shapes the frame pool, the arena and frame-owned locals
+// have to get right. A wrong classification shows up here as a wrong value (or,
+// under -DOBY_POOL_POISON, as garbage); the leak probes measure the memory side.
+//
+// Every case runs in a loop, because that is where a collect happens: a value
+// the frame reclaimed too early is read back on the next pass.
+//
+// Two cases leak by design and valgrind will say so: a local declared inside a
+// loop body is script-owned (a store may overwrite it every pass, and the
+// slot's old value cannot be told from a dead temporary's), so `loop_local` and
+// `closures` retain one string per pass. That is the documented behavior, not a
+// regression — the leak probes cover what the frame does reclaim.
+
+check = (int cond) {
+	print(int::to_str(1 / cond))
+}
+
+sink = ""
+sink2 = ""
+
+store = (String v) { $sink2 = v }
+
+// 1: temps in a loop (interpolation, concat, slice, trim, to_str, to_upper,
+// replace) — all consumed where they are created.
+temps = (int n) -> int {
+	local total = 0
+	local s = "  hello world  "
+	for (local i = 0; i < n; i += 1) {
+		total += "${i}".length
+		total += (s + "!").length
+		total += s.slice(1, 4).length
+		total += s.trim().length
+		total += i.to_str().length
+		total += s.to_upper().length
+		total += s.replace("l", "L").length
+	}
+	return total
+}
+
+// 2: locals in a loop: an accumulator and a copy of it.
+locals = (int n) -> int {
+	local acc = ""
+	local copy = ""
+	for (local i = 0; i < n; i += 1) {
+		acc = acc + "x"
+		copy = acc
+	}
+	return acc.length + copy.length
+}
+
+// 3: a local stored in a global and returned.
+escape = (int n) -> String {
+	local out = ""
+	for (local i = 0; i < n; i += 1) {
+		out = "${out}${i}"
+	}
+	$sink = out
+	return out
+}
+
+// 4: a local passed to a function that stores it.
+pass = (int n) -> int {
+	local v = "${n}"
+	store(v)
+	return v.length + $sink2.length
+}
+
+// 5: a view of a local, and a view of a temp.
+views = (int n) -> int {
+	local s = "abcdef"
+	local b = s.buffer
+	local total = 0
+	for (local i = 0; i < n; i += 1) {
+		total += b.length
+		total += s.buffer[0]
+	}
+	return total
+}
+
+// 6: a closure capturing a loop-body local.
+closures = (int n) -> int {
+	local total = 0
+	for (local i = 0; i < n; i += 1) {
+		local base = "${i}"
+		local f = () -> int { return base.length }
+		total += f()
+	}
+	return total
+}
+
+// 7: containers holding values, freed by hand.
+containers = (int n) -> int {
+	local total = 0
+	for (local i = 0; i < n; i += 1) {
+		local xs = ["${i}", "${i}"]
+		local o = { s = "${i}" }
+		total += xs.length + o.s.length
+		object::free(xs)
+		object::free(o)
+	}
+	return total
+}
+
+// 8: freeing a frame-owned value by hand.
+frees = (int n) -> int {
+	local total = 0
+	for (local i = 0; i < n; i += 1) {
+		local s = "${i}"
+		total += s.length
+		object::free(s)
+	}
+	return total
+}
+
+// 9: recursion, with a returned local at each level. The recursive call sits
+// inside an interpolation, so the shared scratch builder must not be used: the
+// inner interpolation would reset it and wipe what the outer one has built.
+depth = (int n) -> String {
+	if n <= 0 { return "" }
+	local s = "${n}"
+	return "${s}${depth(n - 1)}"
+}
+
+// 10: a loop-body local (script-owned by design).
+loop_local = (int n) -> int {
+	local total = 0
+	for (local i = 0; i < n; i += 1) {
+		local s = "${i}"
+		total += s.length
+	}
+	return total
+}
+
+// 11: a parameter re-assigned.
+param = (String p) -> String {
+	p = p + "!"
+	return p
+}
+
+// 12: nested interpolations.
+nested = (int n) -> int {
+	local total = 0
+	for (local i = 0; i < n; i += 1) {
+		total += "${"${i}"}".length
+	}
+	return total
+}
+
+run = () {
+	local n = 200
+	// 2 * sum(len(i)) + 60 per pass: concat 16, slice 3, trim 11, upper 15,
+	// replace 15.
+	check(temps(n) == 12980)
+	check(locals(n) == 400)
+	check(escape(n).length == 490)
+	check($sink == escape(n))
+	check(pass(n) == 6)
+	check(views(n) == 20600)
+	check(closures(n) == 490)
+	check(containers(n) == 890)
+	check(frees(n) == 490)
+	check(depth(20) == "2019181716151413121110987654321")
+	check(depth(2) == "21")
+	check(loop_local(n) == 490)
+	check(param("q") == "q!")
+	check(nested(n) == 490)
+}
+run()
+print("ok\n")
