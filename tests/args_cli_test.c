@@ -185,6 +185,17 @@ int main(void) {
     check("-emit prints the script", out && strstr(out, "print(\"${args().length}"));
     free(out);
 
+    /* `-printast-all` dumps every loaded unit, each under a header naming its
+       file: the prelude first, the script last. */
+    check("-printast-all prints every unit",
+          run("build/oby -printast-all " SCRIPT) == 0);
+    out = read_all(RUNOUT);
+    check("-printast-all heads the prelude",
+          out && strstr(out, "=== src/prelude/core.oby ===") != NULL);
+    check("-printast-all heads the script",
+          out && strstr(out, "=== " SCRIPT " ===") != NULL);
+    free(out);
+
     system("rm -rf " DIR);
     printf("%s\n", fails ? "FAILED" : "ok");
     return fails ? 1 : 0;

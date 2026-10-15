@@ -23,6 +23,8 @@ static const CliOption OPTIONS[] = {
       "-check", "check the script for errors (parse + typecheck)" },
     { { "-printast", NULL }, true, CLI_MODE_PRINT_AST, CLI_PARSE_OK,
       "-printast", "print the parsed and typed AST" },
+    { { "-printast-all", NULL }, true, CLI_MODE_PRINT_AST_ALL, CLI_PARSE_OK,
+      "-printast-all", "print the typed AST of the prelude, imports and script" },
     { { "-emit", NULL }, true, CLI_MODE_EMIT, CLI_PARSE_OK,
       "-emit", "write the parsed script back out as OBY" },
     { { "--lsp", NULL }, true, CLI_MODE_LSP, CLI_PARSE_OK,

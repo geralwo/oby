@@ -10,7 +10,8 @@ source ──▶ lexer ──▶ parser ──▶ sema ──▶ codegen ──�
 
 `src/main.c` drives it: read the file, lex and parse it, typecheck it (which also
 loads the prelude and any `use`d files), then compile it and hand the result to
-the VM. `-check` stops after sema; `-printast` also prints the typed AST.
+the VM. `-check` stops after sema; `-printast` also prints the typed AST, and
+`-printast-all` prints it for every loaded file.
 
 Sources are looked up in the **embedded table** first (`core/embed.h`) and read
 from disk otherwise. The prelude is baked into the binary by `compile.sh`
@@ -171,6 +172,7 @@ The command line is parsed by `src/cli.c` (`include/cli.h` states the rules);
 | `oby <script.oby> [arguments...]` | compile and run |
 | `oby -check <script.oby>` | stop after sema (parse + typecheck) |
 | `oby -printast <script.oby>` | print the typed AST (when there are no errors) |
+| `oby -printast-all <script.oby>` | print the typed AST of every loaded file |
 | `oby -emit <script.oby>` | write the parsed script back out as OBY (`ast_emit`) |
 | `oby --bundle <script.oby> <output>` | write a standalone executable |
 | `oby --lsp` | speak LSP on stdio |
@@ -192,10 +194,12 @@ message and the usage there and exits non-zero, while `-h` prints the usage to
 stdout and exits 0.
 
 `-printast` output comes from `ast_printer.c`: an indented tree where each node
-shows its kind, its resolved type, and the names involved. `-emit` output comes
-from `ast_emit.c`: the source the parser read, conservatively parenthesized. It
-is not a formatter — comments are not in the tree — and it stops before
-checking, so `i += 1` is written back as itself.
+shows its kind, its resolved type, and the names involved. `-printast-all` prints
+that tree for every loaded unit — the prelude, its imports and the script, each
+under a `=== <file> ===` header, in dependency order. `-emit` output comes from
+`ast_emit.c`: the source the parser read, conservatively parenthesized. It is not
+a formatter — comments are not in the tree — and it stops before checking, so
+`i += 1` is written back as itself.
 
 **Standalone executables.** `--bundle` compiles the entry with the prelude and
 its imports (`vm/image.c` serializes the result) and writes `<output>` as a

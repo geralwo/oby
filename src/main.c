@@ -40,6 +40,7 @@ static int compile_source(const char *label, char *source, CliMode mode) {
     } else {
         ok = frontend_run(&fe, label, source);
         if (ok && mode == CLI_MODE_PRINT_AST) print_ast(fe.program, 0);
+        if (ok && mode == CLI_MODE_PRINT_AST_ALL) print_ast_units(fe.sema.programs);
     }
     diag_summary(&fe.diag);
 
@@ -275,11 +276,12 @@ int main(int argc, char *argv[]) {
         case CLI_MODE_BUNDLE:
             return bundle_command(argv[0], opts.input, opts.output);
 
-        /* `-check`, `-printast` and `-emit` stop after the frontend; the
-           default mode runs the compiled bytecode. */
+        /* `-check`, `-printast`, `-printast-all` and `-emit` stop after the
+           frontend; the default mode runs the compiled bytecode. */
         case CLI_MODE_RUN:
         case CLI_MODE_CHECK:
         case CLI_MODE_PRINT_AST:
+        case CLI_MODE_PRINT_AST_ALL:
         case CLI_MODE_EMIT:
             break;
     }

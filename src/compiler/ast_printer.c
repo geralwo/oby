@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "compiler/ast.h"
+#include "compiler/sema.h"
 
 static void print_indent(int depth) {
     for (int i = 0; i < depth; i++) printf("  ");
@@ -570,4 +571,16 @@ static void print_ast_p(ASTNode *node, int depth, const char *prefix) {
 
 void print_ast(ASTNode *node, int depth) {
     print_ast_p(node, depth, "");
+}
+
+/* `-printast-all`: every loaded unit, each under a header naming its file. The
+   units arrive in dependency order — the prelude first, the script last —
+   because sema pushes a file after everything it `use`s. */
+void print_ast_units(Array *units) {
+    for (size_t i = 0; i < array_length(units); i++) {
+        ProgramUnit *u = *(ProgramUnit **)array_get(units, i);
+        if (i) printf("\n");
+        printf("=== %s ===\n", u->file);
+        print_ast(u->program, 0);
+    }
 }

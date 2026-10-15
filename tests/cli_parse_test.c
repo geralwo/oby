@@ -99,6 +99,8 @@ int main(void) {
           CLI_PARSE_OK, CLI_MODE_CHECK, "s.oby", NULL },
         { "-printast", { "oby", "-printast", "s.oby", NULL },
           CLI_PARSE_OK, CLI_MODE_PRINT_AST, "s.oby", NULL },
+        { "-printast-all", { "oby", "-printast-all", "s.oby", NULL },
+          CLI_PARSE_OK, CLI_MODE_PRINT_AST_ALL, "s.oby", NULL },
         { "-emit", { "oby", "-emit", "s.oby", NULL },
           CLI_PARSE_OK, CLI_MODE_EMIT, "s.oby", NULL },
         { "-check -check repeats fine", { "oby", "-check", "-check", "s.oby", NULL },
@@ -106,6 +108,8 @@ int main(void) {
 
         /* Two modes are a conflict. */
         { "-check -printast", { "oby", "-check", "-printast", "s.oby", NULL },
+          CLI_PARSE_ERROR, CLI_MODE_RUN, NULL, NULL },
+        { "-printast -printast-all", { "oby", "-printast", "-printast-all", "s.oby", NULL },
           CLI_PARSE_ERROR, CLI_MODE_RUN, NULL, NULL },
         { "--lsp -check", { "oby", "--lsp", "-check", NULL },
           CLI_PARSE_ERROR, CLI_MODE_RUN, NULL, NULL },

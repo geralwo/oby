@@ -24,12 +24,13 @@
    - `--lsp` takes no script and no arguments. */
 
 typedef enum {
-    CLI_MODE_RUN,        /* compile and run the script (the default) */
-    CLI_MODE_CHECK,      /* -check: stop after the frontend */
-    CLI_MODE_PRINT_AST,  /* -printast: stop after the frontend, print the tree */
-    CLI_MODE_EMIT,       /* -emit: stop after the frontend, print the source */
-    CLI_MODE_LSP,        /* --lsp: speak LSP on stdio */
-    CLI_MODE_BUNDLE,     /* --bundle: write a standalone executable */
+    CLI_MODE_RUN,           /* compile and run the script (the default) */
+    CLI_MODE_CHECK,         /* -check: stop after the frontend */
+    CLI_MODE_PRINT_AST,     /* -printast: stop after the frontend, print the tree */
+    CLI_MODE_PRINT_AST_ALL, /* -printast-all: ... every loaded file's tree */
+    CLI_MODE_EMIT,          /* -emit: stop after the frontend, print the source */
+    CLI_MODE_LSP,           /* --lsp: speak LSP on stdio */
+    CLI_MODE_BUNDLE,        /* --bundle: write a standalone executable */
 } CliMode;
 
 typedef struct {
