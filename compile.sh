@@ -2,23 +2,211 @@
 
 set -euo pipefail
 
+# A glob that matches nothing expands to nothing, so the loops below need no
+# per-file existence tests.
+shopt -s nullglob
+
 PRELUDE_DIR="src/prelude"
 
 CFLAGS="-std=c11 -Wall -Wextra -Werror -pedantic -Iinclude -Ivendor -O2 -fwrapv -pthread -DOBY_PRELUDE_DIR=\"$PRELUDE_DIR\""
 
 BINARY_NAME="oby"
 BUILD_DIR="build"
+OBJ_DIR="$BUILD_DIR/obj"
+RESULT_DIR="$BUILD_DIR/test-results"
 SRC_FILE=".sources"
 BINARY_ARGS=""
 EMBED_GEN="tools/embed_gen.c"
 EMBED_SRC="$BUILD_DIR/prelude_embed.c"
+EMBED_OBJ="$OBJ_DIR/prelude_embed.o"
+
+# How many compile/test jobs run at once. Override with JOBS=n.
+JOBS="${JOBS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
+
+# Test counters, reset by _run_tests and updated by the test runners.
+PASS=0
+FAIL=0
+
+# Set by _build_objects when it compiled anything.
+REBUILT=0
+
+# File mtimes in milliseconds since the epoch, filled by _harvest_mtimes.
+declare -A MTIME=()
+
+# Newest mtime among the sources and headers, also from _harvest_mtimes.
+NEWEST_DEP=0
+
+# Object path for a source file. The tree is mirrored under build/obj/ so two
+# sources with the same basename can never share an object.
+function _obj_for()
+{
+	if [ "$1" = "$EMBED_SRC" ]; then
+		echo "$EMBED_OBJ"
+	else
+		echo "$OBJ_DIR/${1%.c}.o"
+	fi
+}
+
+# Harvest the mtimes of every source, header, tool, object and binary into
+# MTIME, in one find pass. Staleness checks are then pure bash arithmetic: a
+# stat per file through the shell costs more than the whole check on a slow
+# filesystem. NEWEST_DEP is the newest source or header, which lets _stale
+# skip reading the -MMD file when nothing can be newer than the object.
+function _harvest_mtimes()
+{
+	local line
+	local t
+	local p
+
+	MTIME=()
+	NEWEST_DEP=0
+	while IFS= read -r line; do
+		t="${line%% *}"
+		p="${line#* }"
+		t="${t/./}"
+		t="${t:0:13}"
+		MTIME["$p"]="$t"
+		case "$p" in
+		src/*|include/*|vendor/*)
+			if [ "$t" -gt "$NEWEST_DEP" ]; then NEWEST_DEP="$t"; fi
+			;;
+		esac
+	done < <({
+		find src include vendor tools tests build/obj -type f -printf '%T@ %p\n'
+		find build -maxdepth 1 -type f -printf '%T@ %p\n'
+	} 2>/dev/null)
+}
+
+# True when the object is missing, or older than its source or any header the
+# last compile recorded. The -MMD file is parsed in pure bash.
+function _stale()
+{
+	local src="$1"
+	local obj="$2"
+	local dep="$3"
+	local obj_t
+	local line
+	local d
+
+	obj_t="${MTIME[$obj]:-}"
+	if [ -z "$obj_t" ]; then return 0; fi
+	if [ -z "${MTIME[$src]:-}" ]; then return 0; fi
+	if [ "${MTIME[$src]}" -gt "$obj_t" ]; then return 0; fi
+	# No source or header is newer than the object: nothing to look up.
+	if [ "$obj_t" -ge "$NEWEST_DEP" ]; then return 1; fi
+	if [ -z "${MTIME[$dep]:-}" ]; then return 0; fi
+	while IFS= read -r line; do
+		line="${line//\\/}"
+		line="${line#*:}"
+		for d in $line; do
+			if [ "${MTIME[$d]:-0}" -gt "$obj_t" ]; then return 0; fi
+		done
+	done < "$dep"
+	return 1
+}
+
+# True when any of the given files is newer than the reference file.
+function _newer_than()
+{
+	local ref="$1"
+	local ref_t
+	local f
+
+	shift
+	ref_t="${MTIME[$ref]:-}"
+	if [ -z "$ref_t" ]; then return 0; fi
+	for f in "$@"; do
+		if [ "${MTIME[$f]:-0}" -gt "$ref_t" ]; then return 0; fi
+	done
+	return 1
+}
+
+# Compile one source into its object. Output is captured and shown only on
+# failure, so parallel jobs do not interleave their diagnostics.
+function _compile()
+{
+	local src="$1"
+	local obj="$2"
+	local log
+
+	log="$(mktemp)"
+	mkdir -p "$(dirname "$obj")"
+	if gcc $CFLAGS -MMD -MP -c "$src" -o "$obj" >"$log" 2>&1; then
+		rm -f "$log"
+		return 0
+	fi
+	echo "  FAIL $src"
+	sed 's/^/        /' "$log"
+	rm -f "$log" "$obj"
+	return 1
+}
+
+# Run the given commands in parallel, at most $JOBS at a time. Returns
+# non-zero when any of them failed.
+function _pool()
+{
+	local -a pids=()
+	local cmd
+	local p
+	local failed=0
+
+	for cmd in "$@"; do
+		eval "$cmd" &
+		pids+=("$!")
+		if [ "${#pids[@]}" -ge "$JOBS" ]; then
+			wait "${pids[0]}" || failed=1
+			pids=("${pids[@]:1}")
+		fi
+	done
+	for p in "${pids[@]}"; do
+		wait "$p" || failed=1
+	done
+	return "$failed"
+}
+
+# Compile every given source whose object is stale, in parallel.
+function _build_objects()
+{
+	local -a jobs=()
+	local src
+	local obj
+	local dep
+
+	for src in "$@"; do
+		obj="$(_obj_for "$src")"
+		dep="${obj%.o}.d"
+		if _stale "$src" "$obj" "$dep"; then
+			jobs+=("_compile '$src' '$obj'")
+		fi
+	done
+	if [ "${#jobs[@]}" -eq 0 ]; then
+		return 0
+	fi
+	REBUILT=1
+	_pool "${jobs[@]}"
+}
 
 # Bake the prelude into a C table so the compiler carries it inside the binary
-# and finds it from any working directory (see include/core/embed.h).
+# and finds it from any working directory (see include/core/embed.h). The table
+# is regenerated only when a prelude file is newer.
 function _build_embed()
 {
-	gcc $CFLAGS "$EMBED_GEN" -o "$BUILD_DIR/embed_gen"
-	"$BUILD_DIR/embed_gen" "$PRELUDE_DIR" "$EMBED_SRC" "$PRELUDE_DIR"/*.oby
+	local -a files=("$PRELUDE_DIR"/*.oby)
+	local f
+
+	if [ ! -f "$BUILD_DIR/embed_gen" ] || [ "$EMBED_GEN" -nt "$BUILD_DIR/embed_gen" ]; then
+		gcc $CFLAGS "$EMBED_GEN" -o "$BUILD_DIR/embed_gen"
+	fi
+	if [ ! -f "$EMBED_SRC" ]; then
+		"$BUILD_DIR/embed_gen" "$PRELUDE_DIR" "$EMBED_SRC" "${files[@]}"
+		return
+	fi
+	for f in "${files[@]}"; do
+		if [ "$f" -nt "$EMBED_SRC" ]; then
+			"$BUILD_DIR/embed_gen" "$PRELUDE_DIR" "$EMBED_SRC" "${files[@]}"
+			return
+		fi
+	done
 }
 
 function _build_exe()
@@ -27,7 +215,285 @@ function _build_exe()
 	if [ ! -f "$SRC_FILE" ]; then echo -e "error no source file. add a file with $0 add src/file.c" && exit; fi
 	if [ ! -d "$BUILD_DIR" ]; then mkdir "$BUILD_DIR" && echo ":: created build dir"; fi
 	_build_embed
-	gcc $CFLAGS $(cat "$SRC_FILE") "$EMBED_SRC" -o "$BUILD_DIR/$BINARY_NAME"
+	_harvest_mtimes
+	local -a srcs=()
+	local -a objs=()
+	local src
+	while IFS= read -r src; do
+		if [ -n "$src" ]; then srcs+=("$src"); fi
+	done < "$SRC_FILE"
+	REBUILT=0
+	_build_objects "${srcs[@]}" "$EMBED_SRC"
+	for src in "${srcs[@]}"; do
+		objs+=("$(_obj_for "$src")")
+	done
+	objs+=("$EMBED_OBJ")
+	# Relink only when something was rebuilt or the binary is behind.
+	if [ "$REBUILT" = "0" ] && [ -f "$BUILD_DIR/$BINARY_NAME" ] &&
+		! _newer_than "$BUILD_DIR/$BINARY_NAME" "${objs[@]}"; then
+		return 0
+	fi
+	gcc $CFLAGS "${objs[@]}" -o "$BUILD_DIR/$BINARY_NAME"
+}
+
+# Run one .oby test and print its result lines. Called in a subshell by the
+# pool, so the ok/FAIL lines are the result; the caller counts them.
+function _run_one_oby()
+{
+	local t="$1"
+	local update="$2"
+	local out
+	local ec
+	local actual
+	local actual_err
+	local golden
+	local err_golden
+	local golden_lf
+	local actual_lf
+	local want_lf
+	local got_lf
+	local test_ok
+
+	case "$t" in
+	*_runtime_error.oby)
+		# Runtime error test: must fail when run (a `vm error`, not a crash).
+		out=$(timeout 5 "$BUILD_DIR/$BINARY_NAME" "$t" 2>&1) && ec=0 || ec=$?
+		if [ "$ec" -ne 0 ] && printf '%s' "$out" | grep -q "vm error"; then
+			echo "  ok  $t (runtime error)"
+		else
+			echo "  FAIL $t (expected a runtime error)"
+			printf '%s\n' "$out" | sed 's/^/        /'
+		fi
+		;;
+	*_error.oby)
+		# Diagnostics test: must report errors.
+		out=$(timeout 5 "$BUILD_DIR/$BINARY_NAME" -check "$t" 2>&1) && ec=0 || ec=$?
+		if [ "$ec" -ne 0 ]; then
+			echo "  ok  $t (reports errors)"
+		else
+			echo "  FAIL $t (expected errors, none reported)"
+		fi
+		;;
+	*_warning.oby)
+		# Warning test: must compile cleanly, and report a warning.
+		out=$(timeout 5 "$BUILD_DIR/$BINARY_NAME" -check "$t" 2>&1) && ec=0 || ec=$?
+		if [ "$ec" -eq 0 ] && printf '%s' "$out" | grep -q "warning:"; then
+			echo "  ok  $t (reports a warning)"
+		else
+			echo "  FAIL $t (expected a warning)"
+			printf '%s\n' "$out" | sed 's/^/        /'
+		fi
+		;;
+	*)
+		# A passing test: exit 0; stdout must match `tests/<name>.out`, and
+		# stderr must be empty — or match `tests/<name>.err`, for a test that
+		# makes a warning on purpose.
+		actual="$(mktemp)"
+		actual_err="$(mktemp)"
+		timeout 5 "$BUILD_DIR/$BINARY_NAME" "$t" >"$actual" 2>"$actual_err" && ec=0 || ec=$?
+		golden="${t%.oby}.out"
+		err_golden="${t%.oby}.err"
+		if [ "$update" = "1" ] && [ "$ec" -eq 0 ]; then
+			cp "$actual" "$golden"
+			if [ -s "$actual_err" ]; then
+				cp "$actual_err" "$err_golden"
+			else
+				rm -f "$err_golden"
+			fi
+		fi
+		if [ "$ec" -ne 0 ]; then
+			echo "  FAIL $t"
+			sed 's/^/        /' "$actual"
+			sed 's/^/        (stderr) /' "$actual_err"
+		elif [ ! -f "$golden" ]; then
+			echo "  FAIL $t (no golden file; run '$0 test-update' to create it)"
+		else
+			# Fold CRLF into LF on both sides before comparing.
+			test_ok=1
+			golden_lf="$(mktemp)"
+			actual_lf="$(mktemp)"
+			sed $'s/\r$//' "$golden" >"$golden_lf"
+			sed $'s/\r$//' "$actual" >"$actual_lf"
+			if ! cmp -s "$golden_lf" "$actual_lf"; then
+				echo "  FAIL $t (output differs from $golden)"
+				diff -u "$golden_lf" "$actual_lf" | sed 's/^/        /'
+				test_ok=0
+			fi
+			rm -f "$golden_lf" "$actual_lf"
+			if [ -f "$err_golden" ]; then
+				want_lf="$(mktemp)"
+				got_lf="$(mktemp)"
+				sed $'s/\r$//' "$err_golden" >"$want_lf"
+				sed $'s/\r$//' "$actual_err" >"$got_lf"
+				if ! cmp -s "$want_lf" "$got_lf"; then
+					echo "  FAIL $t (stderr differs from $err_golden)"
+					diff -u "$want_lf" "$got_lf" | sed 's/^/        /'
+					test_ok=0
+				fi
+				rm -f "$want_lf" "$got_lf"
+			elif [ -s "$actual_err" ]; then
+				echo "  FAIL $t (wrote to stderr)"
+				sed 's/^/        /' "$actual_err"
+				test_ok=0
+			fi
+			if [ "$test_ok" = "1" ]; then
+				echo "  ok  $t"
+			fi
+		fi
+		rm -f "$actual" "$actual_err"
+		;;
+	esac
+	return 0
+}
+
+# Count result files: a file with an `ok` line is a pass, anything else a fail.
+function _count_results()
+{
+	local -a files=("$@")
+	local n=${#files[@]}
+	local ok
+
+	if [ "$n" -eq 0 ]; then return 0; fi
+	ok=$(grep -l '^  ok ' "${files[@]}" 2>/dev/null | wc -l)
+	PASS=$((PASS + ok))
+	FAIL=$((FAIL + n - ok))
+}
+
+# Run every tests/*.oby in parallel. Each result is buffered to its own file
+# and printed in test order, so the report reads the same as a serial run.
+function _run_oby_tests()
+{
+	local update="$1"
+	local -a jobs=()
+	local -a results=()
+	local i=0
+	local t
+
+	rm -rf "$RESULT_DIR"
+	mkdir -p "$RESULT_DIR"
+	for t in tests/*.oby; do
+		i=$((i + 1))
+		jobs+=("_run_one_oby '$t' '$update' > '$RESULT_DIR/oby-$(printf '%03d' "$i").txt' 2>&1")
+	done
+	if [ "${#jobs[@]}" -gt 0 ]; then
+		_pool "${jobs[@]}"
+	fi
+	results=("$RESULT_DIR"/oby-*.txt)
+	if [ "${#results[@]}" -gt 0 ]; then
+		cat "${results[@]}"
+	fi
+	_count_results "${results[@]}"
+}
+
+# A C test binary is stale when it is missing, or older than its source, its
+# own object, or any shared object it links.
+function _c_test_stale()
+{
+	local c="$1"
+	local name="$2"
+	local obj="$OBJ_DIR/tests/$name.o"
+	local dep="${obj%.o}.d"
+	local bin="$BUILD_DIR/$name"
+	local bin_t
+	local o
+
+	bin_t="${MTIME[$bin]:-}"
+	if [ -z "$bin_t" ]; then return 0; fi
+	if _stale "$c" "$obj" "$dep"; then return 0; fi
+	if [ "${MTIME[$obj]:-0}" -gt "$bin_t" ]; then return 0; fi
+	for o in "${LIB_OBJS[@]}"; do
+		if [ "${MTIME[$o]:-0}" -gt "$bin_t" ]; then return 0; fi
+	done
+	return 1
+}
+
+# Build one C test: its own object plus the shared objects. A failure leaves
+# its log in $RESULT_DIR, which the run phase reports in order.
+function _build_c_test()
+{
+	local c="$1"
+	local name="$2"
+	local obj="$OBJ_DIR/tests/$name.o"
+	local log="$RESULT_DIR/$name.build.log"
+
+	mkdir -p "$OBJ_DIR/tests"
+	rm -f "$log"
+	if ! gcc $CFLAGS -MMD -MP -c "$c" -o "$obj" >"$log" 2>&1; then
+		rm -f "$obj"
+		return 1
+	fi
+	if ! gcc $CFLAGS "$obj" "${LIB_OBJS[@]}" -o "$BUILD_DIR/$name" >>"$log" 2>&1; then
+		return 1
+	fi
+	rm -f "$log"
+	return 0
+}
+
+# Run one C test binary and print its result lines.
+function _run_one_c_test()
+{
+	local c="$1"
+	local name="$2"
+	local out
+	local ec
+
+	out=$(timeout 5 "$BUILD_DIR/$name" 2>&1) && ec=0 || ec=$?
+	if [ "$ec" -eq 0 ]; then
+		echo "  ok  $c"
+	else
+		echo "  FAIL $c"
+		printf '%s\n' "$out" | sed 's/^/        /'
+	fi
+	return 0
+}
+
+# Build the stale C tests in parallel, then run them all in parallel. Each
+# tests/*.c is a standalone test of a C primitive and must exit 0. A build
+# failure is reported in test order from its log; the tests use distinct
+# scratch directories, so running them together is safe.
+function _run_c_tests()
+{
+	local -a jobs=()
+	local -a runs=()
+	local -a results=()
+	local c
+	local name
+	local log
+	local res
+	local i=0
+
+	mkdir -p "$RESULT_DIR"
+	for c in tests/*.c; do
+		name="$(basename "$c" .c)"
+		if _c_test_stale "$c" "$name"; then
+			jobs+=("_build_c_test '$c' '$name'")
+		fi
+	done
+	if [ "${#jobs[@]}" -gt 0 ]; then
+		_pool "${jobs[@]}"
+	fi
+	for c in tests/*.c; do
+		name="$(basename "$c" .c)"
+		i=$((i + 1))
+		res="$RESULT_DIR/c-$(printf '%03d' "$i").txt"
+		log="$RESULT_DIR/$name.build.log"
+		if [ -f "$log" ]; then
+			{
+				echo "  FAIL $c (build)"
+				sed 's/^/        /' "$log"
+			} > "$res"
+			continue
+		fi
+		runs+=("_run_one_c_test '$c' '$name' > '$res' 2>&1")
+	done
+	if [ "${#runs[@]}" -gt 0 ]; then
+		_pool "${runs[@]}"
+	fi
+	results=("$RESULT_DIR"/c-*.txt)
+	if [ "${#results[@]}" -gt 0 ]; then
+		cat "${results[@]}"
+	fi
+	_count_results "${results[@]}"
 }
 
 # Run the .oby and C tests. A passing .oby test must exit 0, its stdout must
@@ -41,143 +507,29 @@ function _build_exe()
 function _run_tests()
 {
 	local update="$1"
-	local pass=0
-	local fail=0
+	local src
+
+	PASS=0
+	FAIL=0
 
 	_build_exe
+	_harvest_mtimes
+
+	# The shared objects every C test links: the whole compiler without main.c.
+	LIB_OBJS=()
+	while IFS= read -r src; do
+		if [ -n "$src" ] && [ "$src" != "src/main.c" ]; then
+			LIB_OBJS+=("$(_obj_for "$src")")
+		fi
+	done < "$SRC_FILE"
+	LIB_OBJS+=("$EMBED_OBJ")
+
 	set +e
-	for t in tests/*.oby; do
-		[ -f "$t" ] || continue
-		case "$t" in
-		*_runtime_error.oby)
-			# Runtime error test: must fail when run (a `vm error`, not a crash).
-			out=$(timeout 5 "$BUILD_DIR/$BINARY_NAME" "$t" 2>&1)
-			ec=$?
-			if [ "$ec" -ne 0 ] && printf '%s' "$out" | grep -q "vm error"; then
-				echo "  ok  $t (runtime error)"
-				pass=$((pass + 1))
-			else
-				echo "  FAIL $t (expected a runtime error)"
-				printf '%s\n' "$out" | sed 's/^/        /'
-				fail=$((fail + 1))
-			fi
-			;;
-		*_error.oby)
-			# Diagnostics test: must report errors.
-			out=$(timeout 5 "$BUILD_DIR/$BINARY_NAME" -check "$t" 2>&1)
-			ec=$?
-			if [ "$ec" -ne 0 ]; then
-				echo "  ok  $t (reports errors)"
-				pass=$((pass + 1))
-			else
-				echo "  FAIL $t (expected errors, none reported)"
-				fail=$((fail + 1))
-			fi
-			;;
-		*_warning.oby)
-			# Warning test: must compile cleanly, and report a warning.
-			out=$(timeout 5 "$BUILD_DIR/$BINARY_NAME" -check "$t" 2>&1)
-			ec=$?
-			if [ "$ec" -eq 0 ] && printf '%s' "$out" | grep -q "warning:"; then
-				echo "  ok  $t (reports a warning)"
-				pass=$((pass + 1))
-			else
-				echo "  FAIL $t (expected a warning)"
-				printf '%s\n' "$out" | sed 's/^/        /'
-				fail=$((fail + 1))
-			fi
-			;;
-		*)
-			# A passing test: exit 0; stdout must match `tests/<name>.out`, and
-			# stderr must be empty — or match `tests/<name>.err`, for a test that
-			# makes a warning on purpose.
-			actual="$(mktemp)"
-			actual_err="$(mktemp)"
-			timeout 5 "$BUILD_DIR/$BINARY_NAME" "$t" >"$actual" 2>"$actual_err"
-			ec=$?
-			golden="${t%.oby}.out"
-			err_golden="${t%.oby}.err"
-			if [ "$update" = "1" ] && [ "$ec" -eq 0 ]; then
-				cp "$actual" "$golden"
-				if [ -s "$actual_err" ]; then
-					cp "$actual_err" "$err_golden"
-				else
-					rm -f "$err_golden"
-				fi
-			fi
-			if [ "$ec" -ne 0 ]; then
-				echo "  FAIL $t"
-				sed 's/^/        /' "$actual"
-				sed 's/^/        (stderr) /' "$actual_err"
-				fail=$((fail + 1))
-			elif [ ! -f "$golden" ]; then
-				echo "  FAIL $t (no golden file; run '$0 test-update' to create it)"
-				fail=$((fail + 1))
-			else
-				# Fold CRLF into LF on both sides before comparing.
-				test_ok=1
-				golden_lf="$(mktemp)"
-				actual_lf="$(mktemp)"
-				sed $'s/\r$//' "$golden" >"$golden_lf"
-				sed $'s/\r$//' "$actual" >"$actual_lf"
-				if ! cmp -s "$golden_lf" "$actual_lf"; then
-					echo "  FAIL $t (output differs from $golden)"
-					diff -u "$golden_lf" "$actual_lf" | sed 's/^/        /'
-					test_ok=0
-				fi
-				rm -f "$golden_lf" "$actual_lf"
-				if [ -f "$err_golden" ]; then
-					want_lf="$(mktemp)"
-					got_lf="$(mktemp)"
-					sed $'s/\r$//' "$err_golden" >"$want_lf"
-					sed $'s/\r$//' "$actual_err" >"$got_lf"
-					if ! cmp -s "$want_lf" "$got_lf"; then
-						echo "  FAIL $t (stderr differs from $err_golden)"
-						diff -u "$want_lf" "$got_lf" | sed 's/^/        /'
-						test_ok=0
-					fi
-					rm -f "$want_lf" "$got_lf"
-				elif [ -s "$actual_err" ]; then
-					echo "  FAIL $t (wrote to stderr)"
-					sed 's/^/        /' "$actual_err"
-					test_ok=0
-				fi
-				if [ "$test_ok" = "1" ]; then
-					echo "  ok  $t"
-					pass=$((pass + 1))
-				else
-					fail=$((fail + 1))
-				fi
-			fi
-			rm -f "$actual" "$actual_err"
-			;;
-		esac
-	done
-	# C tests: each tests/*.c builds its own binary and must exit 0.
-	for c in tests/*.c; do
-		[ -f "$c" ] || continue
-		local name
-		name="$(basename "$c" .c)"
-		if ! build_out=$(gcc $CFLAGS "$c" src/core/*.c src/native/*.c src/vm/*.c src/compiler/*.c src/lsp/*.c src/util.c src/cli.c "$EMBED_SRC" -o "$BUILD_DIR/$name" 2>&1); then
-			echo "  FAIL $c (build)"
-			printf '%s\n' "$build_out" | sed 's/^/        /'
-			fail=$((fail + 1))
-			continue
-		fi
-		out=$(timeout 5 "$BUILD_DIR/$name" 2>&1)
-		ec=$?
-		if [ "$ec" -eq 0 ]; then
-			echo "  ok  $c"
-			pass=$((pass + 1))
-		else
-			echo "  FAIL $c"
-			printf '%s\n' "$out" | sed 's/^/        /'
-			fail=$((fail + 1))
-		fi
-	done
+	_run_oby_tests "$update"
+	_run_c_tests
 	set -e
-	echo ":: $pass passed, $fail failed"
-	if [ "$fail" -ne 0 ]; then return 1; fi
+	echo ":: $PASS passed, $FAIL failed"
+	if [ "$FAIL" -ne 0 ]; then return 1; fi
 	return 0
 }
 
@@ -306,6 +658,10 @@ EOF
 			cat "$SRC_FILE"
 			echo ":: prelude"
 			echo "$PRELUDE_DIR -> $EMBED_SRC"
+			echo ":: objects"
+			echo "$OBJ_DIR"
+			echo ":: jobs"
+			echo "$JOBS"
 			echo ":: gcc flags"
 			echo "$CFLAGS"
 		fi
@@ -320,6 +676,8 @@ EOF
 		echo " remove	- removes a source file from the build config"
 		echo " sources  - displays source file inputs"
 		echo " config   - displays cflags and source file inputs"
+		echo ":: environment"
+		echo " JOBS	- parallel compile/test jobs (default: nproc)"
 		;;
 	*)
 		echo ":: Unknown option '$1'"

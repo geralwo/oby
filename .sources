@@ -20,7 +20,7 @@ src/compiler/type.c
 src/compiler/sema.c
 src/compiler/diag.c
 src/compiler/codegen.c
-src/lsp/json.c
+src/lsp/wire.c
 src/lsp/uri.c
 src/lsp/server.c
 src/lsp/query.c

@@ -8,7 +8,7 @@
 #include "core/array.h"
 #include "core/embed.h"
 #include "core/version.h"
-#include "lsp/json.h"
+#include "lsp/wire.h"
 #include "lsp/query.h"
 #include "lsp/server.h"
 #include "lsp/uri.h"

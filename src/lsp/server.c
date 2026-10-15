@@ -10,7 +10,7 @@
 #include "core/version.h"
 #include "compiler/frontend.h"
 #include "compiler/type.h"
-#include "lsp/json.h"
+#include "lsp/wire.h"
 #include "lsp/query.h"
 #include "lsp/server.h"
 #include "lsp/uri.h"

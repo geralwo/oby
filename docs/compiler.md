@@ -216,8 +216,10 @@ compile case the CLI uses.
 
 ## 8. Tests
 
-`./compile.sh test` builds and runs everything under `tests/`. For `.oby` files
-the file name decides how it is run:
+`./compile.sh test` builds and runs everything under `tests/`. The build is
+incremental — sources compile to `build/obj/` with `-MMD` dependency files, so
+only what changed is rebuilt — and parallel (`JOBS=n`, default `nproc`). For
+`.oby` files the file name decides how it is run:
 
 | Pattern | Invocation | Expected |
 |---------|------------|----------|
@@ -239,7 +241,7 @@ Behaviour that depends on carriage returns has to be checked inside the test
 rewrites the golden files from the current output.
 
 Each `tests/*.c` is a standalone test of a C primitive (the `Array`, the native
-registry). It is compiled against `src/core/` and `src/native/` into its own
-binary and must exit 0. A test may also drive the built compiler through the
-shell (`tests/relocate_test.c` runs `build/oby` from a foreign working
-directory to check the embedded prelude).
+registry). It is compiled against the compiler's objects (`src/`, minus
+`main.c`) into its own binary and must exit 0. A test may also drive the built
+compiler through the shell (`tests/relocate_test.c` runs `build/oby` from a
+foreign working directory to check the embedded prelude).

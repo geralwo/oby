@@ -1,13 +1,13 @@
-#ifndef OBY_LSP_JSON_H
-#define OBY_LSP_JSON_H
+#ifndef OBY_LSP_WIRE_H
+#define OBY_LSP_WIRE_H
 
 #include <stdio.h>
 #include <stdbool.h>
 #include <stddef.h>
 
-/* The LSP's non-JSON-party helpers. Reading requests is the vendored
-   json.h's job (see `vendor/README.md`); this layer is the framing and the
-   small builders for the response bodies. */
+/* The LSP's wire layer: the base protocol's frames, and the builders for the
+   JSON bodies they carry. Parsing a request is the vendored json.h's job (see
+   `vendor/README.md`); writing one is `JsonBuf`'s. */
 
 /* ------------------------------------------------------------------ */
 /* Framing (base protocol, "Header Part")                             */
@@ -48,4 +48,4 @@ void json_buf_escape(JsonBuf *b, const char *s);
    into `dst`, NUL-terminated, truncated to `cap`. */
 void json_escape(char *dst, size_t cap, const char *src);
 
-#endif // OBY_LSP_JSON_H
+#endif // OBY_LSP_WIRE_H

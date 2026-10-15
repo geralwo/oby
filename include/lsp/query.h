@@ -9,7 +9,7 @@
 
 /* A zero-based position: `character` counts from the start of the line, in the
    negotiated position encoding — bytes for "utf-8", UTF-16 code units for the
-   protocol default "utf-16" (see `lsp/json.h`'s neighbors, §4.1 of the plan). */
+   protocol default "utf-16" (see `lsp/wire.h`'s neighbors, §4.1 of the plan). */
 typedef struct {
     int line;
     int character;
