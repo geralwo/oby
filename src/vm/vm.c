@@ -217,7 +217,16 @@ static void pool_collect(VM *vm, size_t base, bool locals_too) {
         }
         bool promoted = (o->flags & OBJ_F_PROMOTED) != 0;
         o->flags &= ~OBJ_F_POOLED;
-        if (!promoted) ob_free(o);
+        if (promoted) continue;
+#ifdef OBY_POOL_POISON
+        /* Poison instead of freeing: the memory stays valid, so a read of a
+           value the pool reclaimed shows up as wrong output (the suite's
+           goldens catch it) rather than as a use-after-free. */
+        memset((uint8_t *)o + sizeof(Obj), 0xDD, o->size);
+        o->pad = 0xDEAD;
+#else
+        ob_free(o);
+#endif
     }
     vm->pool.count = w;
 }

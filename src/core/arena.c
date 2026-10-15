@@ -54,15 +54,26 @@ void arena_reset(Arena *a, ArenaMark mark) {
        reuses it instead of asking the allocator for a new one every pass. */
     while (a->head && a->head != mark.chunk) {
         if (!mark.chunk && !a->head->next) {
+#ifdef OBY_POOL_POISON
+            memset(a->head->data, 0xDD, a->head->used);
+#endif
             a->head->used = 0;
             return;
         }
         ArenaChunk *c = a->head;
         a->head = c->next;
+#ifdef OBY_POOL_POISON
+        memset(c->data, 0xDD, c->used);
+#endif
         free(c->data);
         free(c);
     }
-    if (a->head) a->head->used = mark.used;
+    if (a->head) {
+#ifdef OBY_POOL_POISON
+        memset((uint8_t *)a->head->data + mark.used, 0xDD, a->head->used - mark.used);
+#endif
+        a->head->used = mark.used;
+    }
 }
 
 /* Record `ptr` so `arena_free` releases it: `is_array` decides between the

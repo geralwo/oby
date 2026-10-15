@@ -212,6 +212,14 @@ The pool is an optimization, never a correctness requirement: a value that
 cannot be pooled (a constant, the interpolation builder, a failed grow) is
 simply script-owned, as before.
 
+**Poison mode** (`-DOBY_POOL_POISON`): a collect poisons the value's payload
+(`0xDD`) and marks it (`Obj.pad`) instead of freeing it, and an arena reset
+poisons the region it rewinds. The memory stays valid, so a read of a value the
+frame reclaimed shows up as wrong output — the suite's goldens catch it —
+rather than as a use-after-free. It is a correctness check, not a memory test:
+the poisoned values are never freed, so a retention measurement under it is
+meaningless.
+
 ### The frame arena
 
 A value that is **consumed where it is created** — read by a member access, a
