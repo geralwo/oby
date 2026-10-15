@@ -2695,8 +2695,10 @@ static void coerce_array_literal(Sema *s, ASTNode *node, Type *expect, Scope *sc
         else if (expect->size != 0 && expect->size != (size_t)cval)
             sema_error(s, node->token, "expected %zu element%s, got %lld",
                        expect->size, expect->size == 1 ? "" : "s", cval);
-        Type *at = (e->kind == AST_ARRAY_LITERAL || e->kind == AST_TABLE_LITERAL)
-                       ? check_expr_as(s, e, scope, et) : e->type;
+        Type *at = adapt_literal_to(s, e, et);
+        if (!at)
+            at = (e->kind == AST_ARRAY_LITERAL || e->kind == AST_TABLE_LITERAL)
+                     ? check_expr_as(s, e, scope, et) : e->type;
         if (!assignable(s, et, at)) {
             char want[64], got[64];
             type_str(et, want, sizeof(want));
@@ -2713,8 +2715,13 @@ static void coerce_array_literal(Sema *s, ASTNode *node, Type *expect, Scope *sc
                    expect->size, expect->size == 1 ? "" : "s", n);
     for (size_t i = 0; i < n; i++) {
         ASTNode *e = *(ASTNode **)array_get(elems, i);
-        Type *at = (e->kind == AST_ARRAY_LITERAL || e->kind == AST_TABLE_LITERAL)
-                       ? check_expr_as(s, e, scope, et) : e->type;
+        /* A literal element takes the element type when the value fits, the
+           way a scalar binding does (`byte[] bs = [1, 2, 3]`); a value that
+           does not fit is reported by `adapt_literal_to` itself. */
+        Type *at = adapt_literal_to(s, e, et);
+        if (!at)
+            at = (e->kind == AST_ARRAY_LITERAL || e->kind == AST_TABLE_LITERAL)
+                     ? check_expr_as(s, e, scope, et) : e->type;
         if (!assignable(s, et, at)) {
             char want[64], got[64];
             type_str(et, want, sizeof(want));

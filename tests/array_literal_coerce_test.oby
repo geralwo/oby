@@ -9,6 +9,26 @@ check = (int cond) {
 int64[] big = [1, 2, 3]
 check(big.length == 3)
 
+// A literal element takes the element type when the value fits, the way a
+// scalar binding does.
+byte[] bs = [1, 2, 3]
+check(bs.length == 3)
+check(bs[0] + bs[1] + bs[2] == 6)
+uint[] us = [1, 2]
+check(us[1] == uint(2))
+byte[3] fx = [4, 5, 6]
+check(fx[2] == 6)
+byte[2] rp = [7; 2]
+check(rp[0] + rp[1] == 14)
+double[] ds = [1.5, 2.5]
+check(ds[1] > ds[0])
+
+// A non-literal element keeps its own type: a `byte` variable is fine as it is,
+// while an `int` one would need `byte(n)` (see the error test).
+byte b = 3
+byte[] one = [b]
+check(one[0] == 3)
+
 // Nested packed literals coerce to the element type.
 vec2i[] vs = [[1, 2], [3, 4]]
 check(vs.length == 2)

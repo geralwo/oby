@@ -6,6 +6,13 @@ int[3] c = [1, 2]
 // Elements must be assignable to the expected element type.
 int[] a = ["x"]
 
+// A literal takes the element type only when its value fits.
+byte[] nb = [1, 300]
+
+// A non-literal element is not narrowed: an `int` variable needs `byte(n)`.
+n = 1
+byte[] nv = [n]
+
 // A repeat count must match too.
 int[5] r = [0; 3]
 

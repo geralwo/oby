@@ -368,7 +368,11 @@ int[]  grow  = [1,2,3]
 - When the expected type is known, the literal takes it instead: `int64[] a =
   [1, 2, 3]` widens the elements and `vec2i[] v = [[1, 2], [3, 4]]` coerces each
   nested literal. A `T[n]` target requires exactly `n` elements, and every
-  element must be assignable to the element type.
+  element must be assignable to the element type — except that a **literal**
+  element takes the element type when its value fits, the way a scalar binding
+  does, so `byte[] bs = [1, 2, 3]` and `double[] ds = [1.5]` need no casts. A
+  literal whose value does not fit is an error (`value 300 does not fit
+  'byte'`), and a non-literal element is never narrowed implicitly.
 - A **repeat literal** `[expr; n]` builds `n` copies of `expr`, evaluating
   `expr` once. A constant `n` can be coerced to a fixed `T[n]` like any other
   literal; a runtime `n` (an `int`) gives a growable `T[]`, and a negative one
