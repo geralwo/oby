@@ -27,7 +27,7 @@ deep = () -> int {
 check(deep() == 7)
 
 // A nested literal passed to a higher-order function.
-apply = (f, int x) -> int {
+apply = ((int) -> int f, int x) -> int {
 	return f(x)
 }
 use_it = () -> int {

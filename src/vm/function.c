@@ -1,7 +1,16 @@
 #include <stdlib.h>
 #include "vm/function.h"
 
+Function *function_new(const char *name) {
+    Function *f = (Function *)ob_alloc(OBJ_FUNC, sizeof(Function));
+    if (!f) return NULL;
+    function_init(f, name);
+    return f;
+}
+
 void function_init(Function *f, const char *name) {
+    f->base.kind = OBJ_FUNC;
+    f->base.flags = OBJ_F_CONST;   /* the program owns it */
     f->name = name;
     f->code = NULL;
     f->code_len = 0;
@@ -24,7 +33,7 @@ void function_init(Function *f, const char *name) {
    points at a literal or the frontend arena. */
 void function_free(Function *f) {
     for (size_t i = 0; i < f->const_count; i++) {
-        if (f->consts[i].tag == VAL_STRING) string_free(f->consts[i].as.str);
+        if (f->consts[i].kind == CONST_STRING) string_free(f->consts[i].as.str);
     }
     free(f->code);
     free(f->consts);
@@ -50,17 +59,17 @@ void function_emit(Function *f, Instruction ins) {
     f->code[f->code_len++] = ins;
 }
 
-int function_add_const(Function *f, Value v) {
+int function_add_const(Function *f, Const c) {
     /* A string in the pool is program-owned: the script must not release it
        (`object::free` ignores it), and `function_free` will. */
-    if (v.tag == VAL_STRING) string_mark_const(v.as.str);
+    if (c.kind == CONST_STRING) string_mark_const(c.as.str);
     if (f->const_count == f->const_cap) {
         size_t cap = f->const_cap ? f->const_cap * 2 : 8;
-        Value *p = (Value *)realloc(f->consts, cap * sizeof(Value));
+        Const *p = (Const *)realloc(f->consts, cap * sizeof(Const));
         if (!p) return -1;
         f->consts = p;
         f->const_cap = cap;
     }
-    f->consts[f->const_count] = v;
+    f->consts[f->const_count] = c;
     return (int)f->const_count++;
 }

@@ -9,85 +9,53 @@
 #include "core/array.h"
 #include "util.h"
 
-/* to_str(any) -> String : format any value as a string. */
-static Value nat_to_str(Value *args, int argc) {
-    (void)argc;
-    Value v = args[0];
-    char buf[48];
-    switch (v.tag) {
-        case VAL_STRING:
-            return v;
-        case VAL_INT: {
-            int n = snprintf(buf, sizeof(buf), "%lld", (long long)v.as.i);
-            if (n < 0) break;
-            String *s = string_new_len(buf, (size_t)n);
-            return s ? val_string(s) : val_null();
-        }
-        case VAL_FLOAT: {
-            int n = snprintf(buf, sizeof(buf), "%g", v.as.f);
-            if (n < 0) break;
-            String *s = string_new_len(buf, (size_t)n);
-            return s ? val_string(s) : val_null();
-        }
-        case VAL_BOOL: {
-            String *s = string_new(v.as.b ? "true" : "false");
-            return s ? val_string(s) : val_null();
-        }
-        case VAL_CLOSURE: {
-            String *s = string_new("<closure>");
-            return s ? val_string(s) : val_null();
-        }
-        default: {
-            String *s = string_new("null");
-            return s ? val_string(s) : val_null();
-        }
-    }
-    return val_null();
-}
+typedef struct { String *a, *b; } concat_args;
+typedef struct { String *s; int32_t start, end; } slice_args;
+typedef struct { Array *bytes; int32_t start, count; } from_bytes_args;
+typedef struct { String *s; } str_args;
 
 /* str_concat(String a, String b) -> String */
-static Value nat_str_concat(Value *args, int argc) {
-    (void)argc;
-    if (args[0].tag != VAL_STRING || args[1].tag != VAL_STRING) return val_null();
-    String *s = string_concat(args[0].as.str, args[1].as.str);
-    return s ? val_string(s) : val_null();
+static void nat_str_concat(void *args, void *result) {
+    concat_args *a = args;
+    if (!a->a || !a->b) {
+        *(String **)result = NULL;
+        return;
+    }
+    *(String **)result = string_concat(a->a, a->b);
 }
 
 /* str_slice(String s, int start, int end) -> String : a copy of `s[start, end)`.
    Out-of-range bounds are clamped, so a bad slice is empty, not an error. */
-static Value nat_str_slice(Value *args, int argc) {
-    (void)argc;
-    if (args[0].tag != VAL_STRING) return val_null();
-    const String *s = args[0].as.str;
-    int64_t start = args[1].as.i;
-    int64_t end = args[2].as.i;
+static void nat_str_slice(void *args, void *result) {
+    slice_args *a = args;
+    if (!a->s) { *(String **)result = NULL; return; }
+    const String *s = a->s;
+    int64_t start = a->start;
+    int64_t end = a->end;
     if (start < 0) start = 0;
     if (end < start) end = start;
     if (end > (int64_t)s->length) end = (int64_t)s->length;
-    String *out = string_new_len(string_data(s) + start, (size_t)(end - start));
-    return out ? val_string(out) : val_null();
+    *(String **)result = string_new_len(string_data(s) + start, (size_t)(end - start));
 }
 
 /* str_from_bytes(byte[] bytes, int start, int count) -> String : copies `count`
    bytes of the array's buffer into a fresh String. */
-static Value nat_str_from_bytes(Value *args, int argc) {
-    (void)argc;
-    if (args[0].tag != VAL_ARRAY) return val_null();
-    const Array *a = args[0].as.arr;
-    int64_t start = args[1].as.i;
-    int64_t count = args[2].as.i;
+static void nat_str_from_bytes(void *args, void *result) {
+    from_bytes_args *a = args;
+    if (!a->bytes) { *(String **)result = NULL; return; }
+    const Array *arr = a->bytes;
+    int64_t start = a->start;
+    int64_t count = a->count;
     if (start < 0) start = 0;
     if (count < 0) count = 0;
-    if (start > (int64_t)a->length) start = (int64_t)a->length;
-    if (count > (int64_t)a->length - start) count = (int64_t)a->length - start;
-    String *out = string_new_len((const char *)a->buffer + start, (size_t)count);
-    return out ? val_string(out) : val_null();
+    if (start > (int64_t)arr->length) start = (int64_t)arr->length;
+    if (count > (int64_t)arr->length - start) count = (int64_t)arr->length - start;
+    *(String **)result = string_new_len((const char *)arr->buffer + start, (size_t)count);
 }
 
 /* Copy a String's bytes into a NUL-terminated buffer for strtoll/strtod. */
-static bool number_text(const Value *v, char *buf, size_t cap) {
-    if (v->tag != VAL_STRING) return false;
-    const String *s = v->as.str;
+static bool number_text(const String *s, char *buf, size_t cap) {
+    if (!s) return false;
     if (s->length >= cap) return false;
     memcpy(buf, string_data(s), s->length);
     buf[s->length] = '\0';
@@ -141,26 +109,26 @@ static long long parse_int_text(char *buf, char **end) {
 /* str_to_int(String s) -> int : parses the whole text (surrounding spaces are
    ignored) as decimal, `0x` hex, or `0b` binary. Not a number means 0 — the
    language has no exceptions. */
-static Value nat_str_to_int(Value *args, int argc) {
-    (void)argc;
+static void nat_str_to_int(void *args, void *result) {
+    str_args *a = args;
     char buf[64];
-    if (!number_text(&args[0], buf, sizeof(buf))) return val_int(0);
+    if (!number_text(a->s, buf, sizeof(buf))) { *(int32_t *)result = 0; return; }
     char *end = NULL;
     long long v = parse_int_text(buf, &end);
-    if (end == buf || !only_space(end)) return val_int(0);
-    return val_int((int64_t)v);
+    if (end == buf || !only_space(end)) { *(int32_t *)result = 0; return; }
+    *(int32_t *)result = (int32_t)v;
 }
 
 /* str_to_float(String s) -> float : the same, via strtod. */
-static Value nat_str_to_float(Value *args, int argc) {
-    (void)argc;
+static void nat_str_to_float(void *args, void *result) {
+    str_args *a = args;
     char buf[64];
-    if (!number_text(&args[0], buf, sizeof(buf))) return val_float(0.0);
-    if (!strip_digit_separators(buf, 10)) return val_float(0.0);
+    if (!number_text(a->s, buf, sizeof(buf))) { *(float *)result = 0.0f; return; }
+    if (!strip_digit_separators(buf, 10)) { *(float *)result = 0.0f; return; }
     char *end = NULL;
     double v = strtod(buf, &end);
-    if (end == buf || !only_space(end)) return val_float(0.0);
-    return val_float(v);
+    if (end == buf || !only_space(end)) { *(float *)result = 0.0f; return; }
+    *(float *)result = (float)v;
 }
 
 /* ------------------------------------------------------------------ */
@@ -186,79 +154,77 @@ static bool buf_append(Array *a, const char *bytes, size_t n) {
     return true;
 }
 
+typedef struct { Array *buf; String *s; } add_str_args;
+typedef struct { Array *buf; int64_t n; } add_int_args;
+typedef struct { Array *buf; uint32_t u; } add_uint32_args;
+typedef struct { Array *buf; uint64_t u; } add_uint64_args;
+typedef struct { Array *buf; double f; } add_float_args;
+typedef struct { Array *buf; Obj *v; } add_any_args;
+typedef struct { Array *buf; } build_args;
+
 /* str_buf_add_str(byte[], String) -> byte[] */
-static Value nat_str_buf_add_str(Value *args, int argc) {
-    (void)argc;
-    if (args[0].tag == VAL_ARRAY && args[1].tag == VAL_STRING) {
-        const String *s = args[1].as.str;
-        buf_append(args[0].as.arr, string_data(s), s->length);
-    }
-    return args[0];
+static void nat_str_buf_add_str(void *args, void *result) {
+    add_str_args *a = args;
+    if (a->buf && a->s) buf_append(a->buf, string_data(a->s), a->s->length);
+    *(Array **)result = a->buf;
 }
 
 /* str_buf_add_int(byte[], any signed int) -> byte[] */
-static Value nat_str_buf_add_int(Value *args, int argc) {
-    (void)argc;
-    if (args[0].tag != VAL_ARRAY) return args[0];
+static void nat_str_buf_add_int(void *args, void *result) {
+    add_int_args *a = args;
+    if (!a->buf) { *(Array **)result = NULL; return; }
     char buf[48];
-    int n = snprintf(buf, sizeof buf, "%" PRId64, args[1].as.i);
-    if (n > 0 && (size_t)n < sizeof buf) buf_append(args[0].as.arr, buf, (size_t)n);
-    return args[0];
+    int n = snprintf(buf, sizeof buf, "%" PRId64, a->n);
+    if (n > 0 && (size_t)n < sizeof buf) buf_append(a->buf, buf, (size_t)n);
+    *(Array **)result = a->buf;
 }
 
 /* str_buf_add_uint32(byte[], uint) -> byte[] */
-static Value nat_str_buf_add_uint32(Value *args, int argc) {
-    (void)argc;
-    if (args[0].tag != VAL_ARRAY) return args[0];
+static void nat_str_buf_add_uint32(void *args, void *result) {
+    add_uint32_args *a = args;
+    if (!a->buf) { *(Array **)result = NULL; return; }
     char buf[48];
-    int n = snprintf(buf, sizeof buf, "%" PRIu32, (uint32_t)args[1].as.i);
-    if (n > 0 && (size_t)n < sizeof buf) buf_append(args[0].as.arr, buf, (size_t)n);
-    return args[0];
+    int n = snprintf(buf, sizeof buf, "%" PRIu32, a->u);
+    if (n > 0 && (size_t)n < sizeof buf) buf_append(a->buf, buf, (size_t)n);
+    *(Array **)result = a->buf;
 }
 
 /* str_buf_add_uint64(byte[], uint64) -> byte[] */
-static Value nat_str_buf_add_uint64(Value *args, int argc) {
-    (void)argc;
-    if (args[0].tag != VAL_ARRAY) return args[0];
+static void nat_str_buf_add_uint64(void *args, void *result) {
+    add_uint64_args *a = args;
+    if (!a->buf) { *(Array **)result = NULL; return; }
     char buf[48];
-    int n = snprintf(buf, sizeof buf, "%" PRIu64, (uint64_t)args[1].as.i);
-    if (n > 0 && (size_t)n < sizeof buf) buf_append(args[0].as.arr, buf, (size_t)n);
-    return args[0];
+    int n = snprintf(buf, sizeof buf, "%" PRIu64, a->u);
+    if (n > 0 && (size_t)n < sizeof buf) buf_append(a->buf, buf, (size_t)n);
+    *(Array **)result = a->buf;
 }
 
 /* str_buf_add_float(byte[], float) -> byte[] */
-static Value nat_str_buf_add_float(Value *args, int argc) {
-    (void)argc;
-    if (args[0].tag != VAL_ARRAY) return args[0];
+static void nat_str_buf_add_float(void *args, void *result) {
+    add_float_args *a = args;
+    if (!a->buf) { *(Array **)result = NULL; return; }
     char buf[48];
-    int n = snprintf(buf, sizeof buf, "%g", args[1].as.f);
-    if (n > 0 && (size_t)n < sizeof buf) buf_append(args[0].as.arr, buf, (size_t)n);
-    return args[0];
+    int n = snprintf(buf, sizeof buf, "%g", a->f);
+    if (n > 0 && (size_t)n < sizeof buf) buf_append(a->buf, buf, (size_t)n);
+    *(Array **)result = a->buf;
 }
 
 /* str_buf_add_any(byte[], any) -> byte[] : a tagged non-String part, formatted
    the way `to_str` would. */
-static Value nat_str_buf_add_any(Value *args, int argc) {
-    (void)argc;
-    if (args[0].tag != VAL_ARRAY) return args[0];
-    Array *a = args[0].as.arr;
-    switch (args[1].tag) {
-        case VAL_STRING: {
-            const String *s = args[1].as.str;
-            buf_append(a, string_data(s), s->length);
-            break;
-        }
-        case VAL_BOOL:
-            buf_append(a, args[1].as.b ? "true" : "false", args[1].as.b ? 4 : 5);
-            break;
-        case VAL_CLOSURE:
-            buf_append(a, "<closure>", 9);
-            break;
-        default:   /* null, array, object, function: `to_str` prints "null" */
-            buf_append(a, "null", 4);
-            break;
+static void nat_str_buf_add_any(void *args, void *result) {
+    add_any_args *a = args;
+    if (!a->buf) { *(Array **)result = NULL; return; }
+    Array *arr = a->buf;
+    if (a->v && a->v->kind == OBJ_STRING) {
+        const String *s = (const String *)a->v;
+        buf_append(arr, string_data(s), s->length);
+    } else if (a->v && a->v->kind == OBJ_CLOSURE) {
+        buf_append(arr, "<closure>", 9);
+    } else {
+        /* null, array, object, function: `to_str` prints "null" */
+        buf_append(arr, "null", 4);
     }
-    return args[0];
+    *(Array **)result = a->buf;
 }
 
 /* The interpolation builder is compiler-owned by construction: the compiler
@@ -274,47 +240,45 @@ static Value nat_str_buf_add_any(Value *args, int argc) {
 static Array *g_scratch;
 
 /* str_buf_scratch() -> byte[] : the reusable builder, emptied. */
-static Value nat_str_buf_scratch(Value *args, int argc) {
+static void nat_str_buf_scratch(void *args, void *result) {
     (void)args;
-    (void)argc;
     if (!g_scratch) {
         g_scratch = array_new(1);
-        if (!g_scratch) return val_null();
-        g_scratch->flags |= ARRAY_F_SCRATCH;
+        if (!g_scratch) { *(Array **)result = NULL; return; }
+        g_scratch->base.flags |= OBJ_F_SCRATCH;
     }
     g_scratch->length = 0;
-    return val_array(g_scratch);
+    *(Array **)result = g_scratch;
 }
 
 /* str_buf_build(byte[]) -> String : copies the bytes out. The compiler's
    scratch builder is emptied and kept; a nested interpolation's fresh builder
    is freed. */
-static Value nat_str_buf_build(Value *args, int argc) {
-    (void)argc;
-    if (args[0].tag != VAL_ARRAY) return val_null();
-    Array *a = args[0].as.arr;
-    String *s = string_new_len(a->buffer ? (const char *)a->buffer : "", a->length);
-    if (a->flags & ARRAY_F_SCRATCH) {
-        a->length = 0;
-    } else if (a->flags & ARRAY_F_OWNED) {
-        array_free(a);
+static void nat_str_buf_build(void *args, void *result) {
+    build_args *a = args;
+    if (!a->buf) { *(String **)result = NULL; return; }
+    Array *arr = a->buf;
+    String *s = string_new_len(arr->buffer ? (const char *)arr->buffer : "", arr->length);
+    if (arr->base.flags & OBJ_F_SCRATCH) {
+        arr->length = 0;
+    } else if (arr->base.flags & OBJ_F_OWNED) {
+        array_free(arr);
     }
-    return s ? val_string(s) : val_null();
+    *(String **)result = s;
 }
 
 void strings_register_natives(void) {
-    native_add("to_str", nat_to_str);
-    native_add("str_concat", nat_str_concat);
-    native_add("str_slice", nat_str_slice);
-    native_add("str_from_bytes", nat_str_from_bytes);
-    native_add("str_to_int", nat_str_to_int);
-    native_add("str_to_float", nat_str_to_float);
-    native_add("str_buf_add_str", nat_str_buf_add_str);
-    native_add("str_buf_add_int", nat_str_buf_add_int);
-    native_add("str_buf_add_uint32", nat_str_buf_add_uint32);
-    native_add("str_buf_add_uint64", nat_str_buf_add_uint64);
-    native_add("str_buf_add_float", nat_str_buf_add_float);
-    native_add("str_buf_add_any", nat_str_buf_add_any);
-    native_add("str_buf_scratch", nat_str_buf_scratch);
-    native_add("str_buf_build", nat_str_buf_build);
+    native_add("str_concat", nat_str_concat, "(String, String) -> String");
+    native_add("str_slice", nat_str_slice, "(String, int, int) -> String");
+    native_add("str_from_bytes", nat_str_from_bytes, "(byte[], int, int) -> String");
+    native_add("str_to_int", nat_str_to_int, "(String) -> int");
+    native_add("str_to_float", nat_str_to_float, "(String) -> float");
+    native_add("str_buf_add_str", nat_str_buf_add_str, "(byte[], String) -> byte[]");
+    native_add("str_buf_add_int", nat_str_buf_add_int, "(byte[], int64) -> byte[]");
+    native_add("str_buf_add_uint32", nat_str_buf_add_uint32, "(byte[], uint) -> byte[]");
+    native_add("str_buf_add_uint64", nat_str_buf_add_uint64, "(byte[], uint64) -> byte[]");
+    native_add("str_buf_add_float", nat_str_buf_add_float, "(byte[], double) -> byte[]");
+    native_add("str_buf_add_any", nat_str_buf_add_any, "(byte[], object) -> byte[]");
+    native_add("str_buf_scratch", nat_str_buf_scratch, "() -> byte[]");
+    native_add("str_buf_build", nat_str_buf_build, "(byte[]) -> String");
 }

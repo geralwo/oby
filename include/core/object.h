@@ -3,36 +3,60 @@
 
 #include <stddef.h>
 #include <stdint.h>
-#include "core/value.h"
 
 /*
- * Base for every heap object. The kind tag lets a Value identify what it
- * points at. Objects are freed manually (there is no GC).
+ * The header every heap value starts with. `kind` says what the payload is;
+ * `flags` is the one ownership word — `object::free`'s const check, the frame
+ * pool's mark, an array's fixed/owned/read-only bits. The payload follows,
+ * 8-aligned.
  *
- * `String` and `Array` are built-in primitives, not `Obj`s; `VAL_OBJ` is for
- * dynamic and nominal `{}` objects.
+ * `String`, `Array`, `Object`, `Closure` and `Function` are all `Obj`s; the
+ * kind says which. A tagged slot on the VM stack is a bare pointer to one, so
+ * the kind is the only type information the runtime carries.
  */
 typedef enum {
+    OBJ_STRING,
+    OBJ_ARRAY,
     OBJ_OBJECT,
+    OBJ_CLOSURE,
+    OBJ_FUNC,
 } ObjKind;
 
-struct Obj {
-    ObjKind kind;
-};
+/* Flags */
+#define OBJ_F_CONST    (1u << 0)  /* Program-owned: `object::free` ignores it */
+#define OBJ_F_POOLED   (1u << 1)  /* Frame-owned: the pool reclaims it */
+#define OBJ_F_FIXED    (1u << 2)  /* Array: cannot grow or shrink */
+#define OBJ_F_OWNED    (1u << 3)  /* Array: owns its buffer */
+#define OBJ_F_READONLY (1u << 4)  /* Array: a borrowed buffer, elements cannot be written */
+#define OBJ_F_SCRATCH  (1u << 5)  /* The interpolation builder: reused, never freed */
+
+typedef struct Obj {
+    uint8_t  kind;
+    uint8_t  flags;
+    uint16_t pad;
+    uint32_t size;   /* payload bytes, after this header */
+} Obj;
+
+/* One allocation for a heap value: the header plus `total` bytes. The payload
+   is not zeroed; a constructor that needs zeros does it itself. */
+Obj *ob_alloc(ObjKind kind, size_t total);
+/* Release a heap value: the kind decides what the payload owns. */
+void ob_free(Obj *obj);
 
 /*
- * A `{}` object (dynamic or nominal): an Obj header plus a byte buffer holding
- * its fields. The compiler lays each field out at a byte offset, sized from its
- * type, so packed values (`vec2i`, `int`, ...) are stored inline and tagged
- * values (`String`, arrays, nested objects) take a 16-byte `Value` slot.
- *
- * Objects are freed manually (there is no GC).
+ * A `{}` object (dynamic or nominal): the header plus the field bytes. The
+ * compiler lays each field out at a byte offset, sized from its type, so
+ * packed values are stored inline and tagged values take a pointer slot. The
+ * bytes are zeroed, so a tagged field reads as null and a packed field as 0.
  */
 typedef struct Object {
-    Obj      base;
-    size_t   size;   /* bytes of field storage */
-    uint8_t *data;
+    Obj base;
 } Object;
+
+/* The field bytes. */
+static inline uint8_t *object_data(Object *obj) {
+    return (uint8_t *)(obj + 1);
+}
 
 Object *object_new(size_t size);
 void    object_free(Object *obj);

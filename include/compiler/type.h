@@ -65,6 +65,10 @@ struct Scope {
 struct Type {
     TypeKind kind;
     const char *name;
+    /* The qualified name of a type declared as a member (`io::Open`), else
+       NULL: `type_str` prefers it, so diagnostics and native signatures read
+       the way the script writes them. */
+    const char *qual_name;
     size_t size;        /* packed: byte width; array: element count (0 = unknown);
                            obj: bytes of field storage (set by the layout pass) */
     size_t count;       /* packed aggregate: element count (0 = scalar) */
@@ -145,9 +149,14 @@ Type *type_instance(TypeContext *tc, Type *template, Array *args, const char *na
 /* The interned instance for `template`/`args`, or NULL. */
 Type *type_instance_find(TypeContext *tc, Type *template, Array *args);
 
-/* The number of bytes a value of `t` occupies on the VM stack. Tagged values
-   take a full `Value`; packed values are byte-tight. */
+/* The number of bytes a value of `t` occupies on the VM stack. A tagged value
+   is a pointer; packed values are byte-tight. */
 size_t type_size(const Type *t);
+
+/* The natural alignment of a value of `t`: what a C struct would give it. The
+   object layout uses it, so a `{}` object's fields are readable as a C
+   struct. */
+size_t type_align(const Type *t);
 
 /* Render `t` into `buf` for diagnostics and tooling (e.g. `Box<int>[]`,
    `(int, String) -> void`). Always NUL-terminates. */

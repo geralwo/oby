@@ -35,35 +35,31 @@
  */
 
 #define IMAGE_MAGIC "OBYIMAGE"
-#define IMAGE_VERSION 1u
+#define IMAGE_VERSION 2u
 #define IMAGE_HEADER_SIZE 36
 
 _Static_assert(sizeof(IMAGE_MAGIC) - 1 == 8, "image magic must be 8 bytes");
 
-enum {
-    CONST_INT    = 0,
-    CONST_FLOAT  = 1,
-    CONST_STRING = 2,
-    CONST_FUNC   = 3,
-};
+/* The constant tags are `ConstKind` (vm/function.h): CONST_INT, CONST_FLOAT,
+   CONST_STRING, CONST_FUNC. */
 
 /* ------------------------------------------------------------------ */
 /* Writing                                                            */
 /* ------------------------------------------------------------------ */
 
-static bool const_size(const Value *v, size_t *size) {
-    switch (v->tag) {
-    case VAL_INT:
-    case VAL_FLOAT:
+static bool const_size(const Const *c, size_t *size) {
+    switch (c->kind) {
+    case CONST_INT:
+    case CONST_FLOAT:
         *size = 1 + 8;
         return true;
-    case VAL_STRING: {
-        size_t len = v->as.str ? v->as.str->length : 0;
+    case CONST_STRING: {
+        size_t len = c->as.str ? c->as.str->length : 0;
         if (len > 0xffffffffu) return false;
         *size = 1 + 4 + len;
         return true;
     }
-    case VAL_FUNC:
+    case CONST_FUNC:
         *size = 1 + 4;
         return true;
     default:
@@ -157,32 +153,32 @@ unsigned char *image_write(Function *const *functions, size_t count,
         put_u32(buf + off, (uint32_t)fn->const_count);
         off += 4;
         for (size_t k = 0; k < fn->const_count; k++) {
-            const Value *v = &fn->consts[k];
-            switch (v->tag) {
-            case VAL_INT:
+            const Const *c = &fn->consts[k];
+            switch (c->kind) {
+            case CONST_INT:
                 buf[off] = CONST_INT;
-                put_u64(buf + off + 1, (uint64_t)v->as.i);
+                put_u64(buf + off + 1, (uint64_t)c->as.i);
                 off += 9;
                 break;
-            case VAL_FLOAT:
+            case CONST_FLOAT:
                 buf[off] = CONST_FLOAT;
-                put_f64(buf + off + 1, v->as.f);
+                put_f64(buf + off + 1, c->as.f);
                 off += 9;
                 break;
-            case VAL_STRING: {
-                size_t str_len = v->as.str ? v->as.str->length : 0;
+            case CONST_STRING: {
+                size_t str_len = c->as.str ? c->as.str->length : 0;
                 buf[off] = CONST_STRING;
                 put_u32(buf + off + 1, (uint32_t)str_len);
                 off += 5;
                 if (str_len) {
-                    memcpy(buf + off, string_data(v->as.str), str_len);
+                    memcpy(buf + off, string_data(c->as.str), str_len);
                     off += str_len;
                 }
                 break;
             }
-            case VAL_FUNC: {
+            case CONST_FUNC: {
                 uint32_t index = 0;
-                if (!function_index(functions, count, v->as.fn, &index)) {
+                if (!function_index(functions, count, c->as.fn, &index)) {
                     free(buf);
                     free(sizes);
                     return NULL;
@@ -271,7 +267,7 @@ typedef struct {
 static void free_function(Function *fn) {
     free((char *)fn->name);
     function_free(fn);
-    free(fn);
+    ob_free((Obj *)fn);
 }
 
 static bool load_function(Reader *r, Function *fn, uint32_t function_index,
@@ -306,12 +302,12 @@ static bool load_function(Reader *r, Function *fn, uint32_t function_index,
         switch (tag_bytes[0]) {
         case CONST_INT: {
             if (!rd(r, 8, &p)) return false;
-            if (function_add_const(fn, val_int((int64_t)get_u64(p))) < 0) return false;
+            if (function_add_const(fn, const_int((int64_t)get_u64(p))) < 0) return false;
             break;
         }
         case CONST_FLOAT: {
             if (!rd(r, 8, &p)) return false;
-            if (function_add_const(fn, val_float(get_f64(p))) < 0) return false;
+            if (function_add_const(fn, const_float(get_f64(p))) < 0) return false;
             break;
         }
         case CONST_STRING: {
@@ -319,7 +315,7 @@ static bool load_function(Reader *r, Function *fn, uint32_t function_index,
             if (!rd_u32(r, &str_len) || !rd(r, str_len, &p)) return false;
             String *s = string_new_len((const char *)p, str_len);
             if (!s) return false;
-            if (function_add_const(fn, val_string(s)) < 0) {
+            if (function_add_const(fn, const_string(s)) < 0) {
                 string_free(s);
                 return false;
             }
@@ -328,7 +324,7 @@ static bool load_function(Reader *r, Function *fn, uint32_t function_index,
         case CONST_FUNC: {
             uint32_t target = 0;
             if (!rd_u32(r, &target) || target >= count) return false;
-            int index = function_add_const(fn, val_null());
+            int index = function_add_const(fn, const_func(NULL));
             if (index < 0) return false;
             FuncFixup fix = { function_index, (uint32_t)index, target };
             array_push(fixups, &fix);
@@ -390,12 +386,11 @@ bool image_load(const unsigned char *data, size_t len, Image *image) {
 
     bool ok = true;
     for (uint32_t i = 0; i < count && ok; i++) {
-        functions[i] = (Function *)malloc(sizeof(Function));
+        functions[i] = function_new(NULL);
         if (!functions[i]) {
             ok = false;
             break;
         }
-        function_init(functions[i], NULL);
         ok = load_function(&r, functions[i], i, count, fixups);
     }
     if (ok && r.off != len) ok = false; /* trailing bytes */
@@ -404,7 +399,7 @@ bool image_load(const unsigned char *data, size_t len, Image *image) {
         for (size_t i = 0; i < array_length(fixups); i++) {
             FuncFixup *fix = (FuncFixup *)array_get(fixups, i);
             functions[fix->function]->consts[fix->const_index] =
-                val_func(functions[fix->target]);
+                const_func(functions[fix->target]);
         }
     }
     array_destroy(fixups);

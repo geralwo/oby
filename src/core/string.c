@@ -17,19 +17,18 @@ static size_t calculate_hash(const char *data, size_t length) {
    its cached hash depends on them). */
 static void init_view(String *str, char *bytes, size_t capacity) {
     array_init(&str->view, 1);
-    str->view.flags |= ARRAY_F_READONLY;
+    str->view.base.flags |= OBJ_F_READONLY;
     str->view.buffer = bytes;
     str->view.capacity = capacity;
     array_set_length(&str->view, str->length);
 }
 
 String *string_new_len(const char *data, size_t length) {
-    /* One allocation for the struct, the bytes and the embedded view. */
-    String *str = (String *)malloc(sizeof(String) + length + 1);
+    /* One allocation for the header, the struct, the bytes and the view. */
+    String *str = (String *)ob_alloc(OBJ_STRING, sizeof(String) + length + 1);
     if (!str) return NULL;
-    OBY_ALLOC_STAT(ALLOC_STRING, sizeof(String) + length + 1);
 
-    char *bytes = (char *)(str + 1);
+    char *bytes = string_data_mut(str);
     memcpy(bytes, data, length);
     bytes[length] = '\0';
 
@@ -44,9 +43,8 @@ String *string_new(const char *data) {
 }
 
 String *string_alloc(size_t capacity) {
-    String *str = (String *)malloc(sizeof(String) + capacity + 1);
+    String *str = (String *)ob_alloc(OBJ_STRING, sizeof(String) + capacity + 1);
     if (!str) return NULL;
-    OBY_ALLOC_STAT(ALLOC_STRING, sizeof(String) + capacity + 1);
 
     char *bytes = string_data_mut(str);
     bytes[0] = '\0';
@@ -58,9 +56,11 @@ String *string_alloc(size_t capacity) {
 
 String *string_reserve(String *str, size_t capacity) {
     if (capacity <= str->view.capacity) return str;
-    String *p = (String *)realloc(str, sizeof(String) + capacity + 1);
+    size_t total = sizeof(String) + capacity + 1;
+    String *p = (String *)realloc(str, total);
     if (!p) return NULL;
-    OBY_ALLOC_STAT(ALLOC_STRING, sizeof(String) + capacity + 1);
+    p->base.size = (uint32_t)(total - sizeof(Obj));
+    OBY_ALLOC_STAT(ALLOC_STRING, total);
 
     /* The bytes moved with the block: re-point the view at them. */
     p->view.buffer = string_data_mut(p);
@@ -77,18 +77,17 @@ void string_finalize(String *str, size_t length) {
 }
 
 void string_free(String *str) {
-    /* The struct, the bytes and the view are one block; a `s.buffer` view is
-       not freed separately (it is not a heap array). */
-    free(str);
+    /* The header, the struct, the bytes and the view are one block; a
+       `s.buffer` view is not freed separately (it is not a heap array). */
+    ob_free((Obj *)str);
 }
 
 String *string_concat(const String *a, const String *b) {
     size_t length = a->length + b->length;
-    String *res = (String *)malloc(sizeof(String) + length + 1);
+    String *res = (String *)ob_alloc(OBJ_STRING, sizeof(String) + length + 1);
     if (!res) return NULL;
-    OBY_ALLOC_STAT(ALLOC_STRING, sizeof(String) + length + 1);
 
-    char *bytes = (char *)(res + 1);
+    char *bytes = string_data_mut(res);
     memcpy(bytes, string_data(a), a->length);
     memcpy(bytes + a->length, string_data(b), b->length);
     bytes[length] = '\0';

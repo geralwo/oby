@@ -4,32 +4,35 @@ A `{}` object (dynamic or nominal) is a heap block:
 
 ```c
 typedef struct Object {
-    Obj      base;   /* kind = OBJ_OBJECT */
-    size_t   size;   /* bytes of field storage */
-    uint8_t *data;
+    Obj base;   /* kind = OBJ_OBJECT; size = the field bytes */
+    /* the field bytes follow */
 } Object;
 ```
 
-- **`size`** is the total bytes of field storage, fixed when the object is
+- **`base.size`** is the total bytes of field storage, fixed when the object is
   created. The compiler lays every member out at a byte offset sized from its
   type, so the layout is known statically.
-- **`data`** is `calloc`'d, so every field starts zeroed: a packed field is `0`,
-  a tagged field is `null`.
+- The field bytes follow the header **in the same allocation** and are zeroed,
+  so every field starts zeroed: a packed field is `0`, a tagged field is
+  `null`.
 
 Member access is by byte offset, so `obj.member` compiles to a sized `memcpy`
 (`GETFIELD`) or store (`SETFIELD`) rather than a name lookup. `NEWOBJ` allocates
 an object with a given byte size.
 
-**Fields are byte-tight.** A packed member (`vec2i`, `int`, ...) is stored inline
-with no boxing; a tagged member (`String`, array, nested object) takes a 16-byte
-`Value` slot. `player.pos.x = 9` writes four bytes and leaves `pos.y` alone.
+**Fields are C-aligned.** Each member sits at its natural alignment and the
+object is padded to its own, so a `{}` object's fields are readable as a C
+struct. A packed member (`vec2i`, `int`, ...) is stored inline with no boxing;
+a tagged member (`String`, array, nested object) takes a pointer slot.
+`player.pos.x = 9` writes four bytes and leaves `pos.y` alone.
 
-A `Value` holds an object through `VAL_OBJ`. Objects are freed manually
+A tagged member holds a pointer to its heap value. Objects are freed manually
 (`object_free`); there is no GC.
 
-`String` and `Array` are **not** `Object`s: they are built-in primitives with
-their own tags, and their intrinsic fields (`buffer`, `length`) are addressed by
-index and computed by the VM.
+`String` and `Array` are heap values too — every heap value starts with the
+same `Obj` header (`core/object.h`) — but they are not `Object`s: their
+intrinsic fields (`buffer`, `length`) are addressed by index and computed by
+the VM.
 
 ## Not yet
 

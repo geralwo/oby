@@ -1,0 +1,19 @@
+// A type is declared at the top level of a file: `collect_types` only walks a
+// program's top-level statements, so one declared in a block used to be dropped
+// without a word — the error surfaced later, at the use ("unknown name 'Foo'").
+f = () {
+	Foo = type { x = 1 }
+}
+
+// The same for the other declaration kinds.
+g = () {
+	Bar = packed int[2] { x = Bar[0] }
+}
+
+h = () {
+	Baz = enum { A = 0 }
+}
+
+i = () {
+	extern io_print(String s) -> void
+}

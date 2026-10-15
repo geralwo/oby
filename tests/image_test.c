@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "core/bundle.h"
+#include "core/object.h"
 #include "vm/image.h"
 #include "vm/opcode.h"
 
@@ -22,12 +23,11 @@ static void check(const char *what, int ok) {
    `function_free` releases the constant strings, the arrays and the rest. */
 static void free_built(Function *fn) {
     function_free(fn);
-    free(fn);
+    ob_free((Obj *)fn);
 }
 
 static Function *built(const char *name, size_t up_count) {
-    Function *fn = (Function *)malloc(sizeof *fn);
-    function_init(fn, name);
+    Function *fn = function_new(name);
     if (up_count) {
         fn->up_count = up_count;
         fn->up_off = (size_t *)malloc(up_count * sizeof(size_t));
@@ -57,17 +57,17 @@ int main(void) {
     function_emit(helper, INSTR_ABC(OP_HALT, 0, 0, 0));
     helper->param_count = 1;
     helper->frame_size = 16;
-    function_add_const(helper, val_int(-1));
-    function_add_const(helper, val_string(string_new("")));
+    function_add_const(helper, const_int(-1));
+    function_add_const(helper, const_string(string_new("")));
 
     Function *main_fn = built("main", 2);
     function_emit(main_fn, INSTR_ABXN(OP_LOADK, 0, 0, KIND_INT64));
     function_emit(main_fn, INSTR_ABC(OP_HALT, 0, 0, 0));
     main_fn->frame_size = 32;
-    function_add_const(main_fn, val_int(42));
-    function_add_const(main_fn, val_float(2.5));
-    function_add_const(main_fn, val_string(string_new("hi")));
-    function_add_const(main_fn, val_func(helper));
+    function_add_const(main_fn, const_int(42));
+    function_add_const(main_fn, const_float(2.5));
+    function_add_const(main_fn, const_string(string_new("hi")));
+    function_add_const(main_fn, const_func(helper));
 
     Function *both[2] = {main_fn, helper};
     size_t len = 0;
@@ -94,15 +94,15 @@ int main(void) {
                   m->up_size[0] == 4 && h->up_count == 0);
 
         check("const count", m->const_count == 4 && h->const_count == 2);
-        check("int const", m->consts[0].tag == VAL_INT && m->consts[0].as.i == 42);
-        check("float const", m->consts[1].tag == VAL_FLOAT && m->consts[1].as.f == 2.5);
+        check("int const", m->consts[0].kind == CONST_INT && m->consts[0].as.i == 42);
+        check("float const", m->consts[1].kind == CONST_FLOAT && m->consts[1].as.f == 2.5);
         check("string const",
-              m->consts[2].tag == VAL_STRING && m->consts[2].as.str->length == 2 &&
+              m->consts[2].kind == CONST_STRING && m->consts[2].as.str->length == 2 &&
                   memcmp(string_data(m->consts[2].as.str), "hi", 2) == 0);
         check("function const resolves forward",
-              m->consts[3].tag == VAL_FUNC && m->consts[3].as.fn == h);
+              m->consts[3].kind == CONST_FUNC && m->consts[3].as.fn == h);
         check("empty string const",
-              h->consts[1].tag == VAL_STRING && h->consts[1].as.str->length == 0);
+              h->consts[1].kind == CONST_STRING && h->consts[1].as.str->length == 0);
         image_free(&loaded);
     }
 

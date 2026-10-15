@@ -14,7 +14,7 @@ f = box.op
 check(f(21) == 42)
 
 // A member function as an argument.
-apply = (fn, int x) -> int { return fn(x) }
+apply = ((int) -> int fn, int x) -> int { return fn(x) }
 check(apply(box.op, 5) == 10)
 
 // A member function of a nested object.

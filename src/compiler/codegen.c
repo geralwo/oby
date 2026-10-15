@@ -6,8 +6,8 @@
 #include "native/native.h"
 #include "util.h"
 
-/* A tagged value occupies one `Value` on the stack. */
-#define VSLOT ((size_t)sizeof(Value))
+/* A tagged value occupies one pointer on the stack. */
+#define VSLOT ((size_t)sizeof(void *))
 #define NO_REG ((size_t)-1)
 
 typedef struct {
@@ -80,8 +80,9 @@ static bool token_is_word(Token t, const char *kw) {
     return t.kind == TOKEN_IDENTIFIER && t.length == len && memcmp(t.start, kw, len) == 0;
 }
 
-/* The storage kind of a type: tagged (a 16-byte Value) or a packed scalar.
-   Packed aggregates (user packed types) are byte-copied, never scalars. */
+/* The storage kind of a type: tagged (a pointer to an `Obj`) or a packed
+   scalar. Packed aggregates (user packed types) are byte-copied, never
+   scalars. */
 static int kind_of(Type *t) {
     if (!t) return KIND_TAGGED;
     if (t->kind == TYPE_ENUM) return kind_of(t->base);
@@ -180,7 +181,7 @@ static int cap_index(Codegen *cg, Symbol *sym) {
 static void gen_symbol_to(Codegen *cg, Symbol *sym, size_t dest) {
     if (!sym) { emit(cg, INSTR_ABC(OP_LOADNIL, dest, 0, 0)); return; }
     if (sym->has_const) {
-        int k = function_add_const(cg->fn, val_int((int64_t)sym->const_value));
+        int k = function_add_const(cg->fn, const_int((int64_t)sym->const_value));
         emit(cg, INSTR_ABXN(OP_LOADK, dest, k, kind_of(sym->type)));
         return;
     }
@@ -473,34 +474,34 @@ static void gen_call_to(Codegen *cg, ASTNode *node, size_t dest) {
     Symbol *target = callee->sym;
     Type *ft = callee->type;
 
-    /* A native call needs no callee value: args at R[base..], result at R[base].
-       Packed arguments are boxed into their 16-byte slots. */
+    /* A native call needs no callee value: the arguments are laid out at
+       R[base..] the way a C struct would be — each at its natural alignment,
+       in declaration order — and the native writes its result at the base. */
     if (target && target->native_id >= 0) {
-        size_t base = reg_alloc(cg, VSLOT);
-        for (size_t i = 1; i < argc; i++) reg_alloc(cg, VSLOT);
+        size_t *offs = (size_t *)arena_alloc(cg->arena,
+                                             sizeof(size_t) * (argc ? argc : 1));
+        size_t off = 0;
+        for (size_t i = 0; i < argc; i++) {
+            Type *pt = (ft && ft->kind == TYPE_FUNC && i < ft->param_count)
+                           ? ft->params[i] : NULL;
+            size_t a = type_align(pt);
+            off = (off + a - 1) & ~(a - 1);
+            offs[i] = off;
+            off += type_size(pt);
+        }
+        size_t need = off > node_size(node) ? off : node_size(node);
+        if (need == 0) need = 1;
+        size_t base = reg_alloc(cg, need);
         for (size_t i = 0; i < argc; i++) {
             ASTNode *arg = *(ASTNode **)array_get(args, i);
-            Type *pt = (ft && ft->kind == TYPE_FUNC && i < ft->param_count) ? ft->params[i] : NULL;
-            int k = kind_of(pt);
-            if (k == KIND_TAGGED) {
-                gen_expr_as(cg, arg, base + i * VSLOT, pt);
-            } else {
-                size_t tmp = reg_alloc(cg, type_size(pt));
-                gen_expr_as(cg, arg, tmp, pt);
-                emit(cg, INSTR_ABCN(OP_BOX, base + i * VSLOT, tmp, 0, k));
-                reg_free(cg, type_size(pt));
-            }
+            Type *pt = (ft && ft->kind == TYPE_FUNC && i < ft->param_count)
+                           ? ft->params[i] : NULL;
+            gen_expr_as(cg, arg, base + offs[i], pt);
         }
         emit(cg, INSTR_ABC(OP_CALLNATIVE, base, target->native_id, (int)argc));
-        int rk = kind_of(node->type);
-        if (node->type && node->type->kind == TYPE_VOID) {
-            /* no result */
-        } else if (rk == KIND_TAGGED) {
-            if (base != dest) emit(cg, INSTR_ABC(OP_MOVE, dest, base, 0));
-        } else {
-            emit(cg, INSTR_ABCN(OP_UNBOX, dest, base, 0, rk));
-        }
-        reg_free(cg, argc * VSLOT);
+        if (node->type && node->type->kind != TYPE_VOID && base != dest)
+            emit(cg, INSTR_ABCN(OP_MOVEN, dest, base, 0, (int)node_size(node)));
+        reg_free(cg, need);
         return;
     }
 
@@ -577,25 +578,25 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
 
     switch (node->kind) {
         case AST_NUMBER_LITERAL: {
-            Value v;
+            Const c;
             if (node->token.kind == TOKEN_FLOAT)
-                v = val_float(atof(node->as.literal.value));
+                c = const_float(atof(node->as.literal.value));
             else {
                 /* 64-bit wide: a literal above int64 range is uint64, and the
                    bits must survive. Sema has already rejected anything out of
                    range, so a parse failure here can only mean a `0` value. */
                 unsigned long long u = 0;
                 parse_int_literal(node->as.literal.value, &u);
-                v = val_int((int64_t)u);
+                c = const_int((int64_t)u);
             }
-            int k = function_add_const(cg->fn, v);
+            int k = function_add_const(cg->fn, c);
             emit(cg, INSTR_ABXN(OP_LOADK, dest, k, kind_of(node->type)));
             break;
         }
 
         case AST_STRING_LITERAL: {
-            Value v = val_string(string_new_len(node->as.literal.value, node->as.literal.len));
-            int k = function_add_const(cg->fn, v);
+            Const c = const_string(string_new_len(node->as.literal.value, node->as.literal.len));
+            int k = function_add_const(cg->fn, c);
             emit(cg, INSTR_ABXN(OP_LOADK, dest, k, kind_of(node->type)));
             break;
         }
@@ -603,8 +604,8 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
         case AST_CHAR_LITERAL: {
             unsigned long long u = 0;
             parse_int_literal(node->as.literal.value, &u);
-            Value v = val_int((int64_t)u);
-            int k = function_add_const(cg->fn, v);
+            Const c = const_int((int64_t)u);
+            int k = function_add_const(cg->fn, c);
             emit(cg, INSTR_ABXN(OP_LOADK, dest, k, kind_of(node->type)));
             break;
         }
@@ -749,12 +750,12 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
                     gen_expr_as(cg, rn, r2, it);
                     size_t z = reg_alloc(cg, type_size(it));
                     emit(cg, INSTR_ABXN(OP_LOADK, z,
-                                        function_add_const(cg->fn, val_int(0)), KIND_INT32));
+                                        function_add_const(cg->fn, const_int(0)), KIND_INT32));
                     emit(cg, INSTR_ABCN(OP_NE, r, r2, z, KIND_INT32));
                     reg_free(cg, 2 * type_size(it));
                 } else {
                     emit(cg, INSTR_ABXN(OP_LOADK, r,
-                                        function_add_const(cg->fn, val_int(1)), KIND_INT32));
+                                        function_add_const(cg->fn, const_int(1)), KIND_INT32));
                 }
                 int j_end = emit_jump(cg, OP_JMP, 0);
 
@@ -762,13 +763,13 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
                 patch_jump(cg, j_false);
                 if (is_and) {
                     emit(cg, INSTR_ABXN(OP_LOADK, r,
-                                        function_add_const(cg->fn, val_int(0)), KIND_INT32));
+                                        function_add_const(cg->fn, const_int(0)), KIND_INT32));
                 } else {
                     size_t r2 = reg_alloc(cg, type_size(it));
                     gen_expr_as(cg, rn, r2, it);
                     size_t z = reg_alloc(cg, type_size(it));
                     emit(cg, INSTR_ABXN(OP_LOADK, z,
-                                        function_add_const(cg->fn, val_int(0)), KIND_INT32));
+                                        function_add_const(cg->fn, const_int(0)), KIND_INT32));
                     emit(cg, INSTR_ABCN(OP_NE, r, r2, z, KIND_INT32));
                     reg_free(cg, 2 * type_size(it));
                 }
@@ -928,7 +929,7 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
             Array *ups = node->sema.upvalues;
             size_t nup = ups ? array_length(ups) : 0;
             if (nup == 0 || fn->up_count == 0) {
-                int k = function_add_const(cg->fn, val_func(fn));
+                int k = function_add_const(cg->fn, const_func(fn));
                 emit(cg, INSTR_ABX(OP_LOADK, dest, k));
                 break;
             }
@@ -940,7 +941,7 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
                 Symbol *u = *(Symbol **)array_get(ups, i);
                 gen_symbol_to(cg, u, src + fn->up_off[i]);
             }
-            int k = function_add_const(cg->fn, val_func(fn));
+            int k = function_add_const(cg->fn, const_func(fn));
             emit(cg, INSTR_ABC(OP_CLOSURE, dest, k, (int)src));
             cg->next_off = saved;
             break;
@@ -966,7 +967,7 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
             size_t n = array_length(parts);
 
             if (n == 0) {
-                int k = function_add_const(cg->fn, val_string(string_new_len("", 0)));
+                int k = function_add_const(cg->fn, const_string(string_new_len("", 0)));
                 emit(cg, INSTR_ABX(OP_LOADK, dest, k));
                 break;
             }
@@ -981,8 +982,10 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
             }
             if (estimate > 255) estimate = 255;
 
-            size_t builder = reg_alloc(cg, VSLOT);
-            reg_alloc(cg, VSLOT);                 /* reserved part slot */
+            /* The `add` natives take the C-layout block, `{ byte[] buf;
+               <part>; }`: the part sits right after the builder's pointer
+               slot, converted to the native's parameter type. */
+            size_t builder = reg_alloc(cg, VSLOT + VSLOT);
             if (cg->interp_depth == 0) {
                 int scratch_id = native_find("str_buf_scratch");
                 emit(cg, INSTR_ABC(OP_CALLNATIVE, builder, scratch_id, 0));
@@ -1000,21 +1003,27 @@ static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
                 } else if (k == KIND_TAGGED) {
                     gen_expr_to(cg, part, builder + VSLOT);
                 } else {
-                    size_t tmp = reg_alloc(cg, node_size(part));
-                    gen_expr_to(cg, part, tmp);
-                    emit(cg, INSTR_ABCN(OP_BOX, builder + VSLOT, tmp, 0, k));
-                    reg_free(cg, node_size(part));
-                    if (k == KIND_UINT32) add = add_uint32_id;
-                    else if (k == KIND_UINT64) add = add_uint64_id;
-                    else if (k == KIND_FLOAT32 || k == KIND_FLOAT64) add = add_float_id;
-                    else add = add_int_id;
+                    Type *want = cg->sema->types.int64_type;
+                    if (k == KIND_UINT32) {
+                        add = add_uint32_id;
+                        want = cg->sema->types.uint_type;
+                    } else if (k == KIND_UINT64) {
+                        add = add_uint64_id;
+                        want = cg->sema->types.uint64_type;
+                    } else if (k == KIND_FLOAT32 || k == KIND_FLOAT64) {
+                        add = add_float_id;
+                        want = cg->sema->types.double_type;
+                    } else {
+                        add = add_int_id;
+                    }
+                    gen_expr_as(cg, part, builder + VSLOT, want);
                 }
                 emit(cg, INSTR_ABC(OP_CALLNATIVE, builder, add, 2));
             }
             cg->interp_depth--;
             emit(cg, INSTR_ABC(OP_CALLNATIVE, builder, build_id, 1));
             if (builder != dest) emit(cg, INSTR_ABC(OP_MOVE, dest, builder, 0));
-            reg_free(cg, 2 * VSLOT);
+            reg_free(cg, VSLOT + VSLOT);
             break;
         }
 
@@ -1039,8 +1048,7 @@ static Function *gen_function(Codegen *cg, ASTNode *func, const char *name) {
         FnCacheEntry *e = (FnCacheEntry *)array_get(cg->fn_cache, i);
         if (e->node == func) return e->fn;
     }
-    Function *fn = (Function *)malloc(sizeof(Function));
-    function_init(fn, name);
+    Function *fn = function_new(name);
     array_push(cg->functions, &fn);
     FnCacheEntry entry = { func, fn };
     array_push(cg->fn_cache, &entry);   /* before the body: a self-constructing body finds this entry */
@@ -1563,8 +1571,7 @@ CompiledProgram *codegen_run(Sema *sema, Arena *arena) {
     cg.caps = NULL;
     cg.fn_cache = array_new(sizeof(FnCacheEntry));
 
-    Function *main = (Function *)malloc(sizeof(Function));
-    function_init(main, "main");
+    Function *main = function_new("main");
     array_push(cg.functions, &main);
     cg.fn = main;
     cg.ret_type = NULL;
@@ -1598,7 +1605,7 @@ void compiled_program_free(CompiledProgram *p) {
     for (size_t i = 0; i < array_length(p->functions); i++) {
         Function *fn = *(Function **)array_get(p->functions, i);
         function_free(fn);
-        free(fn);
+        ob_free((Obj *)fn);
     }
     array_destroy(p->functions);
     free(p);

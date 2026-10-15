@@ -122,7 +122,7 @@ each intermediate body can pass it along (`OP_GETUPVAL`).
   offset and `reg_free(size)` gives it back; `frame_size` is the high-water mark.
   A value's size comes from its type (`type_size`).
 - **Functions** are compiled on demand: a function literal becomes a `Function`
-  with its own code and constant pool, stored as a `VAL_FUNC` constant.
+  with its own code and constant pool, stored as a `CONST_FUNC` constant.
 - **Calls** lay out the callee and arguments by size (see `docs/vm.md` §3).
 - **Packed vs tagged** is decided by `kind_of`; `gen_expr_as` inserts a `CONV`
   when an expression's kind differs from the target's. A user packed type is

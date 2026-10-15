@@ -5,22 +5,17 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <assert.h>
+#include "core/object.h"
 
-/* Array flags */
-#define ARRAY_F_FIXED     (1u << 0)  /* Fixed-size: cannot grow or shrink */
-#define ARRAY_F_OWNED     (1u << 1)  /* Owns the buffer (can free it) */
-/* Bit 2 is the String's constant marker, which lives in its embedded view's
-   flags word (`STRING_F_CONST`, core/string.h). */
-#define ARRAY_F_READONLY  (1u << 3)  /* A borrowed buffer: elements cannot be written */
-#define ARRAY_F_SCRATCH   (1u << 4)  /* The interpolation builder: reused, never freed */
-
-/* Array structure */
+/* Array structure: the shared header plus the buffer's shape. The flags
+   (`OBJ_F_FIXED`, `OBJ_F_OWNED`, `OBJ_F_READONLY`, `OBJ_F_SCRATCH`) live in
+   the header. */
 typedef struct {
-    unsigned int  flags;
-    size_t        length;
-    size_t        capacity;
-    size_t        size_of_element;
-    void         *buffer;
+    Obj    base;
+    size_t length;
+    size_t capacity;
+    size_t size_of_element;
+    void  *buffer;
 } Array;
 
 /* Construction / destruction */

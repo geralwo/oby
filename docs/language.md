@@ -1,6 +1,6 @@
 # The OBY Language Handbook
 
-Welcome to OBY — a compact, statically typed scripting language engineered for high performance, byte-tight memory efficiency, and predictable execution on a register-based virtual machine.
+Welcome to OBY — a compact, statically typed scripting language engineered for high performance, compact memory, and predictable execution on a register-based virtual machine.
 
 ---
 
@@ -54,8 +54,8 @@ Welcome to OBY — a compact, statically typed scripting language engineered for
 2. **Static Typing with Local Type Inference:**
    Every binding and expression has a type known before bytecode generation. Explicit types can be declared (`int x = 5`), but inferred bindings (`x = 5`) keep code clean.
 
-3. **Byte-Tight Inline Storage:**
-   Packed types (`vec2i`, `vec3i`, `float`, `int`) and object fields live directly inline on the stack or within an object's heap buffer without boxing overhead.
+3. **Inline, C-Aligned Storage:**
+   Packed types (`vec2i`, `vec3i`, `float`, `int`) and object fields live directly inline on the stack or within an object's heap buffer without boxing overhead, laid out the way a C struct would be — so an object's fields are readable as one.
 
 4. **Register-Based Virtual Machine:**
    OBY compiles to 64-bit 3-address instructions (`ADD_INT a b c`) evaluated against a byte-addressed frame, eliminating stack push/pop dispatch bottlenecks.
@@ -241,6 +241,24 @@ Player::take_damage = (Player self, int dmg) {
 p = Player("Knight", 100)
 p.take_damage(25)     // Desugars to Player::take_damage(p, 25)
 ```
+
+The receiver may also be written as a **bare type name**, with no parameter
+name — the parameter is still bound, named after the type:
+
+```oby
+vec2i::+ = (vec2i, vec2i b) -> vec2i { ... }
+```
+
+That is the only bare name a parameter list accepts: every other parameter is
+written `type name`, and a bare name that is not a type is an error. A function
+parameter takes its signature inline (`((int) -> int fn, int x)`), and a generic
+one takes `<T>`:
+
+```oby
+apply = <T, U>((T) -> U f, T x) -> U { return f(x) }
+```
+
+`object` is the type for "any tagged value".
 
 ### 8.3 Closures & Ownership
 Functions capture enclosing local bindings **by value (read-only)**:

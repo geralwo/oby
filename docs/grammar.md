@@ -132,8 +132,9 @@ Notes:
   `type Name = packed BASE[N]` (with an optional body) *defines* a packed type,
   exactly like `Name = packed BASE[N]`.
 - `else` may start on the line after the block it belongs to.
-- `local` is allowed in a `for` header even at file scope, and `use` is
-  accepted only at the top level (sema enforces that).
+- `local` is allowed in a `for` header even at file scope, and `use`, `type`,
+  `packed`, `enum` and `extern` are accepted only at the top level (sema
+  enforces that).
 - `switch` has no fallthrough; `..` makes a half-open range.
 
 ### Types

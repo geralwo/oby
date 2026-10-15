@@ -299,7 +299,7 @@ static bool is_packed_agg(Type *t) {
     return t && t->kind == TYPE_PACKED && t->count > 0;
 }
 
-/* True for a type stored as a tagged `Value` on the stack, so `null` fits it.
+/* True for a type stored as a pointer on the stack, so `null` fits it.
    Packed values are raw bytes and can never be null. */
 static bool is_tagged_type(Type *t) {
     if (!t) return false;
@@ -802,7 +802,6 @@ static bool is_void_type(Type *t) {
 }
 
 static bool assignable(Sema *s, Type *target, Type *value) {
-    (void)s;
     if (!target || !value) return true;
     if (target == value) return true;
     if (target->kind == TYPE_UNKNOWN || value->kind == TYPE_UNKNOWN) return true;
@@ -812,8 +811,11 @@ static bool assignable(Sema *s, Type *target, Type *value) {
     /* `null` fits any tagged type; nothing but `null` fits the `null` type. */
     if (value->kind == TYPE_NULL) return is_tagged_type(target);
     if (target->kind == TYPE_NULL) return value->kind == TYPE_NULL;
-    if (target->kind == TYPE_OBJ && target->name && strcmp(target->name, "object") == 0)
-        return !is_packed_agg(value); /* the base object accepts any tagged value */
+    /* The open base `object`: any *tagged* value fits it, and only a tagged
+       one — the slot is a pointer, so a packed value (a scalar or an
+       aggregate) cannot be stored in it. Identity, like `is_nominal_obj`: it
+       is one built-in type, not a name. */
+    if (target == s->types.object) return is_tagged_type(value);
     /* An enum target accepts only its own constants (not a bare int). */
     if (target->kind == TYPE_ENUM) return value->kind == TYPE_ENUM && target == value;
     /* An enum value is assignable to its underlying type. */
@@ -879,8 +881,11 @@ static Type *promote(Sema *s, Type *a, Type *b, Token tok) {
 /* Function type construction                                         */
 /* ------------------------------------------------------------------ */
 
+/* Build a function's type from its parameter list. `report` is false for a
+   generic instantiation: its parameters are a clone of the declaration's, so an
+   error in them was already reported where the user wrote it. */
 static Type *func_type_from_params(Sema *s, Array *params, ASTNode *ret_node,
-                                   Scope *scope) {
+                                   Scope *scope, bool report) {
     size_t n = array_length(params);
     Type **ptypes = (Type **)arena_alloc(s->arena, sizeof(Type *) * (n ? n : 1));
     for (size_t i = 0; i < n; i++) {
@@ -889,9 +894,23 @@ static Type *func_type_from_params(Sema *s, Array *params, ASTNode *ret_node,
         if (p->as.param.type) {
             pt = resolve_type_node(s, p->as.param.type, scope);
         } else if (p->as.param.name) {
-            /* A bare name that matches a type is an implicit receiver. */
+            /* A bare name is the implicit receiver — `(vec2i, vec2i b)` — so it
+               must name a type. There is no untyped parameter: `(fn, int x)`
+               used to become `?` here, which type-checked against anything and
+               left codegen guessing a width (an `int64`, `float` or `String`
+               argument came back as garbage). A function parameter takes its
+               signature inline, and a generic one takes `<T>`. */
             Symbol *sym = scope_lookup(scope, p->as.param.name);
-            pt = (sym && sym->kind == SYM_TYPE) ? sym->type : s->types.unknown;
+            if (sym && sym->kind == SYM_TYPE) {
+                pt = sym->type;
+            } else {
+                if (report)
+                    sema_error(s, p->token,
+                               "'%s' is not a type; write the parameter as 'type name' "
+                               "(a function parameter takes its signature: '((int) -> int %s)')",
+                               p->as.param.name, p->as.param.name);
+                pt = s->types.unknown;
+            }
         } else {
             pt = s->types.unknown;
         }
@@ -902,18 +921,21 @@ static Type *func_type_from_params(Sema *s, Array *params, ASTNode *ret_node,
     return type_func(&s->types, ptypes, n, ret);
 }
 
-/* Natives cross the tagged boundary, so their signatures cannot mention packed
-   aggregates yet (there is no boxed representation for them). */
-static void check_native_signature(Sema *s, Type *ft, Token tok) {
+/* The registered signature must match the declaration: the argument block is
+   laid out from it, and the native's C struct is written to match. A packed
+   aggregate crosses as its raw bytes, the way a C struct would. */
+static void check_native_signature(Sema *s, Type *ft, Token tok, int id) {
     if (!ft || ft->kind != TYPE_FUNC) return;
-    for (size_t i = 0; i < ft->param_count; i++) {
-        if (is_packed_agg(ft->params[i]))
-            sema_error(s, tok, "native parameters cannot be packed types yet ('%s')",
-                       ft->params[i]->name);
-    }
-    if (is_packed_agg(ft->ret))
-        sema_error(s, tok, "native return types cannot be packed types yet ('%s')",
-                   ft->ret->name);
+
+    /* The registered signature must match the declaration: the argument block
+       is laid out from it, and the native's C struct is written to match. */
+    const char *want = native_sig(id);
+    if (!want) return;
+    char got[256];
+    type_str(ft, got, sizeof(got));
+    if (strcmp(want, got) != 0)
+        sema_error(s, tok, "native '%s' is registered as %s, not %s",
+                   native_name(id), want, got);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1026,6 +1048,29 @@ static bool type_name_is_reserved(Sema *s, const char *name, Token at) {
     return false;
 }
 
+/* The qualified name of a type declared at `path` (`io::Open`), or NULL when
+   the path is a single segment (the type's own name is enough). */
+static const char *qualified_name(Sema *s, ASTNode *path) {
+    if (!path || path->kind != AST_PATH) return NULL;
+    Array *parts = path->as.path.parts;
+    size_t n = array_length(parts);
+    if (n < 2) return NULL;
+    size_t len = 0;
+    for (size_t i = 0; i < n; i++) {
+        PathSegment *seg = (PathSegment *)array_get(parts, i);
+        len += strlen(seg->name) + (i ? 2 : 0);
+    }
+    char *buf = (char *)arena_alloc(s->arena, len + 1);
+    if (!buf) return NULL;
+    buf[0] = '\0';
+    for (size_t i = 0; i < n; i++) {
+        PathSegment *seg = (PathSegment *)array_get(parts, i);
+        if (i) strncat(buf, "::", len - strlen(buf));
+        strncat(buf, seg->name, len - strlen(buf));
+    }
+    return buf;
+}
+
 /* `NAME = packed BASE[N] { alias = NAME[K] }` defines a packed type: `N`
    elements of `BASE`, byte-tight. The body is optional; each entry maps a
    member name to an element index. */
@@ -1066,6 +1111,7 @@ static void collect_packed_def(Sema *s, ASTNode *stmt) {
     }
 
     Type *t = type_packed_aggregate(&s->types, name, elem, count);
+    t->qual_name = qualified_name(s, stmt->as.packed_def.target);
     stmt->type = t;
     sym_tok(scope_define(s->arena, s->global, name, t, SYM_TYPE, false),
             stmt->as.packed_def.target->token);
@@ -1236,6 +1282,7 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
                 /* fall through, so `Box` stays usable as a plain type */
             }
             Type *t = type_obj(&s->types, name);
+            t->qual_name = qualified_name(s, stmt->as.type_def.target);
             stmt->type = t;
             t->decl_tok = stmt->as.type_def.target->token;
             sym_tok(scope_define(s->arena, s->global, name, t, SYM_TYPE, false),
@@ -1257,6 +1304,7 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
             if (type_name_is_reserved(s, name, target->token)) continue;
             /* The underlying type is inferred from the values in collect_defs. */
             Type *t = type_enum(&s->types, name, s->types.unknown);
+            t->qual_name = qualified_name(s, target);
             stmt->type = t;
             t->decl_tok = target->token;
             /* `Type::Name = enum { ... }` defines a static member type. */
@@ -1427,7 +1475,7 @@ static Type *member_func_type(Sema *s, ASTNode *value, Scope *scope) {
             scope_define(s->arena, fnscope, *(char **)array_get(own, k),
                          s->types.unknown, SYM_TYPE, false);
     }
-    return func_type_from_params(s, value->as.func.params, value->as.func.ret_type, fnscope);
+    return func_type_from_params(s, value->as.func.params, value->as.func.ret_type, fnscope, true);
 }
 
 /* True when a receiver can be written for `owner`: a named nominal type (an
@@ -1493,14 +1541,14 @@ static void collect_member_assign(Sema *s, ASTNode *node, Type *owner, Scope *sc
             sema_error(s, value->token,
                        "a generic function member needs a named type to take a receiver");
     } else if (value && value->kind == AST_EXTERN_DEF) {
-        mt = func_type_from_params(s, value->as.extern_def.params, value->as.extern_def.ret_type, scope);
+        mt = func_type_from_params(s, value->as.extern_def.params, value->as.extern_def.ret_type, scope, true);
         value->type = mt;
-        check_native_signature(s, mt, value->token);
         kind = SYM_FUNC;
         is_func = true;
         native_id = native_find(value->as.extern_def.name);
         if (native_id < 0)
             sema_error(s, value->token, "unknown native '%s'", value->as.extern_def.name);
+        check_native_signature(s, mt, value->token, native_id);
         value->sema.native_id = native_id;
     }
     node->type = mt;
@@ -1765,7 +1813,7 @@ static void collect_defs(Sema *s, ASTNode *program) {
                         scope_define(s->arena, tparams, pn, s->types.unknown, SYM_TYPE, false);
                     }
                     Type *ft = func_type_from_params(s, value->as.func.params,
-                                                     value->as.func.ret_type, tparams);
+                                                     value->as.func.ret_type, tparams, true);
                     value->type = ft;
                     stmt->type = ft;
                     Symbol *sym = define_global(s, name, ft, SYM_FUNC, stmt->token);
@@ -1783,19 +1831,19 @@ static void collect_defs(Sema *s, ASTNode *program) {
                     if (existing_fn && existing_fn->is_generic)
                         sema_error(s, stmt->token,
                                    "cannot overload a generic function '%s'", name);
-                    Type *ft = func_type_from_params(s, value->as.func.params, value->as.func.ret_type, s->global);
+                    Type *ft = func_type_from_params(s, value->as.func.params, value->as.func.ret_type, s->global, true);
                     value->type = ft;
                     stmt->type = ft;
                     stmt->sym = define_global(s, name, ft, SYM_FUNC, stmt->token);
                 } else if (value && value->kind == AST_EXTERN_DEF) {
                     Type *ft = func_type_from_params(s, value->as.extern_def.params,
-                                                     value->as.extern_def.ret_type, s->global);
+                                                     value->as.extern_def.ret_type, s->global, true);
                     value->type = ft;
-                    check_native_signature(s, ft, value->token);
                     stmt->type = ft;
                     int id = native_find(value->as.extern_def.name);
                     if (id < 0)
                         sema_error(s, value->token, "unknown native '%s'", value->as.extern_def.name);
+                    check_native_signature(s, ft, value->token, id);
                     value->sema.native_id = id;
                     Symbol *sym = define_global(s, name, ft, SYM_FUNC, stmt->token);
                     if (sym) sym->native_id = id;
@@ -1833,12 +1881,12 @@ static void collect_defs(Sema *s, ASTNode *program) {
 
             case AST_EXTERN_DEF: {
                 Type *ft = func_type_from_params(s, stmt->as.extern_def.params,
-                                                 stmt->as.extern_def.ret_type, s->global);
+                                                 stmt->as.extern_def.ret_type, s->global, true);
                 stmt->type = ft;
-                check_native_signature(s, ft, stmt->token);
                 int id = native_find(stmt->as.extern_def.name);
                 if (id < 0)
                     sema_error(s, stmt->token, "unknown native '%s'", stmt->as.extern_def.name);
+                check_native_signature(s, ft, stmt->token, id);
                 stmt->sema.native_id = id;
                 Symbol *sym = define_global(s, stmt->as.extern_def.name, ft, SYM_FUNC,
                                             stmt->token);
@@ -2581,7 +2629,7 @@ static void check_func_body(Sema *s, ASTNode *func, Scope *parent) {
        `void` and every `return expr` would be an error. */
     if (!func->type)
         func->type = func_type_from_params(s, func->as.func.params,
-                                           func->as.func.ret_type, parent);
+                                           func->as.func.ret_type, parent, true);
     Type *ft = func->type;
     Scope *scope = scope_new(s->arena, parent);
 
@@ -3259,9 +3307,11 @@ static Symbol *instantiate_func(Sema *s, Symbol *tmpl, Array *args, Type *owner_
     ProgramUnit *decl_unit = unit_for_file(s, tmpl->decl_file);
     if (decl_unit) diag_set_source(s->diag, decl_unit->file, decl_unit->source);
 
-    /* The signature comes first: a call inside the body (recursion) needs it. */
+    /* The signature comes first: a call inside the body (recursion) needs it.
+       A parameter error was reported at the declaration, so the clone stays
+       quiet. */
     clone->type = func_type_from_params(s, clone->as.func.params,
-                                        clone->as.func.ret_type, subst);
+                                        clone->as.func.ret_type, subst, false);
     sym->type = clone->type;
 
     /* A method's body is checked as if it were a member of the receiver's type,
@@ -4089,15 +4139,29 @@ static void check_stmt(Sema *s, ASTNode *node, Scope *scope) {
                 sema_error(s, node->token, "'use' must be at the top level of a file");
             break;
 
-        case AST_PACKED_DEF:
-        case AST_ENUM_DEF:
-        case AST_EXTERN_DEF:
-            break;
-
         case AST_TYPE_DEF:
+            /* Types are collected from a program's top-level statements
+               (`collect_types`), so one declared in a block would be dropped. */
+            if (scope != s->global) {
+                sema_error(s, node->token,
+                           "a type must be declared at the top level of a file");
+                break;
+            }
             /* A template has no members; its instances are checked on use. */
             if (!node->type || !node->type->is_template)
                 check_table(s, node->as.type_def.body, node->type, scope);
+            break;
+
+        case AST_PACKED_DEF:
+        case AST_ENUM_DEF:
+        case AST_EXTERN_DEF:
+            /* The same: `collect_types` only walks the top level, so a
+               declaration here would be dropped without a word. */
+            if (scope != s->global)
+                sema_error(s, node->token,
+                           "'%s' must be at the top level of a file",
+                           node->kind == AST_PACKED_DEF ? "packed"
+                           : node->kind == AST_ENUM_DEF ? "enum" : "extern");
             break;
 
         case AST_BIND: {
@@ -4567,20 +4631,28 @@ static void assign_type_statics(Sema *s, Type *t) {
 
 /* Assign byte offsets to the instance members of every object type, and record
    each type's total field size. Runs after the check phase so every member's
-   type is final. */
+   type is final.
+
+   The layout is C's: each member at its natural alignment and the object
+   padded to its own, so a `{}` object's fields are readable as a C struct
+   (`docs/obj.md`). The field bytes start 8 bytes into the object, after the
+   `Obj` header, which is aligned for every member type. */
 static void assign_field_offsets(Sema *s) {
     for (size_t i = 0; i < array_length(s->types.all); i++) {
         Type *t = *(Type **)array_get(s->types.all, i);
         if (!t || t->kind != TYPE_OBJ || t->laid_out || t->is_template) continue;
-        size_t off = 0;
+        size_t off = 0, align = 1;
         Array *ms = t->members->symbols;
         for (size_t j = 0; j < array_length(ms); j++) {
             Symbol *m = *(Symbol **)array_get(ms, j);
             if (!m || m->is_static || m->kind == SYM_TYPE || m->is_generic) continue;
+            size_t a = type_align(m->type);
+            if (a > align) align = a;
+            off = (off + a - 1) & ~(a - 1);
             m->slot = (int)off;
             off += type_size(m->type);
         }
-        t->size = off;
+        t->size = (off + align - 1) & ~(align - 1);
         t->laid_out = true;
     }
 }

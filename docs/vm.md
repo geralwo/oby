@@ -33,20 +33,21 @@ A stack value is one of two representations:
 
 | Representation | Types | Size |
 |----------------|-------|------|
-| **Tagged** | `String`, `Array`, `{}` objects, functions, closures, `bool`, `null` | 16 B (a `Value`) |
+| **Tagged** | `String`, `Array`, `{}` objects, functions, closures, `null` | 8 B (a pointer to the `Obj`) |
 | **Packed** | `byte` 1, `int`/`uint`/`float` 4, `int64`/`uint64`/`double` 8 | raw bytes |
 | **Packed (user)** | `NAME = packed BASE[N]` | `N × sizeof(BASE)` bytes |
 
-A tagged value is a `Value` (`include/core/value.h`): a tag plus a payload. A
-packed value is just its bytes — no tag, no allocation. `vec3i = packed int[3]`
-is 12 bytes on the stack; a `String` is 16.
+A tagged value is a bare pointer to a heap value (`include/core/object.h`);
+`null` is `NULL`, and the kind lives in the object's own header. A packed value
+is just its bytes — no tag, no allocation. `vec3i = packed int[3]` is 12 bytes
+on the stack; a `String` is 8.
 
 Instructions that touch packed data carry a **`ValueKind`** in their `N` field
 (`include/vm/opcode.h`), so the VM never guesses a width:
 
 | Kind | Meaning |
 |------|---------|
-| `KIND_TAGGED` | a 16-byte `Value` |
+| `KIND_TAGGED` | a pointer to an `Obj` |
 | `KIND_BYTE` | 1 byte |
 | `KIND_INT32` / `KIND_FLOAT32` | 4 bytes |
 | `KIND_INT64` / `KIND_FLOAT64` | 8 bytes |
@@ -58,12 +59,13 @@ on the value's storage — the compiler folds `index × sizeof(element)` into th
 byte offset, so no opcode is needed. Writes to a copy (a global, or a packed
 member of an object) are read-modify-written by the compiler.
 
-**Objects** store their fields byte-tight too: `Object` is a `size` plus a
-`uint8_t *data` buffer, and the compiler lays each field out at a byte offset
-sized from its type. `GETFIELD`/`SETFIELD` are therefore plain `memcpy`s — a
-packed field is inline, a tagged field is a 16-byte `Value`. `String` and
-`Array` are not `Object`s: their intrinsic fields (`buffer`, `length`) are
-addressed by index and computed by the VM.
+**Objects** store their fields C-aligned too: an `Object` is the shared `Obj`
+header plus the field bytes in the same allocation, and the compiler lays each
+field out at its natural alignment, padding the object to its own. `GETFIELD`/`SETFIELD` are
+therefore plain `memcpy`s — a packed field is inline, a tagged field is a
+pointer. `String` and `Array` are heap values too (the same header) but
+not `Object`s: their intrinsic fields (`buffer`, `length`) are addressed by
+index and computed by the VM.
 
 ## 2. Instructions
 
@@ -109,14 +111,13 @@ operand from `B+C`; `OP_SBX` sign-extends it for jumps.
 | `CALL` | `A B C` | call `R[A]` with `B` arguments |
 | `CALLNATIVE` | `A B C` | call native `B` with `C` arguments |
 | `RETURN` | `A B` | return `B` bytes from `R[A]` |
-| `BOX` | `A B N` | `R[A] = box(kind N, R[B])` |
-| `UNBOX` | `A B N` | `R[A] = unbox(kind N, R[B])` |
 | `CONV` | `A B C N` | convert `R[B]` from kind `C` to kind `N` |
 | `GETUPVAL` | `A B C` | copy `C` bytes from the current closure's upvalue `B` to `R[A]` |
 | `CLOSURE` | `A B C` | `R[A] = closure(K[B].fn)`, captures copied from `R[C..]` |
 
 `R(i)` denotes the bytes at `stack + base + i`. Tagged operations read those
-bytes as a `Value`; packed operations read them as the kind's C type.
+bytes as a pointer to an `Obj`; packed operations read them as the kind's C
+type.
 
 ## 3. Frames and calls
 
@@ -138,12 +139,12 @@ and a size, and `Function.frame_size` is the high-water mark of the frame.
 **Calling convention.** The caller lays out
 
 ```
-R[a]        the callee (a function or closure `Value`, 16 bytes)
-R[a+16..]   the arguments, back to back, each sized by the callee's parameter type
+R[a]        the callee (a function or closure pointer, 8 bytes)
+R[a+8..]    the arguments, back to back, each sized by the callee's parameter type
 ```
 
 then executes `CALL a argc`. The VM pushes a frame with `base = caller_base + a +
-16` and `ret_base = caller_base + a`, so the callee's parameters are already in
+8` and `ret_base = caller_base + a`, so the callee's parameters are already in
 place as its first registers. `RETURN A B` copies `B` bytes from `R[A]` to
 `ret_base` — the result lands where the callee value was — and pops the frame.
 
@@ -173,36 +174,43 @@ static members (`io = {}` with `io::write`) owns their storage too.
 
 ## 5. The constant pool
 
-Each `Function` owns a pool of `Value` constants (`function_add_const`). `LOADK`
-copies a tagged constant as-is, or unboxes a packed constant (an `int` or
-`float` literal) into a raw register.
+Each `Function` owns a pool of `Const` constants (`function_add_const`): a kind
+(`CONST_INT`, `CONST_FLOAT`, `CONST_STRING`, `CONST_FUNC`) plus its payload.
+`LOADK` writes a tagged constant's pointer as it is, or unboxes a packed
+constant (an `int` or `float` literal) into a raw register.
 
 ## 6. The native boundary
 
 Natives have a uniform signature:
 
 ```c
-typedef Value (*NativeFn)(Value *args, int argc);
+typedef void (*NativeFn)(void *args, void *result);
 ```
 
-They always see tagged values, so the compiler boxes packed arguments at the call
-site (`BOX`) and unboxes a packed result (`UNBOX`). `CALLNATIVE a native argc`
-reads `argc` 16-byte slots starting at `R[a]` and writes the result to `R[a]`.
+`args` points at a block laid out the way a C struct would be — each argument at
+its natural alignment, in declaration order — and the native writes its result
+through `result`. A tagged argument is a pointer to its `Obj` (`null` is NULL);
+a packed argument is its raw bytes, so nothing is boxed. The compiler lays the
+block out from the `extern` signature, which is also what `native_add`
+registers, so the two cannot drift. `CALLNATIVE a native argc` passes `R[a]` as
+the block and the result lands at `R[a]`.
 
 ## 7. Objects and fields
 
-`{}` objects store their fields byte-tight (see `docs/obj.md`): the compiler
-lays each field out at a byte offset sized from its type, so `GETFIELD` and
-`SETFIELD` are plain `memcpy`s — a packed field is inline, a tagged field is a
-16-byte `Value`. `String`'s intrinsic fields are special-cased in the VM: field
-`0` is a `byte[]` view over its bytes, field `1` is its length (and an array's
-field `0` is its length).
+`{}` objects store their fields C-aligned (see `docs/obj.md`): the header and
+the field bytes are one allocation, and the compiler lays each field out at
+its natural alignment, so `GETFIELD` and `SETFIELD` are plain `memcpy`s — a
+packed field is inline, a tagged field is a pointer.
+`String`'s intrinsic fields are special-cased in the VM: field `0` is a
+`byte[]` view over its bytes, field `1` is its length (and an array's field `0`
+is its length).
 
 ## 8. Comparisons and truthiness
 
 Comparisons (`==`, `!=`, `<`, `>`, `<=`, `>=`) have type `int` in OBY, so the VM
 writes a raw `int32` 0/1. `TEST` and `NOT` read their operand using its kind: a
-packed integer is tested as raw bytes, a tagged value by its tag.
+packed integer is tested as raw bytes, a tagged value is true unless it is
+`NULL`.
 
 ## 9. Invariants
 
@@ -238,10 +246,8 @@ Two properties are worth knowing:
 
 ## Not yet
 
-- **NaN-boxing** — tagged values are 16 bytes; shrinking them is a separate step.
-- **Packed values at the native boundary** — natives see `Value`s, so a packed
-  aggregate cannot be passed to one or interpolated yet (a compile error, not a
-  silent copy). Object fields are fine: they are byte-tight.
+- **NaN-boxing** — tagged values are pointers; packing a tag into the pointer
+  itself is a separate step.
 - **GC** — heap values are freed manually (`object::free`).
 - **Superinstructions**, **inline caching**.
 - **Dynamic object member-add overflow** — a member added after a value of that

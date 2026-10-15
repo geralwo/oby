@@ -15,36 +15,35 @@
  * The epoch is unspecified; only differences are meaningful.
  */
 
-static Value nat_sleep_ms(Value *args, int argc) {
-    (void)argc;
-    int ms = (int)args[0].as.i;
-    if (ms > 0) {
+typedef struct { int32_t ms; } sleep_ms_args;
+
+static void nat_sleep_ms(void *args, void *result) {
+    (void)result;
+    sleep_ms_args *a = args;
+    if (a->ms > 0) {
         struct timespec ts;
-        ts.tv_sec = ms / 1000;
-        ts.tv_nsec = (long)(ms % 1000) * 1000000L;
+        ts.tv_sec = a->ms / 1000;
+        ts.tv_nsec = (long)(a->ms % 1000) * 1000000L;
         nanosleep(&ts, NULL);
     }
-    return val_null();
 }
 
-static Value nat_now_ms(Value *args, int argc) {
+static void nat_now_ms(void *args, void *result) {
     (void)args;
-    (void)argc;
     struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return val_int(0);
-    return val_int((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) { *(int64_t *)result = 0; return; }
+    *(int64_t *)result = (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-static Value nat_now_us(Value *args, int argc) {
+static void nat_now_us(void *args, void *result) {
     (void)args;
-    (void)argc;
     struct timespec ts;
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return val_int(0);
-    return val_int((int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000);
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) { *(int64_t *)result = 0; return; }
+    *(int64_t *)result = (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
 }
 
 void time_register_natives(void) {
-    native_add("time_sleep_ms", nat_sleep_ms);
-    native_add("time_now_ms", nat_now_ms);
-    native_add("time_now_us", nat_now_us);
+    native_add("time_sleep_ms", nat_sleep_ms, "(int) -> void");
+    native_add("time_now_ms", nat_now_ms, "() -> int64");
+    native_add("time_now_us", nat_now_us, "() -> int64");
 }

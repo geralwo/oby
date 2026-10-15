@@ -14,6 +14,7 @@
 
 typedef struct {
     const char *name;
+    const char *sig;
     NativeFn fn;
 } NativeEntry;
 
@@ -34,12 +35,16 @@ int native_find(const char *name) {
     return -1;
 }
 
-bool native_add(const char *name, NativeFn fn) {
+static bool native_add_entry(const char *name, NativeFn fn, const char *sig) {
     native_init();
     if (native_find(name) >= 0) return false;
-    NativeEntry e = { name, fn };
+    NativeEntry e = { name, sig, fn };
     array_push(g_natives, &e);
     return true;
+}
+
+bool native_add(const char *name, NativeFn fn, const char *sig) {
+    return native_add_entry(name, fn, sig);
 }
 
 const char *native_name(int id) {
@@ -47,10 +52,15 @@ const char *native_name(int id) {
     return ((NativeEntry *)array_get(g_natives, (size_t)id))->name;
 }
 
-Value native_call(int id, Value *args, int argc) {
-    if (!g_natives || id < 0 || (size_t)id >= array_length(g_natives)) return val_null();
+const char *native_sig(int id) {
+    if (!g_natives || id < 0 || (size_t)id >= array_length(g_natives)) return NULL;
+    return ((NativeEntry *)array_get(g_natives, (size_t)id))->sig;
+}
+
+void native_call(int id, void *slots, void *result) {
+    if (!g_natives || id < 0 || (size_t)id >= array_length(g_natives)) return;
     NativeEntry *e = (NativeEntry *)array_get(g_natives, (size_t)id);
-    return e->fn(args, argc);
+    e->fn(slots, result);
 }
 
 /* ------------------------------------------------------------------ */
@@ -73,19 +83,27 @@ void native_register_std(void) {
     json_register_natives();
 }
 
+/* FNV-1a over `s`, terminator included. */
+static uint64_t fnv_str(uint64_t hash, const char *s) {
+    for (const char *p = s; ; p++) {
+        hash ^= (unsigned char)*p;
+        hash *= 0x100000001b3ull;
+        if (*p == '\0') break;
+    }
+    return hash;
+}
+
 uint64_t native_fingerprint(void) {
     native_register_std();
 
-    /* FNV-1a over each name including its terminator, in id order. */
+    /* FNV-1a over each name and signature, terminators included, in id order. */
     uint64_t hash = 0xcbf29ce484222325ull;
     for (int id = 0; ; id++) {
         const char *name = native_name(id);
         if (!name) break;
-        for (const char *p = name; ; p++) {
-            hash ^= (unsigned char)*p;
-            hash *= 0x100000001b3ull;
-            if (*p == '\0') break;
-        }
+        hash = fnv_str(hash, name);
+        const char *sig = native_sig(id);
+        if (sig) hash = fnv_str(hash, sig);
     }
     return hash;
 }

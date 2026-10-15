@@ -8,16 +8,16 @@ The `Array` struct is defined in `include/core/array.h`:
 
 ```c
 typedef struct {
-    unsigned int  flags;
-    size_t        length;
-    size_t        capacity;
-    size_t        size_of_element;
-    void         *buffer;
+    Obj    base;   /* kind = OBJ_ARRAY; flags = OBJ_F_FIXED | OBJ_F_OWNED | ... */
+    size_t length;
+    size_t capacity;
+    size_t size_of_element;
+    void  *buffer;
 } Array;
 ```
 
 ### Fields
-- **`flags`**: Bitmask for array behavior (e.g., `ARRAY_F_FIXED`, `ARRAY_F_OWNED`).
+- **`base`**: The shared heap header (`core/object.h`). Its `flags` word is the array's behavior bits (`OBJ_F_FIXED`, `OBJ_F_OWNED`, `OBJ_F_READONLY`, `OBJ_F_SCRATCH`).
 - **`length`**: The number of elements currently stored in the array.
 - **`capacity`**: The total number of elements the array can hold before needing to reallocate.
 - **`size_of_element`**: The size (in bytes) of each element. This allows the array to be generic, storing any data type.
@@ -27,7 +27,7 @@ typedef struct {
 
 1.  **Genericity**: By storing `size_of_element`, the array can handle any data type (integers, pointers, custom structs) without needing to know the type at compile time.
 2.  **Efficiency**: The array uses an amortized $O(1)$ growth strategy (doubling capacity when full), similar to `std::vector` in C++ or `list` in Python.
-3.  **Memory Safety**: The array manages its own memory buffer. When an array is destroyed, it automatically frees its internal buffer if the `ARRAY_F_OWNED` flag is set.
+3.  **Memory Safety**: The array manages its own memory buffer. When an array is destroyed, it automatically frees its internal buffer if the `OBJ_F_OWNED` flag is set.
 
 ## Usage
 
@@ -50,5 +50,5 @@ typedef struct {
 - **Copying/Cloning**: `array_copy()` and `array_clone()` provide efficient ways to duplicate arrays.
 
 ## Future Considerations
-- **GC Integration**: Arrays are a built-in primitive (`VAL_ARRAY`), not an `Obj`. If a GC is added, it will need to track them separately.
+- **GC Integration**: An Array is a heap value like any other (an `Obj` header, kind `OBJ_ARRAY`), so a GC would find it through the same header.
 - **Slicing**: Future updates may include support for views/slices into existing arrays to avoid unnecessary copies.

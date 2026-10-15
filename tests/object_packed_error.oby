@@ -1,0 +1,12 @@
+// `object` is the open base of the *tagged* types: a String, an Array, a `{}`,
+// a function, a closure, null. A packed value is inline storage, not a pointer,
+// so it cannot be stored in an `object` slot — an `int` used to be accepted,
+// and `object::free` on it freed the address 5.
+object o = 5
+
+// A packed aggregate was already refused.
+vec2i v = vec2i(1, 2)
+object p = v
+
+// An enum is packed underneath, so it is not a tagged value either.
+object e = Input::Key::UP

@@ -1,10 +1,6 @@
 #include <string.h>
 #include <stdio.h>
 #include "compiler/type.h"
-#include "core/value.h"
-
-/* The stack layout assumes a tagged value is exactly this wide. */
-_Static_assert(sizeof(Value) == 16, "Value size changed; revisit the stack layout");
 
 /* ------------------------------------------------------------------ */
 /* Types                                                              */
@@ -184,10 +180,14 @@ void type_str(const Type *t, char *buf, size_t cap) {
         case TYPE_UNKNOWN: snprintf(buf, cap, "?"); break;
         case TYPE_VOID:    snprintf(buf, cap, "void"); break;
         case TYPE_NULL:    snprintf(buf, cap, "null"); break;
-        case TYPE_PACKED:  snprintf(buf, cap, "%s", t->name); break;
-        case TYPE_OBJ:     snprintf(buf, cap, "%s", t->name); break;
-        case TYPE_STRING:  snprintf(buf, cap, "%s", t->name); break;
-        case TYPE_ENUM:    snprintf(buf, cap, "%s", t->name); break;
+        case TYPE_PACKED:
+        case TYPE_OBJ:
+        case TYPE_STRING:
+        case TYPE_ENUM:
+            /* A member type reads qualified (`io::Open`), the way the script
+               writes it. */
+            snprintf(buf, cap, "%s", t->qual_name ? t->qual_name : t->name);
+            break;
         case TYPE_ARRAY:
             /* Recursive, so an array of an instance or of another array reads
                properly (`Box<int>[]`, `int[][]`). */
@@ -241,12 +241,25 @@ void type_str(const Type *t, char *buf, size_t cap) {
 /* ------------------------------------------------------------------ */
 
 size_t type_size(const Type *t) {
-    if (!t) return sizeof(Value);
+    if (!t) return sizeof(void *);
     switch (t->kind) {
         case TYPE_VOID:    return 0;
-        case TYPE_PACKED:  return t->size ? t->size : sizeof(Value);
+        case TYPE_PACKED:  return t->size ? t->size : sizeof(void *);
         case TYPE_ENUM:    return type_size(t->base);
-        default:           return sizeof(Value);
+        default:           return sizeof(void *);   /* tagged: a pointer */
+    }
+}
+
+size_t type_align(const Type *t) {
+    if (!t) return sizeof(void *);
+    switch (t->kind) {
+        case TYPE_VOID:    return 1;
+        case TYPE_ENUM:    return type_align(t->base);
+        case TYPE_PACKED:
+            /* An aggregate aligns like its element; a scalar like itself. */
+            return t->count > 0 ? type_align(t->base)
+                                : (t->size ? t->size : sizeof(void *));
+        default:           return sizeof(void *);   /* tagged: a pointer */
     }
 }
 

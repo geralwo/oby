@@ -569,7 +569,6 @@ invalid — and a value placed in two trees would be freed twice.
 | `int_from_uint` | `(uint) -> int` | `src/core/numbers.c` |
 | `int64_from_uint64` | `(uint64) -> int64` | `src/core/numbers.c` |
 | `uint64_from_int64` | `(int64) -> uint64` | `src/core/numbers.c` |
-| `to_str` | `(any) -> String` | `src/native/strings.c` |
 | `str_concat` | `(String, String) -> String` | `src/native/strings.c` |
 | `str_buf_add_str`, `str_buf_add_int`, `str_buf_add_uint32`, `str_buf_add_uint64`, `str_buf_add_float`, `str_buf_add_any` | `(byte[], T) -> byte[]` | `src/native/strings.c` |
 | `str_buf_build` | `(byte[]) -> String` (frees the builder) | `src/native/strings.c` |
@@ -610,8 +609,7 @@ invalid — and a value placed in two trees would be freed twice.
 `str_concat` and the `str_buf_*` builder are not declared in the prelude: the
 compiler emits them for `+` on two `String`s and for `${...}` interpolation
 (each part is formatted into one byte buffer, which `str_buf_build` turns into
-the result). `int_to_str` is what `int::to_str` binds to, and the generic
-`to_str` is a value formatter for `extern` users.
+the result). `int_to_str` is what `int::to_str` binds to.
 
 ## Extending the prelude
 

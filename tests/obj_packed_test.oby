@@ -1,4 +1,4 @@
-// Packed values as object members, laid out byte-tight.
+// Packed values as object members, laid out C-aligned.
 o = {
 	pos = vec2i(1, 2)
 	n = 5

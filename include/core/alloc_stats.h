@@ -22,6 +22,7 @@ typedef enum {
     ALLOC_ARRAY_BUF,  /* array_reserve: the buffer */
     ALLOC_OBJECT,     /* object_new: the struct and its field bytes */
     ALLOC_CLOSURE,    /* closure_new: the struct and its captures */
+    ALLOC_FUNC,       /* a compiled function */
     ALLOC_KIND_COUNT
 } AllocKind;
 

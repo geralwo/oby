@@ -346,102 +346,98 @@ static unsigned normalize_key(int64_t key) {
     return u;
 }
 
+typedef struct { int32_t timeout_ms; } wait_args;
+typedef struct { int32_t key; } key_args;
+typedef struct { int32_t button; } button_args;
+
 /* input_poll() -> int : start a new input batch (the frame tick). */
-static Value nat_poll(Value *args, int argc) {
+static void nat_poll(void *args, void *result) {
     (void)args;
-    (void)argc;
-    return val_int(drain(0));
+    *(int32_t *)result = drain(0);
 }
 
 /* input_wait(int timeout_ms) -> int : the same, but block first. */
-static Value nat_wait(Value *args, int argc) {
-    (void)argc;
-    return val_int(drain((int)args[0].as.i));
+static void nat_wait(void *args, void *result) {
+    wait_args *a = args;
+    *(int32_t *)result = drain(a->timeout_ms);
 }
 
 /* input_is_key_pressed(int key) -> int */
-static Value nat_is_key_pressed(Value *args, int argc) {
-    (void)argc;
-    unsigned u = normalize_key(args[0].as.i);
-    if (u == 0 || u >= KEY_MAX) return val_int(0);
-    return val_int(pressed_has(u));
+static void nat_is_key_pressed(void *args, void *result) {
+    key_args *a = args;
+    unsigned u = normalize_key(a->key);
+    if (u == 0 || u >= KEY_MAX) { *(int32_t *)result = 0; return; }
+    *(int32_t *)result = pressed_has(u);
 }
 
 /* input_mods(int key) -> int : the modifier bits `key` arrived with, or 0. */
-static Value nat_mods(Value *args, int argc) {
-    (void)argc;
-    unsigned u = normalize_key(args[0].as.i);
-    if (u == 0 || u >= KEY_MAX || !pressed_has(u)) return val_int(0);
-    return val_int((int64_t)g_mods[u]);
+static void nat_mods(void *args, void *result) {
+    key_args *a = args;
+    unsigned u = normalize_key(a->key);
+    if (u == 0 || u >= KEY_MAX || !pressed_has(u)) { *(int32_t *)result = 0; return; }
+    *(int32_t *)result = (int32_t)g_mods[u];
 }
 
 /* input_text() -> String : printable bytes since the last poll, in arrival
    order; null when none. */
-static Value nat_text(Value *args, int argc) {
+static void nat_text(void *args, void *result) {
     (void)args;
-    (void)argc;
-    if (g_text_len == 0) return val_null();
-    String *s = string_new_len(g_text, g_text_len);
-    return s ? val_string(s) : val_null();
+    if (g_text_len == 0) { *(String **)result = NULL; return; }
+    *(String **)result = string_new_len(g_text, g_text_len);
 }
 
 /* input_mouse_x() -> int : the last event's column (0-based). */
-static Value nat_mouse_x(Value *args, int argc) {
+static void nat_mouse_x(void *args, void *result) {
     (void)args;
-    (void)argc;
-    return val_int(g_mouse_x);
+    *(int32_t *)result = g_mouse_x;
 }
 
 /* input_mouse_y() -> int : the last event's row (0-based). */
-static Value nat_mouse_y(Value *args, int argc) {
+static void nat_mouse_y(void *args, void *result) {
     (void)args;
-    (void)argc;
-    return val_int(g_mouse_y);
+    *(int32_t *)result = g_mouse_y;
 }
 
-static int mouse_button(const Value *v, int *bit) {
-    int64_t b = v->as.i;
+static int mouse_button(int32_t b, int *bit) {
     if (b < 0 || b > 2) return 0;
     *bit = 1 << (int)b;
     return 1;
 }
 
 /* input_mouse_clicked(button) -> int : pressed since the last poll. */
-static Value nat_mouse_clicked(Value *args, int argc) {
-    (void)argc;
+static void nat_mouse_clicked(void *args, void *result) {
+    button_args *a = args;
     int bit;
-    if (!mouse_button(&args[0], &bit)) return val_int(0);
-    return val_int((g_mouse_clicked & bit) != 0);
+    if (!mouse_button(a->button, &bit)) { *(int32_t *)result = 0; return; }
+    *(int32_t *)result = (g_mouse_clicked & bit) != 0;
 }
 
 /* input_mouse_released(button) -> int : released since the last poll. */
-static Value nat_mouse_released(Value *args, int argc) {
-    (void)argc;
+static void nat_mouse_released(void *args, void *result) {
+    button_args *a = args;
     int bit;
-    if (!mouse_button(&args[0], &bit)) return val_int(0);
-    return val_int((g_mouse_released & bit) != 0);
+    if (!mouse_button(a->button, &bit)) { *(int32_t *)result = 0; return; }
+    *(int32_t *)result = (g_mouse_released & bit) != 0;
 }
 
 /* input_mouse_down(button) -> int : held right now. */
-static Value nat_mouse_down(Value *args, int argc) {
-    (void)argc;
+static void nat_mouse_down(void *args, void *result) {
+    button_args *a = args;
     int bit;
-    if (!mouse_button(&args[0], &bit)) return val_int(0);
-    return val_int((g_mouse_held & bit) != 0);
+    if (!mouse_button(a->button, &bit)) { *(int32_t *)result = 0; return; }
+    *(int32_t *)result = (g_mouse_held & bit) != 0;
 }
 
 /* input_mouse_dragged() -> int : moved while a button was held since poll. */
-static Value nat_mouse_dragged(Value *args, int argc) {
+static void nat_mouse_dragged(void *args, void *result) {
     (void)args;
-    (void)argc;
-    return val_int(g_mouse_dragged);
+    *(int32_t *)result = g_mouse_dragged;
 }
 
 /* input_mouse_wheel() -> int : net ticks since the last poll, + is up. */
-static Value nat_mouse_wheel(Value *args, int argc) {
+static void nat_mouse_wheel(void *args, void *result) {
     (void)args;
-    (void)argc;
-    return val_int(g_mouse_wheel);
+    *(int32_t *)result = g_mouse_wheel;
 }
 
 /* Test hook: decode one key from `bytes`, so the escape-sequence and modifier
@@ -452,18 +448,18 @@ int input_decode_test(const uint8_t *bytes, int len, int *key, int *mods,
 }
 
 void input_register_natives(void) {
-    native_add("input_poll", nat_poll);
-    native_add("input_wait", nat_wait);
-    native_add("input_is_key_pressed", nat_is_key_pressed);
-    native_add("input_mods", nat_mods);
-    native_add("input_text", nat_text);
-    native_add("input_mouse_x", nat_mouse_x);
-    native_add("input_mouse_y", nat_mouse_y);
-    native_add("input_mouse_clicked", nat_mouse_clicked);
-    native_add("input_mouse_released", nat_mouse_released);
-    native_add("input_mouse_down", nat_mouse_down);
-    native_add("input_mouse_dragged", nat_mouse_dragged);
-    native_add("input_mouse_wheel", nat_mouse_wheel);
+    native_add("input_poll", nat_poll, "() -> int");
+    native_add("input_wait", nat_wait, "(int) -> int");
+    native_add("input_is_key_pressed", nat_is_key_pressed, "(Input::Key) -> int");
+    native_add("input_mods", nat_mods, "(Input::Key) -> int");
+    native_add("input_text", nat_text, "() -> String");
+    native_add("input_mouse_x", nat_mouse_x, "() -> int");
+    native_add("input_mouse_y", nat_mouse_y, "() -> int");
+    native_add("input_mouse_clicked", nat_mouse_clicked, "(Input::Mouse) -> int");
+    native_add("input_mouse_released", nat_mouse_released, "(Input::Mouse) -> int");
+    native_add("input_mouse_down", nat_mouse_down, "(Input::Mouse) -> int");
+    native_add("input_mouse_dragged", nat_mouse_dragged, "() -> int");
+    native_add("input_mouse_wheel", nat_mouse_wheel, "() -> int");
 }
 
 void input_shutdown(void) {

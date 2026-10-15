@@ -1,25 +1,53 @@
 #include <stdlib.h>
+#include <string.h>
 #include "core/alloc_stats.h"
+#include "core/array.h"
 #include "core/object.h"
 
-Object *object_new(size_t size) {
-    Object *o = (Object *)malloc(sizeof(Object));
-    if (!o) return NULL;
-    OBY_ALLOC_STAT(ALLOC_OBJECT, sizeof(Object));
-    o->base.kind = OBJ_OBJECT;
-    o->size = size;
-    o->data = NULL;
-    if (size) {
-        /* Zeroed: a tagged field reads as null, a packed field as 0. */
-        o->data = (uint8_t *)calloc(1, size);
-        if (!o->data) { free(o); return NULL; }
-        OBY_ALLOC_STAT(ALLOC_OBJECT, size);
+#ifdef OBY_ALLOC_STATS
+/* The counter a kind's allocations land in. */
+static AllocKind alloc_kind(ObjKind kind) {
+    switch (kind) {
+        case OBJ_STRING:  return ALLOC_STRING;
+        case OBJ_ARRAY:   return ALLOC_ARRAY;
+        case OBJ_CLOSURE: return ALLOC_CLOSURE;
+        case OBJ_FUNC:    return ALLOC_FUNC;
+        case OBJ_OBJECT:
+        default:          return ALLOC_OBJECT;
     }
+}
+#endif
+
+Obj *ob_alloc(ObjKind kind, size_t total) {
+    Obj *o = (Obj *)malloc(total);
+    if (!o) return NULL;
+    o->kind = (uint8_t)kind;
+    o->flags = 0;
+    o->pad = 0;
+    o->size = (uint32_t)(total - sizeof(Obj));
+    OBY_ALLOC_STAT(alloc_kind(kind), total);
+    return o;
+}
+
+void ob_free(Obj *obj) {
+    if (!obj) return;
+    /* Only an array owns a second block; every other payload rides in the
+       object's own allocation. */
+    if (obj->kind == OBJ_ARRAY) {
+        Array *a = (Array *)obj;
+        if (a->base.flags & OBJ_F_OWNED) free(a->buffer);
+    }
+    free(obj);
+}
+
+Object *object_new(size_t size) {
+    Object *o = (Object *)ob_alloc(OBJ_OBJECT, sizeof(Object) + size);
+    if (!o) return NULL;
+    /* Zeroed: a tagged field reads as null, a packed field as 0. */
+    memset(object_data(o), 0, size);
     return o;
 }
 
 void object_free(Object *obj) {
-    if (!obj) return;
-    free(obj->data);
-    free(obj);
+    ob_free((Obj *)obj);
 }

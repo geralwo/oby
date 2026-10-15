@@ -2,7 +2,7 @@
 #define OBY_VM_H
 
 #include <stddef.h>
-#include "core/value.h"
+#include "core/closure.h"
 #include "vm/function.h"
 
 #define VM_FRAMES_MAX 256

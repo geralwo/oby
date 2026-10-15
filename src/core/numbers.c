@@ -5,22 +5,31 @@
 #include "core/string.h"
 #include "native/native.h"
 
-/*
- * int_to_str(int i) -> String
- * int64_to_str(int64 i) -> String
- *
- * Formats `i` as a decimal string. The result is a heap `String`, returned as
- * an object value. One formatter serves both: a boxed integer is 64-bit either
- * way, so `int` and `int64` print identically.
- */
-static Value nat_int_to_str(Value *args, int argc) {
-    (void)argc;
+typedef struct { int32_t i; } int_args;
+typedef struct { int64_t i; } int64_args;
+typedef struct { uint32_t u; } uint_args;
+typedef struct { uint64_t u; } uint64_args;
+typedef struct { double d; } double_args;
+
+/* One formatter serves `int` and `int64`: the value is 64-bit either way, so
+   they print identically. */
+static void int_to_str_impl(int64_t i, void *result) {
     char buf[32];
-    int n = snprintf(buf, sizeof(buf), "%" PRId64, args[0].as.i);
-    if (n < 0 || (size_t)n >= sizeof(buf)) return val_null();
-    String *s = string_new_len(buf, (size_t)n);
-    if (!s) return val_null();
-    return val_string(s);
+    int n = snprintf(buf, sizeof(buf), "%" PRId64, i);
+    if (n < 0 || (size_t)n >= sizeof(buf)) { *(String **)result = NULL; return; }
+    *(String **)result = string_new_len(buf, (size_t)n);
+}
+
+/* int_to_str(int i) -> String */
+static void nat_int_to_str(void *args, void *result) {
+    int_args *a = args;
+    int_to_str_impl(a->i, result);
+}
+
+/* int64_to_str(int64 i) -> String */
+static void nat_int64_to_str(void *args, void *result) {
+    int64_args *a = args;
+    int_to_str_impl(a->i, result);
 }
 
 /*
@@ -30,9 +39,9 @@ static Value nat_int_to_str(Value *args, int argc) {
  * behind `byte(x)`: the type system never narrows implicitly, so a constructor
  * call is how you ask for one.
  */
-static Value nat_byte_from_int(Value *args, int argc) {
-    (void)argc;
-    return val_int((int64_t)(uint8_t)args[0].as.i);
+static void nat_byte_from_int(void *args, void *result) {
+    int_args *a = args;
+    *(uint8_t *)result = (uint8_t)a->i;
 }
 
 /*
@@ -41,34 +50,34 @@ static Value nat_byte_from_int(Value *args, int argc) {
  * the sign flip happens once, in C, and the prelude constructors stay thin.
  * They wrap like `byte(300)`: the low bits, read in the target's domain.
  */
-static Value nat_uint_from_int(Value *args, int argc) {
-    (void)argc;
-    return val_int((int64_t)(uint32_t)args[0].as.i);
+static void nat_uint_from_int(void *args, void *result) {
+    int_args *a = args;
+    *(uint32_t *)result = (uint32_t)a->i;
 }
 
-static Value nat_uint_from_int64(Value *args, int argc) {
-    (void)argc;
-    return val_int((int64_t)(uint32_t)args[0].as.i);
+static void nat_uint_from_int64(void *args, void *result) {
+    int64_args *a = args;
+    *(uint32_t *)result = (uint32_t)a->i;
 }
 
-static Value nat_uint_from_uint64(Value *args, int argc) {
-    (void)argc;
-    return val_int((int64_t)(uint32_t)(uint64_t)args[0].as.i);
+static void nat_uint_from_uint64(void *args, void *result) {
+    uint64_args *a = args;
+    *(uint32_t *)result = (uint32_t)a->u;
 }
 
-static Value nat_int_from_uint(Value *args, int argc) {
-    (void)argc;
-    return val_int((int32_t)(uint32_t)args[0].as.i);
+static void nat_int_from_uint(void *args, void *result) {
+    uint_args *a = args;
+    *(int32_t *)result = (int32_t)a->u;
 }
 
-static Value nat_int64_from_uint64(Value *args, int argc) {
-    (void)argc;
-    return val_int(args[0].as.i);   /* 64-bit sign flips are bit-identical */
+static void nat_int64_from_uint64(void *args, void *result) {
+    uint64_args *a = args;
+    *(int64_t *)result = (int64_t)a->u;   /* 64-bit sign flips are bit-identical */
 }
 
-static Value nat_uint64_from_int64(Value *args, int argc) {
-    (void)argc;
-    return val_int(args[0].as.i);
+static void nat_uint64_from_int64(void *args, void *result) {
+    int64_args *a = args;
+    *(uint64_t *)result = (uint64_t)a->i;
 }
 
 /*
@@ -79,24 +88,20 @@ static Value nat_uint64_from_int64(Value *args, int argc) {
  * and would print a high-bit value as negative, so interpolation picks these
  * by the part's static type.
  */
-static Value nat_uint_to_str(Value *args, int argc) {
-    (void)argc;
+static void nat_uint_to_str(void *args, void *result) {
+    uint_args *a = args;
     char buf[32];
-    int n = snprintf(buf, sizeof(buf), "%" PRIu32, (uint32_t)args[0].as.i);
-    if (n < 0 || (size_t)n >= sizeof(buf)) return val_null();
-    String *s = string_new_len(buf, (size_t)n);
-    if (!s) return val_null();
-    return val_string(s);
+    int n = snprintf(buf, sizeof(buf), "%" PRIu32, a->u);
+    if (n < 0 || (size_t)n >= sizeof(buf)) { *(String **)result = NULL; return; }
+    *(String **)result = string_new_len(buf, (size_t)n);
 }
 
-static Value nat_uint64_to_str(Value *args, int argc) {
-    (void)argc;
+static void nat_uint64_to_str(void *args, void *result) {
+    uint64_args *a = args;
     char buf[32];
-    int n = snprintf(buf, sizeof(buf), "%" PRIu64, (uint64_t)args[0].as.i);
-    if (n < 0 || (size_t)n >= sizeof(buf)) return val_null();
-    String *s = string_new_len(buf, (size_t)n);
-    if (!s) return val_null();
-    return val_string(s);
+    int n = snprintf(buf, sizeof(buf), "%" PRIu64, a->u);
+    if (n < 0 || (size_t)n >= sizeof(buf)) { *(String **)result = NULL; return; }
+    *(String **)result = string_new_len(buf, (size_t)n);
 }
 
 /*
@@ -106,32 +111,30 @@ static Value nat_uint64_to_str(Value *args, int argc) {
  * exactly. The generic `to_str` uses `%g` (six significant digits) and would
  * lose precision, while plain `%.17g` prints `0.1` as `0.10000000000000001`.
  */
-static Value nat_double_to_str(Value *args, int argc) {
-    (void)argc;
+static void nat_double_to_str(void *args, void *result) {
+    double_args *a = args;
     char buf[32];
-    double d = args[0].as.f;
+    double d = a->d;
     int n = snprintf(buf, sizeof(buf), "%.15g", d);
-    if (n < 0 || (size_t)n >= sizeof(buf)) return val_null();
+    if (n < 0 || (size_t)n >= sizeof(buf)) { *(String **)result = NULL; return; }
     if (strtod(buf, NULL) != d) {
         n = snprintf(buf, sizeof(buf), "%.17g", d);
-        if (n < 0 || (size_t)n >= sizeof(buf)) return val_null();
+        if (n < 0 || (size_t)n >= sizeof(buf)) { *(String **)result = NULL; return; }
     }
-    String *s = string_new_len(buf, (size_t)n);
-    if (!s) return val_null();
-    return val_string(s);
+    *(String **)result = string_new_len(buf, (size_t)n);
 }
 
 void numbers_register_natives(void) {
-    native_add("int_to_str", nat_int_to_str);
-    native_add("int64_to_str", nat_int_to_str);   /* the same formatter */
-    native_add("byte_from_int", nat_byte_from_int);
-    native_add("uint_from_int", nat_uint_from_int);
-    native_add("uint_from_int64", nat_uint_from_int64);
-    native_add("uint_from_uint64", nat_uint_from_uint64);
-    native_add("int_from_uint", nat_int_from_uint);
-    native_add("int64_from_uint64", nat_int64_from_uint64);
-    native_add("uint64_from_int64", nat_uint64_from_int64);
-    native_add("uint_to_str", nat_uint_to_str);
-    native_add("uint64_to_str", nat_uint64_to_str);
-    native_add("double_to_str", nat_double_to_str);
+    native_add("int_to_str", nat_int_to_str, "(int) -> String");
+    native_add("int64_to_str", nat_int64_to_str, "(int64) -> String");
+    native_add("byte_from_int", nat_byte_from_int, "(int) -> byte");
+    native_add("uint_from_int", nat_uint_from_int, "(int) -> uint");
+    native_add("uint_from_int64", nat_uint_from_int64, "(int64) -> uint");
+    native_add("uint_from_uint64", nat_uint_from_uint64, "(uint64) -> uint");
+    native_add("int_from_uint", nat_int_from_uint, "(uint) -> int");
+    native_add("int64_from_uint64", nat_int64_from_uint64, "(uint64) -> int64");
+    native_add("uint64_from_int64", nat_uint64_from_int64, "(int64) -> uint64");
+    native_add("uint_to_str", nat_uint_to_str, "(uint) -> String");
+    native_add("uint64_to_str", nat_uint64_to_str, "(uint64) -> String");
+    native_add("double_to_str", nat_double_to_str, "(double) -> String");
 }

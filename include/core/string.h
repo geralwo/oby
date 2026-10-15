@@ -4,19 +4,21 @@
 #include <stddef.h>
 #include <stdbool.h>
 #include "core/array.h"
+#include "core/object.h"
 
 /*
  * String structure for the OBY VM.
  * Tracks length and hash for efficient VM operations.
  *
- * A String is a built-in primitive, not an Obj; a `Value` holds it under
- * `VAL_STRING`.
+ * A String is a heap value like any other: the shared `Obj` header, then the
+ * length, the hash and the embedded `byte[]` view, then the bytes.
  *
  * The bytes live in the tail of the String's own allocation (see
  * `string_data`), so a string costs one `malloc`/`free` pair: the struct, the
  * bytes and the embedded `byte[]` view are a single block.
  */
 typedef struct {
+    Obj    base;
     size_t length;
     size_t hash;
     /* The `byte[]` handed out for `s.buffer`: `buffer` points at the string's
@@ -39,18 +41,14 @@ static inline char *string_data_mut(String *str) {
     return (char *)(str + 1);
 }
 
-/* A String's own flags live in its embedded view's `flags` word (the struct has
-   no room of its own; the array flags only use bits 0 and 1). Bit 2 marks an
-   image constant: the program owns it, so `object::free` ignores it, like a
-   number. The constant pool releases it when the program does. */
-#define STRING_F_CONST  (1u << 2)
-
+/* An image constant is program-owned: `object::free` ignores it, like a
+   number, and the constant pool releases it when the program does. */
 static inline void string_mark_const(String *str) {
-    str->view.flags |= STRING_F_CONST;
+    str->base.flags |= OBJ_F_CONST;
 }
 
 static inline bool string_is_const(const String *str) {
-    return (str->view.flags & STRING_F_CONST) != 0;
+    return (str->base.flags & OBJ_F_CONST) != 0;
 }
 
 /* Lifecycle */

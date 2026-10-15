@@ -57,7 +57,7 @@ Array *arena_array_new(Arena *a, size_t size_of_element) {
     Array *arr = (Array *)arena_alloc(a, sizeof(Array));
     if (!arr) return NULL;
     array_init(arr, size_of_element);
-    arr->flags |= ARRAY_F_OWNED;
+    arr->base.flags |= OBJ_F_OWNED;
     track(a, arr, true);
     return arr;
 }
@@ -74,7 +74,7 @@ void arena_free(Arena *a) {
         ArenaTrack *next = t->next;
         if (t->is_array) {
             Array *arr = (Array *)t->ptr;
-            if (arr->flags & ARRAY_F_OWNED) free(arr->buffer);
+            if (arr->base.flags & OBJ_F_OWNED) free(arr->buffer);
         } else {
             free(t->ptr);
         }

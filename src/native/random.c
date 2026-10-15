@@ -9,14 +9,15 @@
  *
  * A pseudo-random value in `0..n-1`, seeded from the clock. `n <= 0` yields 0.
  */
-static Value nat_rand(Value *args, int argc) {
-    (void)argc;
-    int64_t n = args[0].as.i;
-    if (n <= 0) return val_int(0);
-    return val_int((int64_t)(rand() % n));
+typedef struct { int32_t n; } rand_args;
+
+static void nat_rand(void *args, void *result) {
+    rand_args *a = args;
+    if (a->n <= 0) { *(int32_t *)result = 0; return; }
+    *(int32_t *)result = (int32_t)(rand() % a->n);
 }
 
 void random_register_natives(void) {
     srand((unsigned)time(NULL));
-    native_add("ob_rand", nat_rand);
+    native_add("ob_rand", nat_rand, "(int) -> int");
 }

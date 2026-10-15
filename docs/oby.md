@@ -239,8 +239,8 @@ vec2i = packed int[2] {
   `vec2i v = [3, 4]`, `return [x, y]`.
 - `T()` with no matching `::new` is the intrinsic **zero value** (see
   [§6](#6-functions)); a 0-argument `::new` overrides it.
-- A packed value cannot cross a tagged boundary yet: it cannot be stored in an
-  object field, passed to a native, or interpolated into a string.
+- A packed value crosses the native boundary as its raw bytes (a native takes
+  it the way C would), but it cannot be interpolated into a string yet.
 
 ```
 vec2i::new = (int x, int y) -> vec2i {
@@ -265,8 +265,9 @@ test = type {
 }
 ```
 
-`NAME = type { ... }` defines a **nominal** object type. The body is a list of
-members:
+`NAME = type { ... }` defines a **nominal** object type. A type is declared at
+the top level of a file — `type`, `packed`, `enum` and `extern` are not allowed
+in a block (a function body, an `if`/`for` body). The body is a list of members:
 
 - `member = value` — an instance member; its type is inferred from the value.
 - `Type member = value` — an instance member with a **declared** type. The value
@@ -337,22 +338,22 @@ f({ name = "x" })           // a `test` argument
 - Nested literals coerce recursively.
 
 A `{}` literal with **no** expected type keeps its own structural type, as does
-one bound to `object` (which accepts any value).
+one bound to `object` (which accepts any tagged value).
 
-**Members are stored byte-tight.** The compiler lays each member out at a byte
-offset sized from its type, so a packed member (`vec2i`, `int`, ...) is stored
-inline with no boxing:
+**Members are C-aligned.** The compiler lays each member out at its natural
+alignment and pads the object to its own, so a packed member (`vec2i`, `int`,
+...) is stored inline with no boxing and the fields are readable as a C struct:
 
 ```
 player = {
     pos  = vec2i(1, 2)     // 8 bytes inline
-    name = "oby"           // a 16-byte Value
+    name = "oby"           // a pointer to the String
 }
 player.pos.x = 9           // writes 4 bytes; `y` is untouched
 ```
 
-`object` accepts any value in an assignment, but a packed value cannot be stored
-in an `object`-typed slot (that slot is a 16-byte `Value`).
+`object` accepts any **tagged** value in an assignment; a packed value cannot be
+stored in an `object`-typed slot (that slot is a pointer).
 
 ### 4.3 Arrays
 
@@ -744,11 +745,13 @@ Parameters may be written:
 | Form | Meaning |
 |------|---------|
 | `Type name` | typed parameter |
-| `name` | untyped parameter (type unknown) |
 | `Type` | the **receiver** |
 
-A lone identifier that names a type is a receiver: the method's receiver has
-that type, and inside the body the receiver is bound under the type's name.
+Every parameter has a type. A lone identifier is the receiver form, so it must
+name a type; a lone identifier that is not a type is an error. A function
+parameter takes its signature inline — `((int) -> int fn, int x)` — and a
+generic one takes `<T>` (`apply = <T, U>((T) -> U f, T x) -> U`). `object` is
+the type for "any tagged value".
 
 ```
 vec2i::length2 = (vec2i) -> int {
@@ -1086,8 +1089,9 @@ prelude type like `vec2i`, or an earlier one of your own — is an error
   arithmetic, if either operand is a float the result is a float — `double` if
   either operand is `double` or the integer is wider than the float.
 - **Packed values** are assignable only to the same packed type. They are
-  inline storage, so they cannot cross into tagged storage (object fields,
-  natives, string interpolation) yet — that is an error, not a silent copy.
+  inline storage: an object field stores them inline, a native takes them as
+  their raw bytes, and interpolation is the one boundary they cannot cross yet
+  — that is an error, not a silent copy.
 - **Comparisons** yield `int`. `==` and `!=` work on any two values of the same
   type; packed values compare by their bytes, and objects compare by identity.
   `<`, `>`, `<=`, `>=` need an ordered type (numbers, strings) — ordering packed
@@ -1227,6 +1231,5 @@ The following appear in the older design but are **not** part of OBY today:
 
 - Implicit narrowing conversions (`int(int64)`, `float` → `int`); `byte(x)`,
   `float(x)` and `double(x)` are explicit.
-- Packed values crossing tagged boundaries (object fields, natives,
-  interpolation).
+- Packed values interpolated into a string.
 - Dynamic (non-constant) indexing of packed values.

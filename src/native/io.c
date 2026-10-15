@@ -171,40 +171,44 @@ void io_out_write(const char *buf, size_t n) {
     if (g_out_line_buffered && memchr(buf, '\n', n)) io_out_flush();
 }
 
+/* The argument blocks, matching the registered signatures. */
+typedef struct { String *s; } str_args;
+typedef struct { int32_t fd; Array *buf; int32_t count; } read_args;
+typedef struct { int32_t fd; int32_t count; } fd_count_args;
+typedef struct { int32_t fd; } fd_args;
+typedef struct { String *path; int32_t flags; } open_args;
+typedef struct { int32_t fd; int64_t offset; int32_t whence; } seek_args;
+typedef struct { String *from, *to; } rename_args;
+
 /* io_print(String s) -> void : append to the buffered stdout (what `print`,
    `io::print` and `Terminal::print` all are). */
-static Value nat_print(Value *args, int argc) {
-    (void)argc;
-    if (args[0].tag == VAL_STRING) {
-        const String *s = args[0].as.str;
-        io_out_write(string_data(s), s->length);
-    }
-    return val_null();
+static void nat_print(void *args, void *result) {
+    (void)result;
+    str_args *a = args;
+    if (a->s) io_out_write(string_data(a->s), a->s->length);
 }
 
 /* io_flush() -> void : make everything `print` has buffered visible now. */
-static Value nat_flush(Value *args, int argc) {
+static void nat_flush(void *args, void *result) {
     (void)args;
-    (void)argc;
+    (void)result;
     io_out_flush();
-    return val_null();
 }
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
 
-/* A `byte[]` value arrives as a `VAL_ARRAY`; the raw bytes live in its buffer. */
-static void *array_bytes(const Value *v) {
-    Array *arr = v->as.arr;
+/* A `byte[]` argument's raw bytes. */
+static void *array_bytes(Array *arr) {
     return arr ? arr->buffer : NULL;
 }
 
 /* The path argument's bytes. `string_data` is already NUL-terminated and the
    syscalls never write to it, so there is nothing to copy; a null String (the
    type allows it) has no bytes, which the callers treat as a failure. */
-static const char *path_arg(const Value *v) {
-    return (v->tag == VAL_STRING) ? string_data(v->as.str) : NULL;
+static const char *path_arg(const String *s) {
+    return s ? string_data(s) : NULL;
 }
 
 /* Append to a line buffer that starts on the stack: the first growth moves it
@@ -235,14 +239,14 @@ static int line_append(char **buf, size_t *len, size_t *cap, int *heap,
    Not cleared by later successes, like C's errno. */
 static int g_last_error;
 
-Value io_fail(void) {
+void *io_fail_null(void) {
     g_last_error = errno;
-    return val_int(-1);
+    return NULL;
 }
 
-Value io_fail_null(void) {
+int32_t io_fail_i32(void) {
     g_last_error = errno;
-    return val_null();
+    return -1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -263,60 +267,59 @@ static size_t read_serve_buffered(int fd, void *buf, size_t count) {
 /* read(int fd, byte[] buf, int count) -> int : read(2); may be a short read.
    Reading from stdin flushes buffered output first, so a prompt is on screen
    before the read blocks. */
-static Value nat_read(Value *args, int argc) {
-    (void)argc;
-    int fd = (int)args[0].as.i;
-    void *buf = array_bytes(&args[1]);
-    int64_t want = args[2].as.i;
-    if (want < 0 || !buf) return val_int(-1);
+static void nat_read(void *args, void *result) {
+    read_args *a = args;
+    void *buf = array_bytes(a->buf);
+    int64_t want = a->count;
+    if (want < 0 || !buf) { *(int32_t *)result = -1; return; }
     size_t count = (size_t)want;
-    if (fd == STDIN_FILENO) io_out_flush();
+    if (a->fd == STDIN_FILENO) io_out_flush();
 
-    size_t got = read_serve_buffered(fd, buf, count);
+    size_t got = read_serve_buffered(a->fd, buf, count);
     if (got < count) {
-        ssize_t n = read(fd, (char *)buf + got, count - got);
-        if (n < 0) return got > 0 ? val_int((int64_t)got) : io_fail();
+        ssize_t n = read(a->fd, (char *)buf + got, count - got);
+        if (n < 0) { *(int32_t *)result = got > 0 ? (int32_t)got : io_fail_i32(); return; }
         got += (size_t)n;
     }
-    return val_int((int64_t)got);
+    *(int32_t *)result = (int32_t)got;
 }
 
 /* io_read_full(int fd, byte[] buf, int count) -> int : fill `count` bytes,
    stopping early only at end of file or error. What `File::read` uses. */
-static Value nat_read_full(Value *args, int argc) {
-    (void)argc;
-    int fd = (int)args[0].as.i;
-    void *buf = array_bytes(&args[1]);
-    int64_t want = args[2].as.i;
-    if (want < 0 || !buf) return val_int(-1);
+static void nat_read_full(void *args, void *result) {
+    read_args *a = args;
+    void *buf = array_bytes(a->buf);
+    int64_t want = a->count;
+    if (want < 0 || !buf) { *(int32_t *)result = -1; return; }
     size_t count = (size_t)want;
 
-    size_t got = read_serve_buffered(fd, buf, count);
+    size_t got = read_serve_buffered(a->fd, buf, count);
     while (got < count) {
-        ssize_t n = read(fd, (char *)buf + got, count - got);
+        ssize_t n = read(a->fd, (char *)buf + got, count - got);
         if (n < 0) {
             if (got > 0) break;
-            return io_fail();
+            *(int32_t *)result = io_fail_i32();
+            return;
         }
         if (n == 0) break;
         got += (size_t)n;
     }
-    return val_int((int64_t)got);
+    *(int32_t *)result = (int32_t)got;
 }
 
 /* A fresh zeroed byte[] of `count` bytes; null on failure. */
-static Value new_bytes_value(size_t count) {
+static Array *new_bytes(size_t count) {
     Array *a = array_new(1);
-    if (!a) return val_null();
+    if (!a) return NULL;
     if (count > 0) {
         if (array_reserve(a, count) != 0) {
             array_free(a);
-            return val_null();
+            return NULL;
         }
         memset(a->buffer, 0, count);
     }
     array_set_length(a, count);
-    return val_array(a);
+    return a;
 }
 
 /* Read up to `count` bytes into a fresh buffer, filling it unless the file
@@ -337,55 +340,55 @@ static ssize_t read_new(int fd, void *buf, size_t count) {
 
 /* io_read_string(int fd, int count) -> String : fill a fresh String; "" at end
    of file, null on error. */
-static Value nat_read_string(Value *args, int argc) {
-    (void)argc;
-    int fd = (int)args[0].as.i;
-    int64_t want = args[1].as.i;
-    if (want < 0) return val_null();
+static void nat_read_string(void *args, void *result) {
+    fd_count_args *a = args;
+    int64_t want = a->count;
+    if (want < 0) { *(String **)result = NULL; return; }
     size_t count = (size_t)want;
     /* Read straight into the result: the String's own bytes are the buffer. */
     String *s = string_alloc(count);
-    if (!s) return val_null();
-    ssize_t got = read_new(fd, string_data_mut(s), count);
+    if (!s) { *(String **)result = NULL; return; }
+    ssize_t got = read_new(a->fd, string_data_mut(s), count);
     if (got < 0) {
         string_free(s);
-        return io_fail_null();
+        *(String **)result = io_fail_null();
+        return;
     }
     string_finalize(s, (size_t)got);
-    return val_string(s);
+    *(String **)result = s;
 }
 
 /* io_read_bytes(int fd, int count) -> byte[] : fill a fresh byte[]; null at
    end of file or on error. */
-static Value nat_read_bytes(Value *args, int argc) {
-    (void)argc;
-    int fd = (int)args[0].as.i;
-    int64_t want = args[1].as.i;
-    if (want < 0) return val_null();
+static void nat_read_bytes(void *args, void *result) {
+    fd_count_args *a = args;
+    int64_t want = a->count;
+    if (want < 0) { *(Array **)result = NULL; return; }
     size_t count = (size_t)want;
-    Value v = new_bytes_value(count);
-    if (v.tag != VAL_ARRAY) return val_null();
-    Array *arr = v.as.arr;
-    ssize_t got = read_new(fd, arr->buffer, count);
+    Array *arr = new_bytes(count);
+    if (!arr) { *(Array **)result = NULL; return; }
+    ssize_t got = read_new(a->fd, arr->buffer, count);
     if (got < 0) {
         array_free(arr);
-        return io_fail_null();
+        *(Array **)result = io_fail_null();
+        return;
     }
     if (got == 0) {
         array_free(arr);
-        return val_null();
+        *(Array **)result = NULL;
+        return;
     }
     array_set_length(arr, (size_t)got);
-    return v;
+    *(Array **)result = arr;
 }
 
 /* io_read_line(int fd) -> String : one line including its newline, which is
    what `write` would give back; null at end of file (a last line without a
    newline comes back without one). Line endings are not interpreted here —
    `String::lines` splits text, `String::chomp` strips one ending. */
-static Value nat_read_line(Value *args, int argc) {
-    (void)argc;
-    int fd = (int)args[0].as.i;
+static void nat_read_line(void *args, void *result) {
+    fd_args *a = args;
+    int fd = a->fd;
     ReadBuf *rb = readbuf_get(fd);
 
     /* Most lines are short: scan into a stack buffer, and only a longer line
@@ -402,7 +405,8 @@ static Value nat_read_line(Value *args, int argc) {
                 ssize_t n = readbuf_fill(rb);
                 if (n < 0) {
                     if (heap) free(line);
-                    return io_fail_null();
+                    *(String **)result = io_fail_null();
+                    return;
                 }
                 if (n == 0) {
                     eof = 1;
@@ -415,7 +419,8 @@ static Value nat_read_line(Value *args, int argc) {
             if (i < rb->len) take++;   /* the newline is part of the line */
             if (line_append(&line, &len, &cap, &heap, rb->buf + rb->pos, take) != 0) {
                 if (heap) free(line);
-                return val_null();
+                *(String **)result = NULL;
+                return;
             }
             rb->pos = (i < rb->len) ? i + 1 : i;
             if (i < rb->len) break;   /* found the newline */
@@ -425,7 +430,8 @@ static Value nat_read_line(Value *args, int argc) {
             ssize_t n = read(fd, &c, 1);
             if (n < 0) {
                 if (heap) free(line);
-                return io_fail_null();
+                *(String **)result = io_fail_null();
+                return;
             }
             if (n == 0) {
                 eof = 1;
@@ -433,40 +439,44 @@ static Value nat_read_line(Value *args, int argc) {
             }
             if (line_append(&line, &len, &cap, &heap, &c, 1) != 0) {
                 if (heap) free(line);
-                return val_null();
+                *(String **)result = NULL;
+                return;
             }
             if (c == '\n') break;
         }
     }
     if (len == 0 && eof) {
         if (heap) free(line);
-        return val_null();
+        *(String **)result = NULL;
+        return;
     }
     String *s = string_new_len(line, len);
     if (heap) free(line);
-    return s ? val_string(s) : val_null();
+    *(String **)result = s;
 }
 
 /* io_read_char(int fd) -> int : one byte, or -1 at end of file/error. */
-static Value nat_read_char(Value *args, int argc) {
-    (void)argc;
-    int fd = (int)args[0].as.i;
-    ReadBuf *rb = readbuf_get(fd);
+static void nat_read_char(void *args, void *result) {
+    fd_args *a = args;
+    ReadBuf *rb = readbuf_get(a->fd);
     if (rb) {
-        if (readbuf_avail(rb) == 0 && readbuf_fill(rb) <= 0) return val_int(-1);
-        return val_int((int64_t)rb->buf[rb->pos++]);
+        if (readbuf_avail(rb) == 0 && readbuf_fill(rb) <= 0) {
+            *(int32_t *)result = -1;
+            return;
+        }
+        *(int32_t *)result = (int32_t)rb->buf[rb->pos++];
+        return;
     }
     unsigned char c;
-    ssize_t n = read(fd, &c, 1);
-    if (n <= 0) return val_int(-1);
-    return val_int((int64_t)c);
+    ssize_t n = read(a->fd, &c, 1);
+    *(int32_t *)result = n <= 0 ? -1 : (int32_t)c;
 }
 
 /* io_read_all(int fd) -> String : the buffered bytes plus everything to the
    end of the file (null on failure). */
-static Value nat_read_all(Value *args, int argc) {
-    (void)argc;
-    int fd = (int)args[0].as.i;
+static void nat_read_all(void *args, void *result) {
+    fd_args *a = args;
+    int fd = a->fd;
 
     /* A regular file's remaining size is known, so the result is sized exactly
        and read into; a pipe or terminal has no size, so it starts at 4 KB and
@@ -485,7 +495,7 @@ static Value nat_read_all(Value *args, int argc) {
     }
 
     String *s = string_alloc(cap);
-    if (!s) return val_null();
+    if (!s) { *(String **)result = NULL; return; }
     size_t len = 0;
 
     if (buffered > 0) {
@@ -499,7 +509,8 @@ static Value nat_read_all(Value *args, int argc) {
             String *p = string_reserve(s, cap ? cap * 2 : 4096);
             if (!p) {
                 string_free(s);
-                return val_null();
+                *(String **)result = NULL;
+                return;
             }
             s = p;
             cap = cap ? cap * 2 : 4096;
@@ -509,7 +520,7 @@ static Value nat_read_all(Value *args, int argc) {
         len += (size_t)n;
     }
     string_finalize(s, len);
-    return val_string(s);
+    *(String **)result = s;
 }
 
 /* ------------------------------------------------------------------ */
@@ -518,15 +529,13 @@ static Value nat_read_all(Value *args, int argc) {
 
 /* write(int fd, byte[] buf, int count) -> int : write(2). A write to stdout
    goes out after whatever `print` has buffered, so order is kept. */
-static Value nat_write(Value *args, int argc) {
-    (void)argc;
-    int fd = (int)args[0].as.i;
-    const void *buf = array_bytes(&args[1]);
-    size_t count = (size_t)args[2].as.i;
-    if (fd == STDOUT_FILENO) io_out_flush();
-    ssize_t n = write(fd, buf, count);
-    if (n < 0) return io_fail();
-    return val_int((int64_t)n);
+static void nat_write(void *args, void *result) {
+    read_args *a = args;
+    const void *buf = array_bytes(a->buf);
+    size_t count = (size_t)a->count;
+    if (a->fd == STDOUT_FILENO) io_out_flush();
+    ssize_t n = write(a->fd, buf, count);
+    *(int32_t *)result = n < 0 ? io_fail_i32() : (int32_t)n;
 }
 
 /* ------------------------------------------------------------------ */
@@ -534,11 +543,11 @@ static Value nat_write(Value *args, int argc) {
 /* ------------------------------------------------------------------ */
 
 /* io_open(String path, io::Open flags) -> int : open(2) with the flag bits. */
-static Value nat_open(Value *args, int argc) {
-    (void)argc;
-    const char *path = path_arg(&args[0]);
-    if (!path) return val_int(-1);
-    int64_t flags = args[1].as.i;
+static void nat_open(void *args, void *result) {
+    open_args *a = args;
+    const char *path = path_arg(a->path);
+    if (!path) { *(int32_t *)result = -1; return; }
+    int64_t flags = a->flags;
     int access = (int)(flags & OBY_OPEN_ACCESS_MASK);
     int oflags = (access == OBY_OPEN_WRITE) ? O_WRONLY
                : (access == OBY_OPEN_RDWR) ? O_RDWR
@@ -548,50 +557,45 @@ static Value nat_open(Value *args, int argc) {
     if (flags & OBY_OPEN_APPEND) oflags |= O_APPEND;
     if (flags & OBY_OPEN_EXCL) oflags |= O_EXCL;
     int fd = open(path, oflags, 0644);
-    if (fd < 0) return io_fail();
-    return val_int((int64_t)fd);
+    *(int32_t *)result = fd < 0 ? io_fail_i32() : fd;
 }
 
 /* io_close(int fd) -> int : close(2), dropping any buffered input. */
-static Value nat_close(Value *args, int argc) {
-    (void)argc;
-    int fd = (int)args[0].as.i;
-    readbuf_drop(fd);
-    int r = close(fd);
-    if (r != 0) return io_fail();
-    return val_int(0);
+static void nat_close(void *args, void *result) {
+    fd_args *a = args;
+    readbuf_drop(a->fd);
+    *(int32_t *)result = close(a->fd) != 0 ? io_fail_i32() : 0;
 }
 
 /* io_seek(int fd, int64 offset, io::Seek whence) -> int64 */
-static Value nat_seek(Value *args, int argc) {
-    (void)argc;
-    int fd = (int)args[0].as.i;
-    off_t off = (off_t)args[1].as.i;
-    int whence = (int)args[2].as.i;
-    ReadBuf *rb = readbuf_find(fd);
+static void nat_seek(void *args, void *result) {
+    seek_args *a = args;
+    off_t off = (off_t)a->offset;
+    int whence = a->whence;
+    ReadBuf *rb = readbuf_find(a->fd);
     if (rb && readbuf_avail(rb) > 0 && whence == SEEK_CUR)
         off -= (off_t)readbuf_avail(rb);
-    readbuf_drop(fd);
-    off_t r = lseek(fd, off, whence);
-    if (r < 0) return io_fail();
-    return val_int((int64_t)r);
+    readbuf_drop(a->fd);
+    off_t r = lseek(a->fd, off, whence);
+    *(int64_t *)result = r < 0 ? (int64_t)io_fail_i32() : (int64_t)r;
 }
 
 /* io_tell(int fd) -> int64 : the logical position, buffered bytes included. */
-static Value nat_tell(Value *args, int argc) {
-    (void)argc;
-    int fd = (int)args[0].as.i;
-    off_t cur = lseek(fd, 0, SEEK_CUR);
-    if (cur < 0) return io_fail();
-    ReadBuf *rb = readbuf_find(fd);
+static void nat_tell(void *args, void *result) {
+    fd_args *a = args;
+    off_t cur = lseek(a->fd, 0, SEEK_CUR);
+    if (cur < 0) { *(int64_t *)result = (int64_t)io_fail_i32(); return; }
+    ReadBuf *rb = readbuf_find(a->fd);
     if (rb) cur -= (off_t)readbuf_avail(rb);
-    return val_int((int64_t)cur);
+    *(int64_t *)result = (int64_t)cur;
 }
 
 /* io_is_tty(int fd) -> int */
-static Value nat_is_tty(Value *args, int argc) {
-    (void)argc;
-    return val_int(isatty((int)args[0].as.i) == 1);
+typedef struct { int32_t fd; } is_tty_args;
+
+static void nat_is_tty(void *args, void *result) {
+    is_tty_args *a = args;
+    *(int32_t *)result = isatty(a->fd) == 1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -599,95 +603,85 @@ static Value nat_is_tty(Value *args, int argc) {
 /* ------------------------------------------------------------------ */
 
 /* io_size(String path) -> int64 : stat; -1 on failure. */
-static Value nat_size(Value *args, int argc) {
-    (void)argc;
-    const char *path = path_arg(&args[0]);
-    if (!path) return val_int(-1);
+static void nat_size(void *args, void *result) {
+    str_args *a = args;
+    const char *path = path_arg(a->s);
+    if (!path) { *(int64_t *)result = -1; return; }
     struct stat st;
-    int r = stat(path, &st);
-    if (r != 0) return io_fail();
-    return val_int((int64_t)st.st_size);
+    if (stat(path, &st) != 0) { *(int64_t *)result = (int64_t)io_fail_i32(); return; }
+    *(int64_t *)result = (int64_t)st.st_size;
 }
 
 /* io_fd_size(int fd) -> int64 : fstat; -1 on failure. */
-static Value nat_fd_size(Value *args, int argc) {
-    (void)argc;
+static void nat_fd_size(void *args, void *result) {
+    fd_args *a = args;
     struct stat st;
-    if (fstat((int)args[0].as.i, &st) != 0) return io_fail();
-    return val_int((int64_t)st.st_size);
+    if (fstat(a->fd, &st) != 0) { *(int64_t *)result = (int64_t)io_fail_i32(); return; }
+    *(int64_t *)result = (int64_t)st.st_size;
 }
 
 /* io_exists(String path) -> int */
-static Value nat_exists(Value *args, int argc) {
-    (void)argc;
-    const char *path = path_arg(&args[0]);
-    if (!path) return val_int(0);
-    return val_int(access(path, F_OK) == 0);
+static void nat_exists(void *args, void *result) {
+    str_args *a = args;
+    const char *path = path_arg(a->s);
+    *(int32_t *)result = path && access(path, F_OK) == 0;
 }
 
 /* io_is_dir(String path) -> int */
-static Value nat_is_dir(Value *args, int argc) {
-    (void)argc;
-    const char *path = path_arg(&args[0]);
-    if (!path) return val_int(0);
+static void nat_is_dir(void *args, void *result) {
+    str_args *a = args;
+    const char *path = path_arg(a->s);
     struct stat st;
-    return val_int(stat(path, &st) == 0 && S_ISDIR(st.st_mode));
+    *(int32_t *)result = path && stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 /* io_remove(String path) -> int : unlink(2). */
-static Value nat_remove(Value *args, int argc) {
-    (void)argc;
-    const char *path = path_arg(&args[0]);
-    if (!path) return val_int(-1);
-    int r = unlink(path);
-    if (r != 0) return io_fail();
-    return val_int(0);
+static void nat_remove(void *args, void *result) {
+    str_args *a = args;
+    const char *path = path_arg(a->s);
+    if (!path) { *(int32_t *)result = -1; return; }
+    *(int32_t *)result = unlink(path) != 0 ? io_fail_i32() : 0;
 }
 
 /* io_rename(String from, String to) -> int */
-static Value nat_rename(Value *args, int argc) {
-    (void)argc;
-    const char *from = path_arg(&args[0]);
-    const char *to = path_arg(&args[1]);
-    if (!from || !to) return val_int(-1);
-    int r = rename(from, to);
-    if (r != 0) return io_fail();
-    return val_int(0);
+static void nat_rename(void *args, void *result) {
+    rename_args *a = args;
+    const char *from = path_arg(a->from);
+    const char *to = path_arg(a->to);
+    if (!from || !to) { *(int32_t *)result = -1; return; }
+    *(int32_t *)result = rename(from, to) != 0 ? io_fail_i32() : 0;
 }
 
 /* io_mkdir(String path) -> int : one directory, mode 0755. */
-static Value nat_mkdir(Value *args, int argc) {
-    (void)argc;
-    const char *path = path_arg(&args[0]);
-    if (!path) return val_int(-1);
-    int r = mkdir(path, 0755);
-    if (r != 0) return io_fail();
-    return val_int(0);
+static void nat_mkdir(void *args, void *result) {
+    str_args *a = args;
+    const char *path = path_arg(a->s);
+    if (!path) { *(int32_t *)result = -1; return; }
+    *(int32_t *)result = mkdir(path, 0755) != 0 ? io_fail_i32() : 0;
 }
 
 /* io_rmdir(String path) -> int : removes an empty directory. */
-static Value nat_rmdir(Value *args, int argc) {
-    (void)argc;
-    const char *path = path_arg(&args[0]);
-    if (!path) return val_int(-1);
-    int r = rmdir(path);
-    if (r != 0) return io_fail();
-    return val_int(0);
+static void nat_rmdir(void *args, void *result) {
+    str_args *a = args;
+    const char *path = path_arg(a->s);
+    if (!path) { *(int32_t *)result = -1; return; }
+    *(int32_t *)result = rmdir(path) != 0 ? io_fail_i32() : 0;
 }
 
 /* io_read_dir(String path) -> String[] : entry names, without "." and "..",
    in readdir order; null when the directory cannot be opened. */
-static Value nat_read_dir(Value *args, int argc) {
-    (void)argc;
-    const char *path = path_arg(&args[0]);
-    if (!path) return val_null();
+static void nat_read_dir(void *args, void *result) {
+    str_args *a = args;
+    const char *path = path_arg(a->s);
+    if (!path) { *(Array **)result = NULL; return; }
     DIR *d = opendir(path);
-    if (!d) return io_fail_null();
+    if (!d) { *(Array **)result = io_fail_null(); return; }
 
-    Array *out = array_new(sizeof(Value));
+    Array *out = array_new(sizeof(String *));
     if (!out) {
         closedir(d);
-        return val_null();
+        *(Array **)result = NULL;
+        return;
     }
     /* A modest reserve: the count is unknown up front, but most directories
        are small, so this skips the first few growth reallocs. */
@@ -697,11 +691,10 @@ static Value nat_read_dir(Value *args, int argc) {
         if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
         String *s = string_new_len(e->d_name, strlen(e->d_name));
         if (!s) continue;
-        Value v = val_string(s);
-        array_push(out, &v);
+        array_push(out, &s);
     }
     closedir(d);
-    return val_array(out);
+    *(Array **)result = out;
 }
 
 /* ------------------------------------------------------------------ */
@@ -710,11 +703,10 @@ static Value nat_read_dir(Value *args, int argc) {
 
 /* io_args() -> String[] : the process's command line — how the binary was
    invoked, then the script and its arguments. */
-static Value nat_args(Value *args, int argc) {
+static void nat_args(void *args, void *result) {
     (void)args;
-    (void)argc;
-    Array *out = array_new(sizeof(Value));
-    if (!out) return val_null();
+    Array *out = array_new(sizeof(String *));
+    if (!out) { *(Array **)result = NULL; return; }
     /* The count is known: reserve it, so the pushes never grow. */
     array_reserve(out, (size_t)os_args_count());
     for (int i = 0; i < os_args_count(); i++) {
@@ -722,78 +714,75 @@ static Value nat_args(Value *args, int argc) {
         if (!value) continue;
         String *s = string_new(value);
         if (!s) continue;
-        Value v = val_string(s);
-        array_push(out, &v);
+        array_push(out, &s);
     }
-    return val_array(out);
+    *(Array **)result = out;
 }
 
 /* io_cwd() -> String : the working directory, or null. */
-static Value nat_cwd(Value *args, int argc) {
+static void nat_cwd(void *args, void *result) {
     (void)args;
-    (void)argc;
     size_t cap = 256;
     for (;;) {
         char *buf = (char *)malloc(cap);
-        if (!buf) return val_null();
+        if (!buf) { *(String **)result = NULL; return; }
         if (getcwd(buf, cap)) {
             String *s = string_new(buf);
             free(buf);
-            return s ? val_string(s) : val_null();
+            *(String **)result = s;
+            return;
         }
         free(buf);
-        if (errno != ERANGE) return io_fail_null();
+        if (errno != ERANGE) { *(String **)result = io_fail_null(); return; }
         cap *= 2;
     }
 }
 
 /* io_getenv(String name) -> String : a variable's value, or null when it is
    not set (an empty value is ""). */
-static Value nat_getenv(Value *args, int argc) {
-    (void)argc;
-    const char *name = path_arg(&args[0]);
-    if (!name) return val_null();
+static void nat_getenv(void *args, void *result) {
+    str_args *a = args;
+    const char *name = path_arg(a->s);
+    if (!name) { *(String **)result = NULL; return; }
     char *v = getenv(name);
-    if (!v) return val_null();
-    String *s = string_new(v);
-    return s ? val_string(s) : val_null();
+    if (!v) { *(String **)result = NULL; return; }
+    *(String **)result = string_new(v);
 }
 
 /* io_last_error() -> int : the errno of the most recent io call that reported
    failure (0 before any failure; not cleared by later successes). */
-static Value nat_last_error(Value *args, int argc) {
+static void nat_last_error(void *args, void *result) {
     (void)args;
-    (void)argc;
-    return val_int((int64_t)g_last_error);
+    *(int32_t *)result = (int32_t)g_last_error;
 }
 
 void io_register_natives(void) {
-    native_add("read", nat_read);
-    native_add("io_read_full", nat_read_full);
-    native_add("io_read_string", nat_read_string);
-    native_add("io_read_bytes", nat_read_bytes);
-    native_add("io_read_line", nat_read_line);
-    native_add("io_read_char", nat_read_char);
-    native_add("write", nat_write);
-    native_add("io_read_all", nat_read_all);
-    native_add("io_open", nat_open);
-    native_add("io_close", nat_close);
-    native_add("io_seek", nat_seek);
-    native_add("io_tell", nat_tell);
-    native_add("io_is_tty", nat_is_tty);
-    native_add("io_size", nat_size);
-    native_add("io_fd_size", nat_fd_size);
-    native_add("io_exists", nat_exists);
-    native_add("io_is_dir", nat_is_dir);
-    native_add("io_remove", nat_remove);
-    native_add("io_rename", nat_rename);
-    native_add("io_mkdir", nat_mkdir);
-    native_add("io_rmdir", nat_rmdir);
-    native_add("io_read_dir", nat_read_dir);
-    native_add("io_cwd", nat_cwd);
-    native_add("io_getenv", nat_getenv);
-    native_add("io_last_error", nat_last_error);
-    native_add("io_args", nat_args);
-    native_add("io_print", nat_print);
-    native_add("io_flush", nat_flush);
+    native_add("read", nat_read, "(int, byte[], int) -> int");
+    native_add("io_read_full", nat_read_full, "(int, byte[], int) -> int");
+    native_add("io_read_string", nat_read_string, "(int, int) -> String");
+    native_add("io_read_bytes", nat_read_bytes, "(int, int) -> byte[]");
+    native_add("io_read_line", nat_read_line, "(int) -> String");
+    native_add("io_read_char", nat_read_char, "(int) -> int");
+    native_add("write", nat_write, "(int, byte[], int) -> int");
+    native_add("io_read_all", nat_read_all, "(int) -> String");
+    native_add("io_open", nat_open, "(String, io::Open) -> int");
+    native_add("io_close", nat_close, "(int) -> int");
+    native_add("io_seek", nat_seek, "(int, int64, io::Seek) -> int64");
+    native_add("io_tell", nat_tell, "(int) -> int64");
+    native_add("io_is_tty", nat_is_tty, "(int) -> int");
+    native_add("io_size", nat_size, "(String) -> int64");
+    native_add("io_fd_size", nat_fd_size, "(int) -> int64");
+    native_add("io_exists", nat_exists, "(String) -> int");
+    native_add("io_is_dir", nat_is_dir, "(String) -> int");
+    native_add("io_remove", nat_remove, "(String) -> int");
+    native_add("io_rename", nat_rename, "(String, String) -> int");
+    native_add("io_mkdir", nat_mkdir, "(String) -> int");
+    native_add("io_rmdir", nat_rmdir, "(String) -> int");
+    native_add("io_read_dir", nat_read_dir, "(String) -> String[]");
+    native_add("io_cwd", nat_cwd, "() -> String");
+    native_add("io_getenv", nat_getenv, "(String) -> String");
+    native_add("io_last_error", nat_last_error, "() -> int");
+    native_add("io_args", nat_args, "() -> String[]");
+    native_add("io_print", nat_print, "(String) -> void");
+    native_add("io_flush", nat_flush, "() -> void");
 }

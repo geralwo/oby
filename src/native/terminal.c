@@ -68,10 +68,14 @@ static void ensure_restore_at_exit(void) {
     }
 }
 
-static Value nat_raw_mode(Value *args, int argc) {
-    (void)argc;
-    int on = (int)args[0].as.i;
-    if (on && !g_raw) {
+typedef struct { int32_t on; } mode_args;
+typedef struct { int32_t x, y; } move_to_args;
+typedef struct { int32_t fg, bg; } set_color_args;
+
+static void nat_raw_mode(void *args, void *result) {
+    (void)result;
+    mode_args *a = args;
+    if (a->on && !g_raw) {
         if (tcgetattr(STDIN_FILENO, &g_saved) == 0) {
             struct termios raw = g_saved;
             raw.c_lflag &= (tcflag_t)~(ICANON | ECHO);
@@ -82,77 +86,70 @@ static Value nat_raw_mode(Value *args, int argc) {
                 ensure_restore_at_exit();
             }
         }
-    } else if (!on && g_raw) {
+    } else if (!a->on && g_raw) {
         tcsetattr(STDIN_FILENO, TCSAFLUSH, &g_saved);
         g_raw = 0;
     }
-    return val_null();
 }
 
-static Value nat_mouse_mode(Value *args, int argc) {
-    (void)argc;
-    int on = (int)args[0].as.i;
-    if (on && !g_mouse) {
+static void nat_mouse_mode(void *args, void *result) {
+    (void)result;
+    mode_args *a = args;
+    if (a->on && !g_mouse) {
         /* 1002: report presses, releases, and motion while a button is held.
            1006: SGR coordinates (no 223-column limit). */
         emit_str("\x1b[?1002h\x1b[?1006h");
         g_mouse = 1;
         ensure_restore_at_exit();
-    } else if (!on && g_mouse) {
+    } else if (!a->on && g_mouse) {
         emit_str("\x1b[?1006l\x1b[?1002l");
         g_mouse = 0;
     }
-    return val_null();
 }
 
-static Value nat_restore(Value *args, int argc) {
+static void nat_restore(void *args, void *result) {
     (void)args;
-    (void)argc;
+    (void)result;
     terminal_restore();
-    return val_null();
 }
 
-static Value nat_width(Value *args, int argc) {
+static void nat_width(void *args, void *result) {
     (void)args;
-    (void)argc;
     struct winsize ws;
-    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) != 0) return val_int(0);
-    return val_int(ws.ws_col);
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) != 0) { *(int32_t *)result = 0; return; }
+    *(int32_t *)result = ws.ws_col;
 }
 
-static Value nat_height(Value *args, int argc) {
+static void nat_height(void *args, void *result) {
     (void)args;
-    (void)argc;
     struct winsize ws;
-    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) != 0) return val_int(0);
-    return val_int(ws.ws_row);
+    if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) != 0) { *(int32_t *)result = 0; return; }
+    *(int32_t *)result = ws.ws_row;
 }
 
 /* 0-based: move_to(0, 0) is the top-left cell. */
-static Value nat_move_to(Value *args, int argc) {
-    (void)argc;
-    int x = (int)args[0].as.i + 1;
-    int y = (int)args[1].as.i + 1;
+static void nat_move_to(void *args, void *result) {
+    (void)result;
+    move_to_args *a = args;
+    int x = a->x + 1;
+    int y = a->y + 1;
     char buf[32];
     emit(buf, snprintf(buf, sizeof buf, "\x1b[%d;%dH", y, x));
-    return val_null();
 }
 
-static Value nat_set_color(Value *args, int argc) {
-    (void)argc;
-    int fg = (int)args[0].as.i;
-    int bg = (int)args[1].as.i;
+static void nat_set_color(void *args, void *result) {
+    (void)result;
+    set_color_args *a = args;
     char buf[32];
-    emit(buf, snprintf(buf, sizeof buf, "\x1b[%d;%dm", fg, bg));
-    return val_null();
+    emit(buf, snprintf(buf, sizeof buf, "\x1b[%d;%dm", a->fg, a->bg));
 }
 
 void terminal_register_natives(void) {
-    native_add("term_raw_mode", nat_raw_mode);
-    native_add("term_mouse_mode", nat_mouse_mode);
-    native_add("term_restore", nat_restore);
-    native_add("term_width", nat_width);
-    native_add("term_height", nat_height);
-    native_add("term_move_to", nat_move_to);
-    native_add("term_set_color", nat_set_color);
+    native_add("term_raw_mode", nat_raw_mode, "(int) -> void");
+    native_add("term_mouse_mode", nat_mouse_mode, "(int) -> void");
+    native_add("term_restore", nat_restore, "() -> void");
+    native_add("term_width", nat_width, "() -> int");
+    native_add("term_height", nat_height, "() -> int");
+    native_add("term_move_to", nat_move_to, "(int, int) -> void");
+    native_add("term_set_color", nat_set_color, "(int, int) -> void");
 }

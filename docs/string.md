@@ -8,6 +8,7 @@ The `String` struct is defined in `include/core/string.h`:
 
 ```c
 typedef struct {
+    Obj    base;   /* kind = OBJ_STRING */
     size_t length;
     size_t hash;
     Array  view;   /* the `s.buffer` byte[] view, aliasing the bytes */
@@ -15,13 +16,14 @@ typedef struct {
 ```
 
 The bytes follow the struct **in the same allocation** (NUL-terminated, reached
-with `string_data(s)`), so a string is one `malloc`/`free` pair — the struct,
-the bytes and the view together.
+with `string_data(s)`), so a string is one `malloc`/`free` pair — the header,
+the struct, the bytes and the view together.
 
 ### Fields
+- **`base`**: The shared heap header (`core/object.h`): `kind` is `OBJ_STRING`, and `flags` carries `OBJ_F_CONST` for an image constant (program-owned, so `object::free` ignores it, like a number).
 - **`length`**: Stores the exact length of the string. This allows OBY to support strings containing null bytes (`\0`) and provides $O(1)$ access to string length.
 - **`hash`**: A precomputed hash value (DJB2). This is critical for performance, as it allows the VM to compare strings or perform hash table lookups in $O(1)$ time after the initial hash check. `string_concat` continues the left operand's hash over the right one, so a concatenation is hashed exactly once.
-- **`view`**: The embedded `byte[]` handed out for `s.buffer`. Its `buffer` points at the string's bytes and `flags` is 0, so it never owns them (`object::free` on it is a no-op) and cannot grow (that is a runtime error). It is materialized with the string, so touching `s.buffer` allocates nothing. A String's own flag lives in this word, `STRING_F_CONST`: an image constant is program-owned, so `object::free` ignores it, like a number.
+- **`view`**: The embedded `byte[]` handed out for `s.buffer`. Its `buffer` points at the string's bytes and it is marked `OBJ_F_READONLY`, so it never owns them (`object::free` on it is a no-op) and cannot grow (that is a runtime error). It is materialized with the string, so touching `s.buffer` allocates nothing.
 
 ## Design Philosophy
 
@@ -37,13 +39,14 @@ the bytes and the view together.
 
 ### Interpolation
 The compiler expands `${expr}` at codegen time into a byte builder — there is
-no runtime helper and no intermediate string: `OP_NEWARRAY` makes the buffer,
-one `str_buf_add_*` call per part appends the formatted bytes (`str_buf_add_str`
+no runtime helper and no intermediate string: `str_buf_scratch` hands out the
+shared builder (a nested interpolation gets a fresh array instead), one
+`str_buf_add_*` call per part appends the formatted bytes (`str_buf_add_str`
 for a String part; `str_buf_add_int`/`_uint32`/`_uint64`/`_float` for packed
 parts, matching `to_str`'s `%lld`/`PRIu32`/`PRIu64`/`%g`; `str_buf_add_any` for
 other tagged values), and `str_buf_build` copies the bytes into the result
-String and frees the builder.
+String and empties the builder.
 
 ## Future Considerations
-- **Interning**: To save memory and speed up comparisons, OBY may implement a pool where identical string literals are shared. Literals are already marked (`STRING_F_CONST`), which is what such a pool needs to make script `object::free` calls safe.
-- **GC Integration**: Strings are a built-in primitive (`VAL_STRING`), not an `Obj`. If a GC is added, it will need to track them separately.
+- **Interning**: To save memory and speed up comparisons, OBY may implement a pool where identical string literals are shared. Literals are already marked (`OBJ_F_CONST`), which is what such a pool needs to make script `object::free` calls safe.
+- **GC Integration**: A String is a heap value like any other (an `Obj` header, kind `OBJ_STRING`), so a GC would find it through the same header.

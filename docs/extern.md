@@ -43,34 +43,34 @@ A typo is therefore caught before the program ever runs.
 
 ## Writing a native in C
 
-Every native has a uniform signature — it receives tagged values and returns
-one:
+Every native has a uniform signature — it receives a pointer to its argument
+block and writes its result through `result`:
 
 ```c
-typedef Value (*NativeFn)(Value *args, int argc);
+typedef void (*NativeFn)(void *args, void *result);
 ```
 
-A `Value` carries a tag and a payload (`include/core/value.h`):
+The block is laid out the way a C struct would be: each argument at its natural
+alignment, in declaration order. The compiler lays it out from the `extern`
+signature, which is also what `native_add` registers, so the two cannot drift.
+`result` is the same address as `args` in the VM, so read every argument you
+need before writing the result. A native casts `args` to its own struct:
 
 ```c
-typedef enum {
-    VAL_NULL, VAL_BOOL, VAL_INT, VAL_FLOAT,
-    VAL_STRING, VAL_ARRAY, VAL_OBJ,
-} ValueTag;
+typedef struct { int32_t fd; Array *buf; int32_t count; } write_args;
 
-typedef struct {
-    ValueTag tag;
-    union { bool b; int64_t i; double f; String *str; Array *arr; Obj *obj; } as;
-} Value;
+static void nat_write(void *args, void *result) {
+    write_args *a = args;
+    ssize_t n = write(a->fd, a->buf ? a->buf->buffer : NULL, (size_t)a->count);
+    *(int32_t *)result = (int32_t)n;
+}
 ```
 
-`String` and `Array` are built-in primitives with their own tags (`VAL_STRING`,
-`VAL_ARRAY`); `VAL_OBJ` is for dynamic/nominal `{}` objects.
-
-So a native can inspect a value's type. The static signature is still checked
-at compile time; the tag is what makes dynamic features and a generic
-marshaller possible. Build values with `val_int`, `val_float`, `val_string`,
-`val_array`, `val_obj`, and so on.
+A **tagged** argument (`String`, `Array`, `{}`, function, closure) is a pointer
+to its `Obj`; `null` is `NULL`. A **packed** argument (`int`, `byte`, `float`,
+a user packed type) is its raw bytes, so nothing is boxed and a packed aggregate
+can cross the boundary as it is. A tagged result is a pointer (`String *`,
+`Array *`, `Obj *`), a packed one its raw value.
 
 Implementations live in a domain file under `src/native/` (for example
 `src/native/io.c`) and expose a registration hook:
@@ -81,18 +81,14 @@ Implementations live in a domain file under `src/native/` (for example
 #include "native/io.h"
 #include "native/native.h"
 
-static Value nat_write(Value *args, int argc) {
-    (void)argc;
-    int fd = (int)args[0].as.i;
-    Array *buf = args[1].as.arr;
-    size_t count = (size_t)args[2].as.i;
-    return val_int((int64_t)write(fd, buf ? buf->buffer : NULL, count));
-}
-
 void io_register_natives(void) {
-    native_add("write", nat_write);   /* "write" is the C symbol */
+    native_add("write", nat_write, "(int, byte[], int) -> int");
 }
 ```
+
+The signature string is the compiler's own rendering of the `extern`
+declaration, and `check_native_signature` compares every declaration against
+it, so a native and its declaration cannot drift.
 
 Register the domain once, from `native_register_std()` in
 `src/native/native.c`:
@@ -121,7 +117,7 @@ write(1, "hello\n", 6)
 ```
 
 - `1` is stdout.
-- `"hello\n"` arrives as a `VAL_STRING` value (a `String`).
+- `"hello\n"` arrives as a `String *`.
 - `6` is the byte count.
 
 The call resolves to the registered `"write"` native, which calls POSIX
@@ -133,5 +129,4 @@ The call resolves to the registered `"write"` native, which calls POSIX
 - `native_register_std()` runs from `sema_init`, so natives are always present
   before any `extern` is resolved.
 - Heap values (`String`, `Array`, `{}`) are freed manually — there is no GC.
-  `String` and `Array` are built-in primitives (`VAL_STRING`, `VAL_ARRAY`);
-  `{}` objects are `Obj`s (`VAL_OBJ`).
+  The kind in each value's `Obj` header says which it is.

@@ -10,15 +10,16 @@
  * where N is a size class / auxiliary field. The `ABx` form puts a 32-bit
  * operand in B+C.
  *
- * Packed values (byte, int, float, ...) live on the stack as raw bytes; tagged
- * values (String, Array, {}, function, ...) are 16-byte `Value`s. Instructions
- * that touch packed data carry a `ValueKind` in N (or C, for OP_CONV).
+ * Packed values (byte, int, float, ...) live on the stack as raw bytes; a
+ * tagged value (String, Array, {}, function, closure, null) is a pointer to
+ * its `Obj` — null is NULL. Instructions that touch packed data carry a
+ * `ValueKind` in N (or C, for OP_CONV).
  */
 typedef uint64_t Instruction;
 
 /* How a stack value is stored. */
 typedef enum {
-    KIND_TAGGED  = 0,   /* a 16-byte Value */
+    KIND_TAGGED  = 0,   /* a pointer to an `Obj` (8 bytes) */
     KIND_BYTE    = 1,   /* 1 byte  */
     KIND_INT32   = 2,   /* 4 bytes, signed integer */
     KIND_FLOAT32 = 3,   /* 4 bytes, IEEE-754 */
@@ -78,11 +79,9 @@ typedef enum {
     OP_ARRAY_REMOVE, /* A B C: R[C] = remove(arr(R[A]), int32 index R[B]) */
     OP_ARRAY_FIXED,  /* A: mark arr(R[A]) as fixed (cannot be resized) */
     OP_ARRAY_REPEAT, /* A B C: append R[C] to arr(R[A]), int32 R[B] times */
-    OP_CALL,        /* A B C: call R[A] with B args at R[A+16..]; C reserved */
-    OP_CALLNATIVE,  /* A B C: R[A] = native[B](R[A..A+C-1]); args are 16-byte slots */
+    OP_CALL,        /* A B C: call R[A] with B args at R[A+8..]; C reserved */
+    OP_CALLNATIVE,  /* A B C: R[A] = native[B](R[A..]); C is the argument count */
     OP_RETURN,      /* A B  : return R[A..A+B-1] */
-    OP_BOX,         /* A B N: R[A] = box(kind N, R[B]) */
-    OP_UNBOX,       /* A B N: R[A] = unbox(kind N, R[B]) */
     OP_CONV,        /* A B C N: R[A] = convert R[B] from kind C to kind N */
     OP_GETUPVAL,    /* A B C: copy C bytes from the closure's upvalue B to R[A] */
     OP_CLOSURE,     /* A B C: R[A] = closure(consts[B].fn), captures from R[C..] */

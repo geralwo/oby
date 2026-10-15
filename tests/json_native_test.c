@@ -1,41 +1,107 @@
-/*
- * Standalone test for the JSON natives (backed by vendor/json.h), through the
- * native registry. Built and run by `./compile.sh test` (every C file under
- * tests/ becomes its own binary and must exit 0).
- */
+/* The json natives, called directly through the registry. The natives take the
+   C-layout argument block, so the test builds the same structs the compiler
+   would. Built and run by `./compile.sh test`. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-
 #include "core/string.h"
 #include "native/native.h"
 
-static int failures = 0;
+static int fails = 0;
 
 static void check(const char *what, long long got, long long want) {
-    if (got != want) {
-        printf("  FAIL %s: got %lld, want %lld\n", what, got, want);
-        failures++;
-    } else {
-        printf("  ok   %s\n", what);
-    }
+    printf("%s: %s\n", what, got == want ? "ok" : "FAIL");
+    if (got != want) fails++;
 }
 
-static Value str_value(const char *text) {
-    return val_string(string_new_len(text, strlen(text)));
+static String *str_value(const char *text) {
+    return string_new_len(text, strlen(text));
 }
 
-static Value call1(int id, Value a) {
-    return native_call(id, &a, 1);
+/* The argument blocks, matching the registered signatures. */
+typedef struct { String *text; } parse_args;
+typedef struct { int64_t handle; } handle_args;
+typedef struct { int64_t handle; int32_t index; } index_args;
+typedef struct { int64_t handle; String *key; } get_args;
+typedef struct { int64_t handle; String *indent, *newline; } pretty_args;
+
+static int64_t parse_doc(int id, String *text) {
+    parse_args a = { text };
+    int64_t r = 0;
+    native_call(id, &a, &r);
+    return r;
 }
 
-static Value call2(int id, Value a, Value b) {
-    Value args[2] = { a, b };
-    return native_call(id, args, 2);
+static int32_t handle_int(int id, int64_t handle) {
+    handle_args a = { handle };
+    int32_t r = 0;
+    native_call(id, &a, &r);
+    return r;
 }
 
-/* The C string of a String value (the test's own strings are NUL-terminated). */
-static const char *text_of(Value v) {
-    return v.tag == VAL_STRING ? string_data(v.as.str) : "";
+static int64_t handle_i64(int id, int64_t handle) {
+    handle_args a = { handle };
+    int64_t r = 0;
+    native_call(id, &a, &r);
+    return r;
+}
+
+static double handle_f64(int id, int64_t handle) {
+    handle_args a = { handle };
+    double r = 0;
+    native_call(id, &a, &r);
+    return r;
+}
+
+static String *handle_str(int id, int64_t handle) {
+    handle_args a = { handle };
+    String *r = NULL;
+    native_call(id, &a, &r);
+    return r;
+}
+
+static void handle_void(int id, int64_t handle) {
+    handle_args a = { handle };
+    native_call(id, &a, NULL);
+}
+
+static String *index_str(int id, int64_t handle, int32_t index) {
+    index_args a = { handle, index };
+    String *r = NULL;
+    native_call(id, &a, &r);
+    return r;
+}
+
+static int64_t index_i64(int id, int64_t handle, int32_t index) {
+    index_args a = { handle, index };
+    int64_t r = 0;
+    native_call(id, &a, &r);
+    return r;
+}
+
+static int64_t get_i64(int id, int64_t handle, String *key) {
+    get_args a = { handle, key };
+    int64_t r = 0;
+    native_call(id, &a, &r);
+    return r;
+}
+
+static String *pretty_str(int id, int64_t handle) {
+    pretty_args a = { handle, NULL, NULL };
+    String *r = NULL;
+    native_call(id, &a, &r);
+    return r;
+}
+
+static String *error_str(int id) {
+    String *r = NULL;
+    native_call(id, NULL, &r);
+    return r;
+}
+
+/* The C string of a String (the test's own strings are NUL-terminated). */
+static const char *text_of(const String *s) {
+    return s ? string_data(s) : "";
 }
 
 int main(void) {
@@ -64,79 +130,78 @@ int main(void) {
           1);
 
     /* Every kind, an embedded NUL, a fractional and an out-of-range number. */
-    Value doc = call1(parse, str_value(
+    int64_t doc = parse_doc(parse, str_value(
         "{\"s\":\"a\\u0000b\",\"n\":1.9,\"big\":1e30,\"t\":true,\"nil\":null,"
         "\"xs\":[10,20]}"));
-    check("parse yields a document", doc.as.i != 0, 1);
-    check("kind is object", call1(kind, doc).as.i, 1);
-    check("len counts members", call1(len, doc).as.i, 6);
+    check("parse yields a document", doc != 0, 1);
+    check("kind is object", handle_int(kind, doc), 1);
+    check("len counts members", handle_int(len, doc), 6);
     check("key_at finds a member name",
-          (long long)(strcmp(text_of(call2(key_at, doc, val_int(1))), "n") == 0), 1);
+          strcmp(text_of(index_str(key_at, doc, 1)), "n") == 0, 1);
 
-    Value s = call2(get, doc, str_value("s"));
-    Value s_text = call1(as_string, s);
-    check("a string keeps its length", (long long)s_text.as.str->length, 3);
+    int64_t s = get_i64(get, doc, str_value("s"));
+    String *s_text = handle_str(as_string, s);
+    check("a string keeps its length", (long long)s_text->length, 3);
     check("... and its embedded NUL",
-          (long long)(memcmp(string_data(s_text.as.str), "a\0b", 3) == 0), 1);
+          memcmp(string_data(s_text), "a\0b", 3) == 0, 1);
     check("the writer escapes the NUL",
-          (long long)(strcmp(text_of(call1(minified, s)), "\"a\\u0000b\"") == 0), 1);
+          strcmp(text_of(handle_str(minified, s)), "\"a\\u0000b\"") == 0, 1);
 
-    check("as_int truncates", call1(as_int, call2(get, doc, str_value("n"))).as.i, 1);
+    check("as_int truncates", handle_i64(as_int, get_i64(get, doc, str_value("n"))), 1);
     check("an out-of-range number reads 0",
-          call1(as_int, call2(get, doc, str_value("big"))).as.i, 0);
-    double f = call1(as_float, call2(get, doc, str_value("n"))).as.f;
+          handle_i64(as_int, get_i64(get, doc, str_value("big"))), 0);
+    double f = handle_f64(as_float, get_i64(get, doc, str_value("n")));
     check("as_float reads the number", f > 1.89 && f < 1.91, 1);
     check("as_string of a number is its text",
-          (long long)(strcmp(text_of(call1(as_string,
-                                           call2(get, doc, str_value("big")))),
-                             "1e30") == 0),
+          strcmp(text_of(handle_str(as_string,
+                                    get_i64(get, doc, str_value("big")))),
+                 "1e30") == 0,
           1);
 
-    check("as_bool of true", call1(as_bool, call2(get, doc, str_value("t"))).as.i, 1);
-    check("as_bool of a string", call1(as_bool, call2(get, doc, str_value("s"))).as.i, 0);
+    check("as_bool of true", handle_int(as_bool, get_i64(get, doc, str_value("t"))), 1);
+    check("as_bool of a string", handle_int(as_bool, get_i64(get, doc, str_value("s"))), 0);
 
-    Value nil = call2(get, doc, str_value("nil"));
-    check("null is a real value", nil.as.i != 0, 1);
-    check("... of kind null", call1(kind, nil).as.i, 6);
-    Value missing = call2(get, doc, str_value("nope"));
-    check("a missing member is handle 0", missing.as.i, 0);
-    check("... of kind none", call1(kind, missing).as.i, 0);
+    int64_t nil = get_i64(get, doc, str_value("nil"));
+    check("null is a real value", nil != 0, 1);
+    check("... of kind null", handle_int(kind, nil), 6);
+    int64_t missing = get_i64(get, doc, str_value("nope"));
+    check("a missing member is handle 0", missing, 0);
+    check("... of kind none", handle_int(kind, missing), 0);
 
-    Value xs = call2(get, doc, str_value("xs"));
-    check("an array's element count", call1(len, xs).as.i, 2);
-    check("at reads an element", call1(as_int, call2(at, xs, val_int(1))).as.i, 20);
-    check("at out of range is handle 0", call2(at, xs, val_int(9)).as.i, 0);
-    Value xs_min = call1(minified, xs);
-    check("a value minifies",
-          (long long)(strcmp(text_of(xs_min), "[10,20]") == 0), 1);
-    check("... with an exact length", (long long)xs_min.as.str->length, 7);
-    Value xs_pretty = call1(pretty, xs);
+    int64_t xs = get_i64(get, doc, str_value("xs"));
+    check("an array's element count", handle_int(len, xs), 2);
+    check("at reads an element", handle_i64(as_int, index_i64(at, xs, 1)), 20);
+    check("at out of range is handle 0", index_i64(at, xs, 9), 0);
+    String *xs_min = handle_str(minified, xs);
+    check("a value minifies", strcmp(text_of(xs_min), "[10,20]") == 0, 1);
+    check("... with an exact length", (long long)xs_min->length, 7);
+    String *xs_pretty = pretty_str(pretty, xs);
     check("pretty output is multi-line",
-          (long long)(strchr(text_of(xs_pretty), '\n') != NULL), 1);
+          strchr(text_of(xs_pretty), '\n') != NULL, 1);
     check("... and carries no terminator",
-          (long long)(xs_pretty.as.str->length == strlen(text_of(xs_pretty))), 1);
+          (long long)(xs_pretty->length == strlen(text_of(xs_pretty))), 1);
 
     /* A failed parse: handle 0, and the error names the place. */
-    Value bad = call1(parse, str_value("{\"a\": [1, 2,]}"));
-    check("a trailing comma is refused", bad.as.i, 0);
-    Value message = native_call(error, NULL, 0);
+    int64_t bad = parse_doc(parse, str_value("{\"a\": [1, 2,]}"));
+    check("a trailing comma is refused", bad, 0);
+    String *message = error_str(error);
     check("the error names the byte",
-          (long long)(strstr(text_of(message), "byte ") != NULL), 1);
+          strstr(text_of(message), "byte ") != NULL, 1);
     printf("       parse error: %s\n", text_of(message));
 
-    call1(free_, doc);
-    call1(free_, val_int(0));
+    handle_void(free_, doc);
+    handle_void(free_, 0);
     printf("  ok   freeing a document and a handle-0 Json\n");
 
     /* A fresh successful parse clears the error. */
-    Value again = call1(parse, str_value("7"));
-    check("a scalar document parses", call1(as_int, again).as.i, 7);
-    check("a success clears the error",
-          (long long)(text_of(native_call(error, NULL, 0))[0] == '\0'), 1);
-    call1(free_, again);
+    int64_t again = parse_doc(parse, str_value("7"));
+    check("a scalar document parses", handle_i64(as_int, again), 7);
+    String *cleared = error_str(error);
+    check("a success clears the error", text_of(cleared)[0] == '\0', 1);
+    handle_void(free_, again);
 
-    if (failures) {
-        printf("%d failure(s)\n", failures);
+    if (fails) {
+        printf("%d failure(s)\n", fails);
         return 1;
     }
     printf("json natives ok\n");
