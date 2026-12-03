@@ -664,6 +664,7 @@ function _run_tests()
     if python3 tests/native_project_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
     if python3 tests/native_ffi_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
     if python3 tests/native_source_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
+    if python3 tests/raylib_inventory_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
     if python3 tests/large_struct_package_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
 	set -e
 	echo ":: $PASS passed, $FAIL failed"

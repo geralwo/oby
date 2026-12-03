@@ -2,6 +2,33 @@
 
 Status: planned; no implementation is included in this document.
 
+Implementation started after checkpoint commit `4e35a25`. The first inventory
+tool and its fixture tests now exist; the language/runtime phases below are
+still pending.
+
+### Progress: baseline and API inventory
+
+- Checkpoint `4e35a25` preserves the starting compiler/runtime, FactionWars, and
+  this plan. Baseline `bash compile.sh test`: **353 passed, 0 failed**.
+- `examples/raylib/inventory.py` inventories preprocessed header declarations,
+  native exports, existing binding names, layouts, and current type blockers
+  without loading the library. Reports contain input SHA-256 hashes.
+- The cached 6.2 header contains **619 functions**, **70 typedefs**, **21 enums**
+  with **305 members**, and **54 active macros**. All 619 function symbols exist
+  in the bundled FactionWars library; 28 have current native declarations.
+- Reachable blockers affect 24 functions for bool parameters/fields, 30 for inline
+  arrays, 37 for integer widths, 10 for callbacks, and 2 for C varargs. Categories
+  overlap; 535 functions have no identified type blocker. This does not assert
+  that all 535 already generate or that their ownership contracts are audited.
+- Fixture tests verify missing symbols, unknown bindings, alias layouts, nested
+  type blockers, enum values, macro categories, preprocessing configuration,
+  deterministic output, malformed-header failure, and absence of native loading.
+- After integrating the inventory regression test, `bash compile.sh test`:
+  **354 passed, 0 failed**. No core language or runtime implementation changed.
+- Generated inventory output stays under `build/raylib/`; recreate it with the
+  command in the raylib example README. ABI probes, game runtime baseline, full
+  binding generation, callbacks, packs, and threading remain outstanding.
+
 This consolidates the December 2026 design discussion. Sections marked **agreed**
 record user decisions. **Implementation defaults** are concrete proposals for
 carrying those decisions through the compiler and runtime; they are not claims

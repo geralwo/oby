@@ -97,6 +97,31 @@ header enum/macro constant generation remains separate work. This is a focused
 
 ## Verify and bundle
 
+To audit the full header independently of this demo's small binding, run this
+after preparation (or provide your own matching header and library):
+
+```sh
+python3 examples/raylib/inventory.py \
+  --header build/raylib/raylib.h \
+  --library examples/games/FactionWars/vendor/raylib/lib/libraylib.so.6.2.0 \
+  --binding examples/games/FactionWars/vendor/raylib/raylib.oby \
+  --output build/raylib/full-api-inventory.json
+```
+
+The header above is a cached research input. If it is absent, use
+`build/raylib/prebuilt/include/raylib.h` after normal preparation, or
+`build/raylib/raylib-02566453880e06bec97f5b8160fa6fe1e98397ca/src/raylib.h`
+after a source build. The library and binding arguments select the current
+FactionWars package; use the corresponding files from `examples/raylib/vendor/`
+to audit the demo instead.
+
+The inventory records input hashes, all public functions/typedefs/enums/macros,
+struct field offsets, missing exports, current native declarations, and known
+bindgen type blockers. Counts of blockers overlap. It parses the configured C
+header with libclang and inspects the dynamic symbol table with `nm`; it never
+loads raylib or opens a window. An exported symbol alone does not establish ABI
+compatibility, lifetime safety, or complete generator support.
+
 This opens three short-lived windows, checks source/raw-bytecode/bundled
 execution, runs the bundle from another directory, and leaves a screenshot under
 `build/raylib/verification/`:
