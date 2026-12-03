@@ -43,6 +43,7 @@ typedef struct {
     unsigned entry_depth;
     Function *program;
     Function *worker; /* non-null: isolated checked entry, no top-level execution */
+    bool worker_handoff; /* one-shot owned entry through VMWorkerTask */
     bool root_ran;
     BytecodeStorage *storage;
     VMError error;

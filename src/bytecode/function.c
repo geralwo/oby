@@ -87,19 +87,25 @@ bool function_concurrency_valid(const Function *f, size_t global_size) {
     if ((c->effects & ~CONCURRENCY_ALL_EFFECTS) ||
         c->effects != (c->body_effects | c->capture_effects) ||
         (c->result_transfer & ~CONCURRENCY_ALL_TRANSFER_REQUIREMENTS) || f->param_count < 0 ||
-        (f->param_count && !c->parameters) || (f->up_count && !c->captures) ||
+        (f->param_count && !c->parameters) || (f->up_count && (!c->captures || !f->up_off || !f->up_size)) ||
         (c->global_count && !c->globals)) return false;
     size_t offset = 0;
     for (int i = 0; i < f->param_count; i++) {
         FunctionParameter p = c->parameters[i];
         if (p.offset != offset || offset > f->parameter_bytes || p.size > f->parameter_bytes - offset ||
             (p.transfer & ~CONCURRENCY_ALL_TRANSFER_REQUIREMENTS) ||
-            (p.loans & ~CONCURRENCY_ALL_PARAMETER_EFFECTS)) return false;
+            (p.loans & ~CONCURRENCY_ALL_PARAMETER_EFFECTS) ||
+            (p.drop != DROP_NONE && (!p.transfer || !f->schema || p.drop >= f->schema->count))) return false;
         offset += p.size;
     }
     if (offset != f->parameter_bytes) return false;
-    for (size_t i = 0; i < f->up_count; i++)
-        if (c->captures[i].transfer & ~CONCURRENCY_ALL_TRANSFER_REQUIREMENTS) return false;
+    for (size_t i = 0; i < f->up_count; i++) {
+        if ((c->captures[i].transfer & ~CONCURRENCY_ALL_TRANSFER_REQUIREMENTS) ||
+            (c->captures[i].drop != DROP_NONE && (!c->captures[i].transfer || !f->schema || c->captures[i].drop >= f->schema->count)) ||
+            f->up_off[i] > f->up_total || f->up_size[i] > f->up_total - f->up_off[i]) return false;
+        for (size_t j = 0; j < i; j++)
+            if (f->up_off[i] < f->up_off[j] + f->up_size[j] && f->up_off[j] < f->up_off[i] + f->up_size[i]) return false;
+    }
     for (size_t i = 0; i < c->global_count; i++) {
         FunctionDependency d = c->globals[i];
         if (!d.function || d.offset > UINT32_MAX || d.offset > global_size || sizeof(void *) > global_size - d.offset) return false;

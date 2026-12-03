@@ -4,6 +4,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include "vm/vm.h"
+#include "vm/worker_internal.h"
 #include "bytecode/program.h"
 #include "bytecode/opcode.h"
 #include "bytecode/opcode_names.h"
@@ -339,6 +340,7 @@ bool vm_close(VM *vm) {
     vm->storage = NULL;
     vm->program = NULL;
     vm->worker = NULL;
+    vm->worker_handoff = false;
     vm->root_ran = false;
     runtime_context_dispose(&vm->runtime); /* release any storage debug poison */
     runtime_context_exchange(previous);
@@ -1736,22 +1738,45 @@ static bool worker_function(Array *functions, Function *fn) {
 /* Collect and validate before changing any VM state. No top-level instruction
    or native resolver runs. Constants are included conservatively, even if a
    nested function is constructed without being called on a particular path. */
-static const char *worker_plan(Function *program, Function *worker, Array *functions, Array *globals) {
+static bool handoff_layout(const Function *fn, uint32_t transfer, size_t size, uint32_t drop) {
+    return !transfer ? drop == DROP_NONE : transfer == CONCURRENCY_TRANSFER_OWNED &&
+        size == sizeof(void *) && fn->schema && drop < fn->schema->count;
+}
+static const char *worker_plan(Function *program, Function *worker, Array *functions, Array *globals, bool handoff) {
     if (!program || !program->storage || !worker || worker == program ||
         !bytecode_storage_contains(program->storage, worker)) return "worker requires a retained matching artifact";
-    if (worker->up_count || worker->concurrency.result_transfer || worker->result_drop != DROP_NONE)
+    if (!handoff && (worker->up_count || worker->concurrency.result_transfer || worker->result_drop != DROP_NONE))
         return "worker captures/results need a runtime ownership handoff";
     if (!worker->concurrency.checked || !function_concurrency_valid(worker, bytecode_storage_global_size(program->storage)))
         return "worker has invalid concurrency metadata";
     for (int i = 0; i < worker->param_count; i++)
-        if (worker->concurrency.parameters[i].transfer || worker->concurrency.parameters[i].moves)
+        if (!handoff && (worker->concurrency.parameters[i].transfer || worker->concurrency.parameters[i].moves))
             return "worker inputs need a runtime ownership handoff";
+    if (handoff) {
+        if (!handoff_layout(worker, worker->concurrency.result_transfer, worker->result_bytes, worker->result_drop))
+            return "worker result needs a concrete owned or inline layout";
+        for (int i = 0; i < worker->param_count; i++) {
+            FunctionParameter p = worker->concurrency.parameters[i];
+            if (!handoff_layout(worker, p.transfer, p.size, p.drop)) return "worker input needs a concrete owned or inline layout";
+        }
+        for (size_t i = 0; i < worker->up_count; i++) {
+            FunctionCapture c = worker->concurrency.captures[i];
+            if (!worker->up_off || !worker->up_size || worker->up_off[i] > worker->up_total ||
+                worker->up_size[i] > worker->up_total - worker->up_off[i] ||
+                !handoff_layout(worker, c.transfer, worker->up_size[i], c.drop))
+                return "worker capture needs a concrete owned or inline layout";
+        }
+    }
     if (!worker_function(functions, worker)) return "out of memory validating worker contracts";
     for (size_t i = 0; i < array_length(functions); i++) {
         Function *fn = *(Function **)array_get(functions, i);
-        if (!bytecode_storage_contains(program->storage, fn) || !fn->code_len ||
+        if (!bytecode_storage_contains(program->storage, fn) || !fn->code_len || fn->frame_size > 65536 ||
+            fn->parameter_bytes > fn->frame_size || fn->result_bytes > fn->frame_size ||
             !function_concurrency_valid(fn, bytecode_storage_global_size(program->storage)) ||
-            !fn->concurrency.checked || fn->concurrency.effects || fn->concurrency.calls_native)
+            !fn->concurrency.checked ||
+            (handoff && fn == worker ? fn->concurrency.body_effects |
+                (fn->concurrency.capture_effects & ~(CONCURRENCY_BORROWED_CAPTURE | CONCURRENCY_OWNERSHIP_REVIEW)) :
+                fn->concurrency.effects) || fn->concurrency.calls_native)
             return "worker reaches unverified concurrency or native contracts";
         if (!bytecode_validate(fn->code, fn->code_len)) return "worker bytecode validation failed (invalid code or out of memory)";
         for (size_t j = 0; j < fn->concurrency.global_count; j++) {
@@ -1788,7 +1813,7 @@ static const char *worker_plan(Function *program, Function *worker, Array *funct
     return NULL;
 }
 
-int vm_prepare_worker(VM *vm, Function *program, Function *worker, VMError *error) {
+static int prepare_worker(VM *vm, Function *program, Function *worker, VMError *error, bool handoff) {
     if (!enter_vm(vm, false)) return entry_rejected(error, "VM is busy on an active invocation");
     vm->entry_depth++;
     memset(&vm->error, 0, sizeof vm->error);
@@ -1797,7 +1822,7 @@ int vm_prepare_worker(VM *vm, Function *program, Function *worker, VMError *erro
     Array *functions = array_new(sizeof(Function *)), *globals = array_new(sizeof(FunctionDependency));
     const char *reason = vm->program ? "worker preparation requires an unused VM" :
         !functions || !globals ? "out of memory validating worker contracts" :
-        worker_plan(program, worker, functions, globals);
+        worker_plan(program, worker, functions, globals, handoff);
     int status = 1;
     if (reason) vm_error(vm, "%s", reason);
     else {
@@ -1809,6 +1834,7 @@ int vm_prepare_worker(VM *vm, Function *program, Function *worker, VMError *erro
                 memcpy(vm->globals + d.offset, &d.function, sizeof d.function);
             }
             vm->worker = worker;
+            vm->worker_handoff = handoff;
         }
     }
     array_destroy(functions); array_destroy(globals);
@@ -1875,7 +1901,8 @@ int vm_run(VM *vm, Function *program) {
 }
 
 static int call_vm(VM *vm, Obj *callable, const void *arguments, size_t argument_bytes,
-                   void *result, size_t result_capacity, VMError *error, bool worker_entry) {
+                   void *result, size_t result_capacity, VMError *error, bool worker_entry, bool handoff, bool *entered) {
+    if (entered) *entered = false;
     if (!enter_vm(vm, true)) return entry_rejected(error, "VM is busy on another thread");
     unsigned previous_depth = vm->entry_depth++;
     VMError failure = {0}, *previous_error = vm->active_error;
@@ -1884,10 +1911,11 @@ static int call_vm(VM *vm, Obj *callable, const void *arguments, size_t argument
     runtime_context_init(&context);
     RuntimeContext *previous_context = runtime_context_exchange(&context);
     int stop = vm->frame_count, status = 1;
-    if (worker_entry) callable = (Obj *)vm->worker;
+    if (worker_entry && !handoff) callable = (Obj *)vm->worker;
     Closure *closure = callable && callable->kind == OBJ_CLOSURE ? (Closure *)callable : NULL;
     Function *fn = closure ? closure->fn : callable && callable->kind == OBJ_FUNC ? (Function *)callable : NULL;
-    if (worker_entry != (vm->worker != NULL)) {
+    if (worker_entry != (vm->worker != NULL) || (worker_entry && handoff != vm->worker_handoff) ||
+        (handoff && fn != vm->worker)) {
         vm_error(vm, "worker VM requires checked worker entry"); goto done;
     }
     if (!vm->program) { vm_error(vm, "VM must be prepared before invoking a callable"); goto done; }
@@ -1920,6 +1948,7 @@ static int call_vm(VM *vm, Obj *callable, const void *arguments, size_t argument
     memset(vm->stack + base, 0, fn->frame_size);
     if (argument_bytes) memmove(vm->stack + base, arguments, argument_bytes);
     vm->frames[vm->frame_count++] = (Frame){.fn = fn, .closure = closure, .base = base};
+    if (entered) *entered = true;
     ExecutionBoundary boundary = {stop, result, result_capacity, true};
     status = vm_execute(vm, &boundary);
     if (status) {
@@ -1941,9 +1970,19 @@ const VMError *vm_last_error(const VM *vm) { return &vm->error; }
 
 int vm_call(VM *vm, Obj *callable, const void *arguments, size_t argument_bytes,
              void *result, size_t result_capacity, VMError *error) {
-    return call_vm(vm, callable, arguments, argument_bytes, result, result_capacity, error, false);
+    return call_vm(vm, callable, arguments, argument_bytes, result, result_capacity, error, false, false, NULL);
 }
 int vm_call_worker(VM *vm, const void *arguments, size_t argument_bytes,
                    void *result, size_t result_capacity, VMError *error) {
-    return call_vm(vm, NULL, arguments, argument_bytes, result, result_capacity, error, true);
+    return call_vm(vm, NULL, arguments, argument_bytes, result, result_capacity, error, true, false, NULL);
+}
+int vm_prepare_worker(VM *vm, Function *program, Function *worker, VMError *error) {
+    return prepare_worker(vm, program, worker, error, false);
+}
+int vm_prepare_handoff(VM *vm, Function *program, Function *worker, VMError *error) {
+    return prepare_worker(vm, program, worker, error, true);
+}
+int vm_call_handoff(VM *vm, Obj *callable, const void *arguments, size_t argument_bytes,
+                    void *result, size_t result_capacity, bool *entered, VMError *error) {
+    return call_vm(vm, callable, arguments, argument_bytes, result, result_capacity, error, true, true, entered);
 }

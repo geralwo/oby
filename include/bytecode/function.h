@@ -23,10 +23,10 @@ typedef struct Function Function;
 typedef struct BytecodeStorage BytecodeStorage;
 
 typedef struct {
-    uint32_t offset, size, transfer, loans;
+    uint32_t offset, size, transfer, loans, drop;
     bool moves;
 } FunctionParameter;
-typedef struct { uint32_t transfer; bool moves; } FunctionCapture;
+typedef struct { uint32_t transfer, drop; bool moves; } FunctionCapture;
 typedef struct { size_t offset; Function *function; } FunctionDependency;
 /* Artifact-owned compiler facts. These describe behavior and layouts, never a
    live value's ownership or a native implementation's lifetime contract. */

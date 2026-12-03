@@ -39,8 +39,8 @@
  *       end, type, parameter marker)
  *    6 u32: concurrency checked/native flags, total/body/capture effects,
  *       result transfer shape, immutable global dependency count
- *    when checked: param_count * 5 u32 (offset, size, shape, loans, moves),
- *       up_count * 2 u32 (shape, moves), dependency_count * 2 u32 (slot, function)
+ *    when checked: param_count * 6 u32 (offset, size, shape, loans, moves, drop),
+ *       up_count * 3 u32 (shape, moves, drop), dependency_count * 2 u32 (slot, function)
  * Shared destruction schema: named type records, field layouts, global drop table.
  * Native imports: count, name, nullable ABI signature, declaration flags.
  *
@@ -49,7 +49,7 @@
  */
 
 #define IMAGE_MAGIC "OBYIMAGE"
-#define IMAGE_VERSION 24u
+#define IMAGE_VERSION 25u
 #define IMAGE_HEADER_SIZE 36
 
 _Static_assert(sizeof(IMAGE_MAGIC) - 1 == 8, "image magic must be 8 bytes");
@@ -101,7 +101,7 @@ static bool function_size(const Function *fn, size_t *size) {
        parameter/capture records and immutable global function references. */
     total += 24;
     if (fn->concurrency.checked)
-        total += (size_t)fn->param_count * 20 + fn->up_count * 8 + fn->concurrency.global_count * 8;
+        total += (size_t)fn->param_count * 24 + fn->up_count * 12 + fn->concurrency.global_count * 8;
     *size = total;
     return true;
 }
@@ -340,10 +340,12 @@ unsigned char *image_write(Function *const *functions, size_t count,
                 put_u32(buf + off, p.transfer); off += 4;
                 put_u32(buf + off, p.loans); off += 4;
                 put_u32(buf + off, p.moves); off += 4;
+                put_u32(buf + off, p.drop); off += 4;
             }
             for (size_t k = 0; k < fn->up_count; k++) {
                 put_u32(buf + off, c->captures[k].transfer); off += 4;
                 put_u32(buf + off, c->captures[k].moves); off += 4;
+                put_u32(buf + off, c->captures[k].drop); off += 4;
             }
             for (size_t k = 0; k < c->global_count; k++) {
                 uint32_t target;
@@ -588,22 +590,22 @@ static bool load_function(Reader *r, Function *fn, uint32_t function_index,
         !rd_u32(r, &c->result_transfer) || !rd_u32(r, &globals)) return false;
     c->checked = (flags & 1) != 0; c->calls_native = (flags & 2) != 0;
     if (!c->checked) return !flags && !c->effects && !c->body_effects && !c->capture_effects && !c->result_transfer && !globals;
-    if ((size_t)param_count > (r->len - r->off) / 20) return false;
+    if ((size_t)param_count > (r->len - r->off) / 24) return false;
     c->parameters = param_count ? calloc(param_count, sizeof *c->parameters) : NULL;
     if (param_count && !c->parameters) return false;
     for (size_t i = 0; i < param_count; i++) {
         FunctionParameter *p = &c->parameters[i];
         uint32_t moves;
         if (!rd_u32(r, &p->offset) || !rd_u32(r, &p->size) || !rd_u32(r, &p->transfer) ||
-            !rd_u32(r, &p->loans) || !rd_u32(r, &moves) || moves > 1) return false;
+            !rd_u32(r, &p->loans) || !rd_u32(r, &moves) || moves > 1 || !rd_u32(r, &p->drop)) return false;
         p->moves = moves != 0;
     }
-    if ((size_t)up_count > (r->len - r->off) / 8) return false;
+    if ((size_t)up_count > (r->len - r->off) / 12) return false;
     c->captures = up_count ? calloc(up_count, sizeof *c->captures) : NULL;
     if (up_count && !c->captures) return false;
     for (size_t i = 0; i < up_count; i++) {
         uint32_t moves;
-        if (!rd_u32(r, &c->captures[i].transfer) || !rd_u32(r, &moves) || moves > 1) return false;
+        if (!rd_u32(r, &c->captures[i].transfer) || !rd_u32(r, &moves) || moves > 1 || !rd_u32(r, &c->captures[i].drop)) return false;
         c->captures[i].moves = moves != 0;
     }
     if ((size_t)globals > (r->len - r->off) / 8) return false;

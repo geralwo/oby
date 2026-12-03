@@ -123,6 +123,8 @@ int main(void) {
     check("type Row = int[]\ntype Loan = ref<Row>\naccept := (move int[] values) {}", "",
         "Loan[] loans = []\nvalues := [1]\nloans.push(values)\naccept(move values)", "unproven construction");
     const char *job = "type Job = () -> int\naccept := (move Job worker) {}";
+    check("type Base = {}\ntype Derived extends Base = { values := [1] }\naccept := (Base value) {}", "",
+        "Derived value = {}\naccept(value)", "concrete destruction type");
     check(job, "", "worker := () -> int { return 1 }\naccept(worker)", NULL);
     check(job, "", "number := 4\nworker := () -> int { return number }\naccept(move worker)", NULL);
     check(job, "", "values := [1]\nworker := () [move values] -> int { return values.length }\naccept(move worker)", NULL);

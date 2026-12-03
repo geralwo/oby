@@ -5,6 +5,8 @@
 #include <string.h>
 #include "bytecode/program.h"
 #include "vm/vm.h"
+#include "vm/worker.h"
+#include "core/array.h"
 
 void *__real_malloc(size_t size);
 void *__real_calloc(size_t count, size_t size);
@@ -17,8 +19,8 @@ void *__wrap_calloc(size_t count, size_t size) { return fails() ? NULL : __real_
 void *__wrap_realloc(void *pointer, size_t size) { return fails() ? NULL : __real_realloc(pointer, size); }
 
 int main(void) {
-    Function *entry = function_new("entry"), *worker = function_new("worker"), *helper = function_new("helper");
-    assert(entry && worker && helper);
+    Function *entry = function_new("entry"), *worker = function_new("worker"), *helper = function_new("helper"), *owned = function_new("owned");
+    assert(entry && worker && helper && owned);
     function_emit(entry, INSTR_ABC(OP_HALT, 0, 0, 0));
     function_emit(worker, INSTR_ABXN(OP_GETGLOBAL, 0, 0, sizeof(void *)));
     function_emit(worker, INSTR_ABC(OP_HALT, 0, 0, 0));
@@ -30,9 +32,19 @@ int main(void) {
     worker->concurrency.globals[0] = (FunctionDependency){0, helper};
     worker->concurrency.global_count = 1;
     DropSchema *schema = drop_schema_new();
-    entry->schema = worker->schema = helper->schema = schema;
-    Function *functions[] = {entry, worker, helper};
-    BytecodeStorage *storage = bytecode_storage_create(functions, 3, sizeof(void *), schema, NULL);
+    uint32_t array_drop = drop_schema_add(schema, OBJ_ARRAY);
+    assert(array_drop != DROP_NONE);
+    schema->types[array_drop].stride = sizeof(int32_t);
+    owned->schema = entry->schema = worker->schema = helper->schema = schema;
+    owned->concurrency.checked = true;
+    owned->param_count = 1; owned->parameter_bytes = owned->frame_size = sizeof(void *);
+    owned->concurrency.parameters = calloc(1, sizeof(FunctionParameter));
+    assert(owned->concurrency.parameters);
+    owned->concurrency.parameters[0] = (FunctionParameter){0, sizeof(void *), CONCURRENCY_TRANSFER_OWNED,
+        CONCURRENCY_PARAMETER_READ, array_drop, false};
+    function_emit(owned, INSTR_ABC(OP_HALT, 0, 0, 0));
+    Function *functions[] = {entry, worker, helper, owned};
+    BytecodeStorage *storage = bytecode_storage_create(functions, 4, sizeof(void *), schema, NULL);
     assert(storage);
     VM vm;
     VMError error;
@@ -62,7 +74,44 @@ int main(void) {
         assert(seeded == helper && vm_close(&vm));
     }
     assert(rejected >= 4);
+    int32_t number = 42;
+    Array *array = array_new(sizeof number);
+    assert(array && !array_push(array, &number));
+    void *inputs[] = {&array};
+    Obj *callable = (Obj *)owned;
+    tracking = true; allocations = 0;
+    VMWorkerTask *task = vm_worker_task_create(entry, &callable, inputs, 1, &error);
+    tracking = false;
+    size_t transaction_allocations = allocations;
+    assert(task && !array && vm_worker_task_close(task));
+    size_t rolled_back = 0;
+    for (size_t i = 0; i < transaction_allocations; i++) {
+        array = array_new(sizeof number);
+        assert(array && !array_push(array, &number));
+        Array *original = array;
+        tracking = true; allocations = 0; refuse = i;
+        task = vm_worker_task_create(entry, &callable, inputs, 1, &error);
+        tracking = false; refuse = SIZE_MAX;
+        if (!task) {
+            rolled_back++;
+            assert(error.message[0] && array == original && *(int32_t *)array->buffer == 42 && callable == (Obj *)owned);
+            task = vm_worker_task_create(entry, &callable, inputs, 1, &error);
+        }
+        assert(task && !array && vm_worker_task_close(task));
+    }
+    assert(rolled_back >= 8);
+    /* Entry rejection after commit still belongs to the task, even for a move
+       parameter: ownership has not yet reached an executing VM frame. */
+    array = array_new(sizeof number);
+    assert(array && !array_push(array, &number));
+    owned->concurrency.parameters[0].moves = true;
+    task = vm_worker_task_create(entry, &callable, inputs, 1, &error);
+    assert(task && !array);
+    owned->frame_size = 70000;
+    assert(vm_worker_task_run(task, &error));
+    owned->frame_size = sizeof(void *);
+    assert(!vm_worker_task_take_result(task) && vm_worker_task_close(task));
     bytecode_storage_release(storage);
-    puts("worker admission allocation failures preserve VM state and permit a clean retry");
+    puts("worker admission and ownership transaction allocation failures preserve sources and permit a clean retry");
     return 0;
 }

@@ -60,6 +60,15 @@ bool bytecode_storage_contains(const BytecodeStorage *storage, const Function *f
 }
 
 size_t bytecode_storage_global_size(const BytecodeStorage *storage) { return storage ? storage->global_size : 0; }
+bool bytecode_storage_owns_constant(const BytecodeStorage *storage, const Obj *value) {
+    if (!storage || !value) return false;
+    for (size_t i = 0; i < storage->count; i++)
+        for (size_t j = 0; j < storage->functions[i]->const_count; j++) {
+            Const c = storage->functions[i]->consts[j];
+            if (c.kind == CONST_STRING && (Obj *)c.as.str == value) return true;
+        }
+    return false;
+}
 
 void bytecode_program_free(BytecodeProgram *p) {
     if (!p) return;

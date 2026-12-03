@@ -2141,12 +2141,13 @@ static Function *gen_function(Codegen *cg, ASTNode *func, const char *name) {
                 size_t size = type_size(func->type->params[i]);
                 contract->parameters[i] = (FunctionParameter){(uint32_t)offset, (uint32_t)size,
                     concurrency_transfer_requirements(func->type->params[i]),
-                    concurrency_parameter_effects(cg->sema, func, i), type_param_moves(func->type, i)};
+                    concurrency_parameter_effects(cg->sema, func, i), drop_type(cg, func->type->params[i]), type_param_moves(func->type, i)};
                 offset += size;
             }
             for (size_t i = 0; i < captures; i++) {
                 Symbol *symbol = *(Symbol **)array_get(func->sema.upvalues, i);
                 contract->captures[i].transfer = concurrency_transfer_requirements(symbol->type);
+                contract->captures[i].drop = drop_type(cg, symbol->type);
                 for (size_t j = 0; j < array_length(func->as.func.move_captures); j++)
                     if ((*(ASTNode **)array_get(func->as.func.move_captures, j))->sym == symbol)
                         contract->captures[i].moves = true;

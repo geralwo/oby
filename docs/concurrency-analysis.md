@@ -163,10 +163,11 @@ return rules still apply to managed results.
 
 ## Artifact contracts and isolated worker entry
 
-Image format **24** owns copies of concrete function effects, separate body and
+Image format **25** owns copies of concrete function effects, separate body and
 capture requirements, native-call reachability, parameter offsets/sizes, move
-modes, transfer shapes and inferred loan summaries. Capture records preserve
-their transfer shapes and move modes. Stable, capture-free global function
+modes, transfer shapes, destruction indices and inferred loan summaries. Capture
+records preserve their transfer shapes, move modes and destruction indices.
+Stable, capture-free global function
 dependencies carry slot offsets and artifact function references. Loading
 validates flag masks, concrete parameter layouts and dependency references;
 older images require recompilation. Native reviews, live values and successful
@@ -189,9 +190,61 @@ VM cannot enter through `vm_call_worker`. Separate prepared worker VMs can run o
 different host pthreads, and an idle worker VM may migrate with host coordination.
 The immutable artifact and its contract tables may be read concurrently.
 
-This is a restricted host entry API, not language `Thread::spawn`. Managed inputs,
-all published closure environments, owned results and native calls remain
-rejected until runtime ownership handoff, publication and native contract
-validation are connected. Internal worker code may allocate private values under
-ordinary cleanup rules. Contract validation trusts compiler-produced artifacts;
-it does not make arbitrary bytecode memory accesses safe.
+This entry API remains restricted to inline inputs/results. The owned task API
+below supplies a separate one-shot handoff. Internal worker code may allocate
+private values under ordinary cleanup rules. Contract validation trusts
+compiler-produced artifacts; it does not make arbitrary bytecode memory accesses safe.
+
+## Owned worker tasks
+
+`vm/worker.h` provides a trusted compiler/host transaction. A compiler integration
+must first run the scoped source transfer proof. A host must supply correctly
+typed, exclusively owned graphs with no external aliases; the runtime cannot
+discover arbitrary aliases in the parent. There is no Oby annotation or public
+language spawn endpoint that waives these conditions.
+The stored type must preserve the concrete destructor: a borrowed base-class
+view cannot replace a derived owner. The source transfer proof rejects that
+erasure even when the worker parameter itself is non-owning.
+
+`vm_worker_task_create(program, &callable, input_slots, count, error)` validates
+the worker body/dependencies, stages raw parameter bytes and a result buffer,
+pins the artifact, and validates the input/environment graphs. Each slot points
+to the concrete Oby value, including unaligned byte layouts. Supported managed
+values occupy one pointer and have concrete destruction metadata. Borrowed,
+erased and nested callable shapes remain rejected. Graph checks reject duplicate
+or overlapping mutable allocations, cycles, arena/scratch storage and borrowed
+buffer views. Immutable String constants must belong to the retained artifact.
+Managed captures require explicit moves, except pinned immutable constants;
+inline captures are copied within the consumed environment. Transitive helper
+capture requirements remain body effects and cannot be discharged by proving
+only the root environment.
+
+All fallible staging finishes before commit. Failure leaves every source slot
+unchanged. Success clears managed input slots and the closure owner slot;
+immutable Function code and inline values are copied. The task then owns all
+committed values. Publish the task pointer with normal host synchronization
+(for example, `pthread_create`), and coordinate its pointer lifetime. This API
+does not launch a thread or make OS thread creation part of the transaction.
+
+`vm_worker_task_run` admits exactly one execution. Before VM entry the task owns
+every input; after accepted entry, move-mode parameters belong to the VM's
+ordinary cleanup/unwind machinery. The task retains borrowed-mode parameters
+for the call and destroys them afterwards. Moved closure fields are cleaned up
+from their current slots, so captures extracted into an owned return are not
+destroyed twice. Entry rejection, cancellation before running and execution
+errors release the appropriate owners. `vm_worker_task_close` rejects active
+execution; closing a ready task cancels its committed work and destroys inputs.
+
+A successful run exposes a `VMWorkerResult` through
+`vm_worker_task_take_result` exactly once. `vm_worker_result_data` borrows the
+concrete result bytes; `vm_worker_result_release` destroys an owned value and
+releases its retained artifact. The result remains valid after the task,
+frontend, program/image wrapper and other VMs are disposed. Leaving a result
+untaken makes task close destroy it. Ordinary compiler return ownership rules
+apply; native/raw-reference effects remain rejected.
+
+The language `Thread::spawn`/join endpoint still needs to connect source proofs
+to emitted owner-slot disarming, OS launch/failure handling, and result adoption.
+Thread/Shared handles, cancellation tokens and native lifetime/affinity reviews
+remain later steps. The private handoff VM entry in `worker_internal.h` is for
+the committed task implementation, not a bypass for host/source proof obligations.

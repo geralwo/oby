@@ -205,6 +205,12 @@ static void handoff(Proof *proof, ASTNode *node, size_t id) {
     if (!shape) return; /* copies carry no aliases into the worker */
     shape |= concurrency_transfer_requirements(node->type);
     if (shape & CONCURRENCY_TRANSFER_BORROWED) { fail(proof, node, "borrowed references cannot cross this transfer boundary"); return; }
+    /* A borrowed worker parameter still needs its concrete owner destroyed by
+       the packet. Its ordinary non-owning conversion must not erase that type. */
+    const Type *actual = source(node)->type;
+    if (storage_type->kind == TYPE_OBJ && actual && actual->kind == TYPE_OBJ && actual != storage_type) {
+        fail(proof, node, "transfer cannot erase its concrete destruction type"); return;
+    }
     bool callable = storage_type->kind == TYPE_FUNC && node->type && node->type->kind == TYPE_FUNC;
     if ((shape & CONCURRENCY_TRANSFER_UNKNOWN) || ((shape & CONCURRENCY_TRANSFER_CALLABLE) && !callable)) {
         fail(proof, node, "value requires a concrete graph/callable transfer proof"); return;

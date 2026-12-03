@@ -18,6 +18,7 @@ BytecodeStorage *bytecode_storage_create(Function *const *functions, size_t coun
 BytecodeStorage *bytecode_storage_retain(BytecodeStorage *storage);
 void bytecode_storage_release(BytecodeStorage *storage);
 bool bytecode_storage_contains(const BytecodeStorage *storage, const Function *function);
+bool bytecode_storage_owns_constant(const BytecodeStorage *storage, const Obj *value);
 size_t bytecode_storage_global_size(const BytecodeStorage *storage);
 void bytecode_program_free(BytecodeProgram *program);
 #endif

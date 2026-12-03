@@ -16,7 +16,7 @@ static Function *find(Function *const *functions, size_t count, const char *name
         if (functions[i]->name && !strcmp(functions[i]->name, name)) return functions[i];
     abort();
 }
-/* Format 24: locate the contract block independently of the loader, so malformed
+/* Format 25: locate the contract block independently of the loader, so malformed
    records exercise reader validation rather than only writer refusals. */
 static size_t contract_at(Function *const *functions, size_t index) {
     size_t off = 36;
@@ -30,7 +30,7 @@ static size_t contract_at(Function *const *functions, size_t index) {
         off += 32 + f->up_count * 8 + 8 + f->cleanup_count * 24;
         if (i == index) return off;
         off += 24;
-        if (f->concurrency.checked) off += (size_t)f->param_count * 20 + f->up_count * 8 + f->concurrency.global_count * 8;
+        if (f->concurrency.checked) off += (size_t)f->param_count * 24 + f->up_count * 12 + f->concurrency.global_count * 8;
     }
     abort();
 }
@@ -88,10 +88,10 @@ int main(void) {
     while (functions[worker_index] != worker) worker_index++;
     size_t off = contract_at(functions, worker_index);
     const size_t corrupt[] = {off, off + 4, off + 16, off + 24, off + 24 + 8, off + 24 + 12, off + 24 + 16,
-        off + 24 + 40, off + 24 + 40 + 4};
+        off + 24 + 48, off + 24 + 48 + 4, off + 24 + 20};
     for (size_t i = 0; i < sizeof corrupt / sizeof *corrupt; i++) {
         unsigned char *copy = malloc(size);
-        memcpy(copy, bytes, size); put_u32(copy + corrupt[i], UINT32_MAX);
+        memcpy(copy, bytes, size); put_u32(copy + corrupt[i], i + 1 == sizeof corrupt / sizeof *corrupt ? UINT32_MAX - 1 : UINT32_MAX);
         Image invalid;
         assert(!image_load(copy, size, &invalid));
         free(copy);

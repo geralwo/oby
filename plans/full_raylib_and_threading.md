@@ -2,7 +2,8 @@
 
 Status: implementation in progress; inventory, typed parameter packs, and the
 runtime-context/callable-entry foundation, compiler concurrency summaries, and
-scoped helper/capture proofs and initial isolated host worker entry are implemented.
+scoped helper/capture proofs, isolated host worker entry and runtime owned tasks
+are implemented.
 
 Implementation started after checkpoint commit `4e35a25`. API inventory work is
 in `d7e7c91`; typed parameter packs are implemented as described below. Threading,
@@ -232,6 +233,34 @@ additional C ABI support, and full raylib generation remain pending.
   malformed flags/layouts/dependencies, partial loader allocation failures,
   moved capture records, frontend/wrapper disposal, recursive dependencies,
   rejected ordinary worker-VM entry and calls from separate host pthreads.
+
+### Progress: runtime ownership transactions
+
+- Image format **25** adds concrete parameter/capture destruction indices.
+  Added a one-shot `VMWorkerTask` host/compiler transaction for managed argument
+  graphs, moved closure environments and independently owned result handles.
+- Creation validates and allocates before clearing source owner slots. Failure
+  preserves every source. Runtime graph checks reject overlapping mutable roots
+  and buffers, cycles, borrowed views, arena/scratch storage, unsupported shapes
+  and foreign constants; source proofs/host exclusivity remain mandatory for
+  parent aliases that the runtime cannot discover.
+- Queued tasks own committed inputs, retain borrowed-mode parameters through
+  execution, and hand move parameters to ordinary VM cleanup only after accepted
+  entry. Cancellation, entry rejection and execution failure clean up the correct
+  owners. Moved captures extracted into results are not destroyed twice.
+- Successful result handles pin artifact/schema storage independently of task,
+  frontend and wrapper lifetimes. Task execution/result take are one-shot and
+  active tasks reject close. OS thread publication still requires host coordination.
+- Native/raw-reference effects, borrowed/unknown/callable value shapes and
+  unverified helper captures remain blocked. Next: connect source proofs to
+  emitted owner disarming, pthread launch/failure handling and result adoption
+  for language Thread spawn/join. Shared and native lifetime contracts remain pending.
+- Source proofs preserve concrete object destruction types even through borrowed
+  worker parameters; an ordinary base-view conversion cannot erase a derived owner.
+- Validation: **372 passed, 0 failed**. Focused ASan/UBSan with leak detection
+  and TSan cover task ownership, moved captures, rollback/allocation failures,
+  cleanup before and after VM entry, loaded images, unaligned slots, retained
+  results and runtime foundation tests. Frontend and VM archives build independently.
 
 ### Progress: baseline and API inventory
 
