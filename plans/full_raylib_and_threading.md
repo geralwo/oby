@@ -624,8 +624,11 @@ native declarations without concurrency contracts are not implicitly thread-safe
 - Add exact native scalar support needed by the header, especially unsigned
   16-bit mesh indices and C bool parameters/fields. The user selected one native
   Oby `bool` type compatible with C bool, with no separate C-only boolean type.
-  `byte` remains unsigned 8-bit. Narrow numeric types needed by the header are
-  `uint16`, `int16` and `int8`.
+  `byte` remains unsigned 8-bit. The next concrete missing width in this header
+  is `Mesh.indices`: C `unsigned short`. A general `uint16` with existing integer
+  conversion rules is proposed; user confirmation is pending. Additional narrow
+  types are not implied prerequisites and need their own demonstrated use and
+  language decision before implementation.
 - Native `bool` has false/true values and canonical 0/1 storage. On the pinned
   Linux x86-64 target its size/alignment and parameter/result/field ABI must
   match C `_Bool`, verified against compiled C fixtures. Bindgen maps C bool to
