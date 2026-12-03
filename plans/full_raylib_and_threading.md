@@ -587,14 +587,17 @@ native declarations without concurrency contracts are not implicitly thread-safe
 ### Scalars, layouts, pointers, and constants
 
 - Add exact native scalar support needed by the header, especially unsigned
-  16-bit mesh indices and one-byte C bool parameters/fields. Implementation
-  default: `uint16`, `int16`, and `int8` numeric types plus a distinct `cbool`
-  scalar. `byte` remains unsigned 8-bit. This avoids silently assigning C bool
-  normalization semantics to every byte.
-- `cbool(value)` canonicalizes truth to 0/1; C bool loads/results normalize;
-  stores and arguments use the true one-byte ABI. Preserve truth tests and
-  existing game calls, providing compatibility wrappers where a byte result
-  signature must remain usable. This is not a general language bool redesign.
+  16-bit mesh indices and C bool parameters/fields. The user selected one native
+  Oby `bool` type compatible with C bool, with no separate C-only boolean type.
+  `byte` remains unsigned 8-bit. Narrow numeric types needed by the header are
+  `uint16`, `int16` and `int8`.
+- Native `bool` has false/true values and canonical 0/1 storage. On the pinned
+  Linux x86-64 target its size/alignment and parameter/result/field ABI must
+  match C `_Bool`, verified against compiled C fixtures. Bindgen maps C bool to
+  this same Oby type. Preserve normalization across native loads and calls.
+- Before implementation, agree on comparison/logical result types, numeric
+  conversions and whether existing integer conditions remain accepted. These
+  language rules must not be silently inferred from the old byte result mapping.
 - Map plain char storage to byte with target signedness recorded where numeric
   interpretation matters. Use libclang's target sizes/alignment for enums.
 - Generate every public struct and typedef alias, including pointer aliases and
@@ -641,7 +644,7 @@ native declarations without concurrency contracts are not implicitly thread-safe
   separate construct from a typed Oby pack and does not declare an Oby variadic
   function body.
 - Record fixed arity and concrete promoted argument types at each variadic call.
-  Promote float to double and narrow integers/cbool according to the target C ABI;
+  Promote float to double and narrow integers/bool according to the target C ABI;
   reject managed objects, Strings without explicit C-string conversion, and
   unsupported aggregates in a C variadic tail.
 - Use `ffi_prep_cif_var`; cache prepared signatures by full promoted type sequence,
