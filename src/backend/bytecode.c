@@ -940,7 +940,7 @@ static Function *bound_thunk(Codegen *cg, Symbol *method) {
     }
 
     bool dynamic_method = method->virtual_slot || (method->is_method && !method->is_global && method->declaring_type &&
-        method->declaring_type->kind == TYPE_OBJ && !type_is_thread(method->declaring_type));
+        method->declaring_type->kind == TYPE_OBJ && !type_is_thread_resource(method->declaring_type));
     if (method->native_id >= 0 && !dynamic_method) {
         size_t off = receiver_size, input = 0;
         size_t max_align = type_align(mt->params[0]);
@@ -1214,6 +1214,29 @@ static void gen_call_to(Codegen *cg, ASTNode *node, size_t dest, CallResultConte
         release_regs(cg, saved, cg->next_off); cg->next_off = saved;
         return;
     }
+    if (node->sema.builtin >= BUILTIN_THREAD_JOIN_RESULT && node->sema.builtin <= BUILTIN_THREAD_OUTCOME_VALUE) {
+        size_t saved = cg->next_off, receiver = reg_alloc(cg, VSLOT);
+        ASTNode *handle = *(ASTNode **)array_get(node->as.call.args, 0);
+        gen_expr_to(cg, handle, receiver);
+        switch (node->sema.builtin) {
+        case BUILTIN_THREAD_JOIN_RESULT: {
+            Type *value = *(Type **)array_get(handle->type->type_args, 0);
+            uint64_t descriptor = ((uint64_t)drop_type(cg, value) << 32) | (uint32_t)type_size(value);
+            size_t layout = reg_alloc(cg, sizeof descriptor);
+            int constant = function_add_const(cg->fn, const_int((int64_t)descriptor));
+            emit_bxn(cg, OP_LOADK, layout, constant, KIND_INT64);
+            emit_abc(cg, OP_THREAD_JOIN_RESULT, dest, receiver, layout);
+            break;
+        }
+        case BUILTIN_THREAD_OUTCOME_OK: emit_abc(cg, OP_THREAD_OUTCOME_OK, dest, receiver, 0); break;
+        case BUILTIN_THREAD_OUTCOME_ERROR: emit_abc(cg, OP_THREAD_OUTCOME_ERROR, dest, receiver, 0); break;
+        case BUILTIN_THREAD_OUTCOME_TRACE: emit_abc(cg, OP_THREAD_OUTCOME_TRACE, dest, receiver, 0); break;
+        case BUILTIN_THREAD_OUTCOME_VALUE: emit_abc(cg, OP_THREAD_OUTCOME_VALUE, dest, receiver, type_size(node->type)); break;
+        default: break;
+        }
+        release_regs(cg, saved, cg->next_off); cg->next_off = saved;
+        return;
+    }
     if (node->sema.builtin == BUILTIN_REFERENCE) {
         gen_expr_to(cg, *(ASTNode **)array_get(node->as.call.args, 0), dest);
         return;
@@ -1331,7 +1354,7 @@ static void gen_call_to(Codegen *cg, ASTNode *node, size_t dest, CallResultConte
        once and read the member from that slot. */
     /* A non-static member has no local/global slot of its own, so load it from
        the object it belongs to (e.g. a function stored in a `{}` member). */
-    if (callee->sema.super_call || (target && target->is_method && type_is_thread(target->declaring_type))) {
+    if (callee->sema.super_call || (target && target->is_method && type_is_thread_resource(target->declaring_type))) {
         ASTNode *body = target->init ? target->init : target->decl;
         Function *implementation = target->native_id >= 0 ? native_thunk(cg, target)
             : gen_function(cg, body, target->name);

@@ -1805,6 +1805,7 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
                 t->src_file = s->diag->file;
                 t->src_source = s->diag->source;
                 t->thread_handle = s->loading_prelude && !strcmp(name, "Thread");
+                t->thread_outcome = s->loading_prelude && !strcmp(name, "ThreadOutcome");
                 stmt->type = t;
                 t->decl_tok = target->token;
                 Symbol *sym = scope_define(s->arena, s->global, name, t, SYM_TYPE, false);
@@ -5971,7 +5972,7 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
             return node->type = s->types.unknown;
         case AST_CALL: {
             expand_value_arguments(s, node, scope);
-            if (node->sema.builtin == BUILTIN_THREAD_SPAWN || node->sema.builtin == BUILTIN_THREAD_JOIN) return node->type;
+            if (node->sema.builtin >= BUILTIN_THREAD_SPAWN && node->sema.builtin <= BUILTIN_THREAD_OUTCOME_VALUE) return node->type;
             ASTNode *thread_core = node->as.call.callee;
             Array *thread_parts = thread_core->kind == AST_PATH ? thread_core->as.path.parts : NULL;
             size_t thread_argc = array_length(node->as.call.args);
@@ -6007,16 +6008,38 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
                 thread_core->type = type_func(&s->types, signature, thread_argc, node->type);
                 return node->type;
             }
-            if (thread_core->kind == AST_PATH && array_length(thread_parts) == 1 &&
-                !strcmp(((PathSegment *)array_get(thread_parts, 0))->name, "__thread_join")) {
+            const char *entry = thread_core->kind == AST_PATH && array_length(thread_parts) == 1 ?
+                ((PathSegment *)array_get(thread_parts, 0))->name : NULL;
+            int thread_builtin = entry && !strcmp(entry, "__thread_join") ? BUILTIN_THREAD_JOIN :
+                entry && !strcmp(entry, "__thread_join_result") ? BUILTIN_THREAD_JOIN_RESULT :
+                entry && !strcmp(entry, "__thread_outcome_ok") ? BUILTIN_THREAD_OUTCOME_OK :
+                entry && !strcmp(entry, "__thread_outcome_error") ? BUILTIN_THREAD_OUTCOME_ERROR :
+                entry && !strcmp(entry, "__thread_outcome_trace") ? BUILTIN_THREAD_OUTCOME_TRACE :
+                entry && !strcmp(entry, "__thread_outcome_value") ? BUILTIN_THREAD_OUTCOME_VALUE : 0;
+            if (thread_builtin) {
                 ProgramUnit *unit = unit_for_file(s, s->diag->file);
                 if (!unit || !unit->is_prelude || thread_argc != 1) {
                     sema_error(s, node->token, "thread entry primitive is private to the prelude"); return node->type = s->types.unknown;
                 }
                 Type *handle = check_expr(s, *(ASTNode **)array_get(node->as.call.args, 0), scope);
-                if (!type_is_thread(handle)) { sema_error(s, node->token, "thread join requires Thread<T>"); return node->type = s->types.unknown; }
-                node->sema.builtin = BUILTIN_THREAD_JOIN;
-                node->type = *(Type **)array_get(handle->type_args, 0);
+                bool join = thread_builtin == BUILTIN_THREAD_JOIN || thread_builtin == BUILTIN_THREAD_JOIN_RESULT;
+                if (join ? !type_is_thread(handle) : !type_is_thread_outcome(handle)) {
+                    sema_error(s, node->token, "thread operation requires its concrete Thread<T>/ThreadOutcome<T> receiver");
+                    return node->type = s->types.unknown;
+                }
+                node->sema.builtin = thread_builtin;
+                Type *value = *(Type **)array_get(handle->type_args, 0);
+                node->type = value;
+                if (thread_builtin == BUILTIN_THREAD_JOIN_RESULT) {
+                    Symbol *outcome = scope_lookup_local(s->global, "ThreadOutcome");
+                    Array *types = arena_array_new(s->arena, sizeof(Type *));
+                    if (!outcome || !outcome->type->thread_outcome || !types || array_push(types, &value) != 0) {
+                        sema_error(s, node->token, "cannot specialize ThreadOutcome"); return node->type = s->types.unknown;
+                    }
+                    node->type = instantiate_template(s, outcome->type, types, node->token);
+                } else if (thread_builtin == BUILTIN_THREAD_OUTCOME_OK) node->type = s->types.int_type;
+                else if (thread_builtin == BUILTIN_THREAD_OUTCOME_ERROR || thread_builtin == BUILTIN_THREAD_OUTCOME_TRACE)
+                    node->type = s->types.string;
                 return node->type;
             }
             /* Reference argument checking can revisit an already resolved call.

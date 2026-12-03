@@ -100,7 +100,7 @@ Raw `oby-run` preserves process arguments, including its executable/artifact
 path. Bundled applications preserve their own argv and ignore compiler options.
 The current executable bundling implementation remains Linux/ELF-specific.
 
-## Image format 26
+## Image format 27
 
 Bytecode image definitions and implementation live in `bytecode/`, shared by
 producers and consumers. The header carries magic, version, an import-table
@@ -120,6 +120,9 @@ worker inputs and moved environments can be cleaned up before VM entry or after
 cancellation. Owned results keep their schema/artifact alive through a result handle.
 Format 26 adds spawn/join instructions and the Thread resource destruction kind.
 Handles, pthread identities and live finalizer pointers are never serialized.
+Format 27 adds recoverable thread outcome instructions and their resource
+destruction kind. Join-result instructions carry a compiler-generated concrete
+size/drop descriptor; failed or taken outcomes never produce an unprotected value.
 Named destruction schemas/global cleanup tables and native import declarations
 follow. Native records carry a name, nullable ABI signature, borrowing/owning
 result flags and a structural call-ABI fingerprint. Names and schemas are owned data, not frontend addresses.

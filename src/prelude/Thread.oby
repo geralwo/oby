@@ -1,6 +1,16 @@
 // Compiler-checked factory: Thread::spawn(inputs..., worker).
-// Handles join on scope cleanup; join() consumes the recorded result once.
+// Handles join on scope cleanup; join()/join_result() claim completion once.
+// Outcomes keep a successful value until value() takes it once, or cleanup.
+ThreadOutcome := type<T> {
+    private opaque := 0
+    ok := () -> int { return __thread_outcome_ok(self) }
+    error := () -> String { return __thread_outcome_error(self) }
+    trace := () -> String { return __thread_outcome_trace(self) }
+    value := () -> T { return __thread_outcome_value(self) }
+}
+
 Thread := type<T> {
     private opaque := 0
     join := () -> T { return __thread_join(self) }
+    join_result := () -> ThreadOutcome<T> { return __thread_join_result(self) }
 }

@@ -688,5 +688,7 @@ names.
 ## Threads
 
 `Thread::spawn(inputs..., worker)` creates a checked `Thread<T>`. `join()` waits
-once and returns the worker result; handle cleanup waits and releases untaken
-work. See [threads](threading.md) for ownership, worker restrictions and examples.
+once and returns the worker result; `join_result()` returns a recoverable
+`ThreadOutcome<T>` with `ok()`, `error()`, `trace()` and one-shot `value()` methods.
+Handle cleanup waits and releases untaken work. See [threads](threading.md) for
+ownership, worker restrictions and examples.

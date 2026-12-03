@@ -177,6 +177,7 @@ struct Type {
     const char *src_source;
     bool is_template;
     bool thread_handle; /* trusted prelude Thread template */
+    bool thread_outcome; /* trusted prelude ThreadOutcome template */
     bool has_type_pack; /* template's last type parameter binds a pack */
     bool is_type_pack; /* compile-time-only ordered types in params/param_count */
     Token decl_tok;     /* the declaration's name token, for tooling; zeroed = unknown */
@@ -262,6 +263,8 @@ bool type_is_unsigned(const Type *t);
    closure, null) rather than packed bytes. */
 bool type_is_tagged(const Type *t);
 bool type_is_thread(const Type *type);
+bool type_is_thread_outcome(const Type *type);
+bool type_is_thread_resource(const Type *type);
 
 /* Scopes. */
 Scope *scope_new(Arena *arena, Scope *parent);

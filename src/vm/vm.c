@@ -723,6 +723,43 @@ static int vm_execute(VM *vm, const ExecutionBoundary *boundary) {
                 }
                 break;
             }
+            case OP_THREAD_JOIN_RESULT: {
+                uint64_t layout;
+                memcpy(&layout, vm->stack + f->base + OP_C(ins), sizeof layout);
+                VMError error;
+                Obj *outcome = vm_thread_join_result(R(OP_B(ins)), vm->storage, (uint32_t)layout, (uint32_t)(layout >> 32), &error);
+                if (!outcome) { vm_error(vm, "%s", error.message); return 1; }
+                SET_R(OP_A(ins), outcome);
+                break;
+            }
+            case OP_THREAD_OUTCOME_OK: {
+                VMError error;
+                int32_t ok;
+                if (vm_thread_outcome_ok(R(OP_B(ins)), &ok, &error)) { vm_error(vm, "%s", error.message); return 1; }
+                memcpy(vm->stack + f->base + OP_A(ins), &ok, sizeof ok);
+                break;
+            }
+            case OP_THREAD_OUTCOME_ERROR:
+            case OP_THREAD_OUTCOME_TRACE: {
+                VMError error;
+                String *message = vm_thread_outcome_text(R(OP_B(ins)), OP_GET(ins) == OP_THREAD_OUTCOME_TRACE, &error);
+                if (!message) { vm_error(vm, "%s", error.message); return 1; }
+                SET_R(OP_A(ins), message);
+                break;
+            }
+            case OP_THREAD_OUTCOME_VALUE: {
+                VMError error;
+                if (vm_thread_outcome_value(R(OP_B(ins)), vm->storage, vm->stack + f->base + OP_A(ins),
+                        OP_C(ins), f->fn->result_drop, &error)) {
+                    vm_error(vm, "%s", error.message);
+                    if (vm->active_error && error.trace[0]) {
+                        size_t length = strlen(vm->active_error->trace);
+                        snprintf(vm->active_error->trace + length, sizeof vm->active_error->trace - length, "\nworker: %s", error.trace);
+                    }
+                    return 1;
+                }
+                break;
+            }
             case OP_HALT:
                 if (boundary->capture) {
                     vm_error(vm, "callable executed a program halt");
@@ -1843,7 +1880,7 @@ static const char *worker_plan(Function *program, Function *worker, Array *funct
             } else if (op == OP_SETGLOBAL || op == OP_SETGLOBAL_TAGGED || op == OP_MOVE_GLOBAL || op == OP_ADDRGLOBAL)
                 return "worker accesses mutable program globals";
             else if (op == OP_CALLNATIVE) return "worker needs reviewed native runtime contracts";
-            else if (op == OP_THREAD_SPAWN || op == OP_THREAD_JOIN) return "worker needs reviewed nested thread runtime contracts";
+            else if (op >= OP_THREAD_SPAWN && op <= OP_THREAD_OUTCOME_VALUE) return "worker needs reviewed nested thread runtime contracts";
         }
     }
     return NULL;

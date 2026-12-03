@@ -3,7 +3,7 @@
 Status: implementation in progress; inventory, typed parameter packs, and the
 runtime-context/callable-entry foundation, compiler concurrency summaries, and
 scoped helper/capture proofs, isolated host entry, owned tasks and initial
-language Thread spawn/join are implemented.
+language Thread spawn/join and recoverable outcomes are implemented.
 
 Implementation started after checkpoint commit `4e35a25`. API inventory work is
 in `d7e7c91`; typed parameter packs are implemented as described below. Further threading,
@@ -289,6 +289,38 @@ additional C ABI support, and full raylib generation remain pending.
   thread example agrees under source execution, image execution, `oby-run` and
   the bundled runner. Runtime tests synchronize two pthread starts, exercise
   owned and void results, error traces, repeat joins and unjoined cleanup.
+
+### Progress: recoverable thread outcomes (step 5, partial gate)
+
+- Added `Thread<T>.join_result()` and opaque `ThreadOutcome<T>` with `ok()`,
+  copied `error()`/`trace()` Strings, and checked one-shot `value()` extraction.
+  Worker failures become inspectable outcome data; explicit extraction of a
+  failed value propagates the recorded error/trace. Void and null successes
+  are supported without void fields/locals or failure sentinels.
+- Outcomes own successful values and retain artifacts independently of thread
+  handles, frontend/image wrappers and VMs. Untaken values are destroyed on
+  outcome cleanup. Join/result-join share one claim; value extraction has a
+  separate mutex-protected claim. Wrong-layout/artifact extraction leaves the
+  value available. Outcome allocation/mutex/OS join failures preserve the join.
+- Direct opaque runtime methods with a checked ownership-return primitive
+  establish owned result roots. Joined/extracted graphs can move to another
+  worker while old moved bindings remain invalid; ordinary factories, indirect
+  result calls, and live aliases remain unproved/rejected.
+- Image format **27** adds outcome resource destruction and query/extraction
+  instructions with concrete layout descriptors. Private primitives, opaque
+  constructors/subclasses and cross-worker resource restrictions are enforced.
+- Step 5 remains incomplete. Next: Shared adoption, explicit clone and scoped
+  lock borrows; then the remaining synchronization/atomic/channel/cancellation
+  interfaces and the standalone producer/consumer acceptance application.
+  Steps 6–9 (ordinary C ABI/generation, callbacks/variadics, audio/hooks, complete
+  raylib package validation) remain the agreed route to full reusable coverage.
+- Validation: **375 passed, 0 failed**. Focused ASan/UBSan with leak detection
+  and TSan pass the new outcome, owned-result pipeline and runtime foundation
+  tests. Fault injection covers allocation, mutex initialization and OS join
+  failures with a valid retry. Independent frontend/VM archives build; source,
+  raw images, `oby-run` and bundles agree. Tests cover failed/duplicate value
+  extraction, null/void success, mixed join modes, aliases, independent error
+  copies, retained outcomes and cleanup after wrapper/VM disposal.
 
 ### Progress: baseline and API inventory
 

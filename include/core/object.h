@@ -22,6 +22,7 @@ typedef enum {
     OBJ_CLOSURE,
     OBJ_FUNC,
     OBJ_THREAD,
+    OBJ_THREAD_OUTCOME,
 } ObjKind;
 
 /* Flags */

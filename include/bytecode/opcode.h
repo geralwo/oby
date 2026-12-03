@@ -170,6 +170,11 @@ typedef enum {
     OP_TEST_WIDE_SKIP, /* A N: TEST with a two-word successor, selected statically */
     OP_THREAD_SPAWN, /* A destination, B callable/argument block, C argument count */
     OP_THREAD_JOIN,  /* A destination, B thread handle, C result bytes */
+    OP_THREAD_JOIN_RESULT, /* A outcome, B thread, C register holding size/drop descriptor */
+    OP_THREAD_OUTCOME_OK,
+    OP_THREAD_OUTCOME_ERROR,
+    OP_THREAD_OUTCOME_TRACE,
+    OP_THREAD_OUTCOME_VALUE, /* A destination, B outcome, C result bytes */
     OP_COUNT
 } OpCode;
 

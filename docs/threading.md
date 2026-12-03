@@ -48,10 +48,55 @@ Worker failure propagates through the VM error path with a copied worker trace.
 A second join is an error. A named `task.join` method value borrows its receiver,
 so the handle's owner must remain alive through that call.
 
+## Recoverable results
+
+`join_result()` waits for the same work and returns a `ThreadOutcome<T>`.
+Worker failure becomes outcome data, allowing the caller to choose a fallback:
+
+```oby
+double_number := (int n) -> int { return n * 2 }
+main := () {
+    task := Thread::spawn(21, double_number)
+    outcome := task.join_result()
+    if outcome.ok() {
+        value := outcome.value()
+        print("${value}\n")
+    } else {
+        print("Worker failed: ${outcome.error()}\n${outcome.trace()}\n")
+    }
+}
+main()
+```
+
+- `ok()` reports worker success as int 0/1. A successful null value is still success.
+- `error()` and `trace()` return independent String copies. Both are empty on success.
+- `value()` transfers a successful value once. A failed outcome propagates its
+  recorded worker error if extraction is attempted; a second extraction is an error.
+  `ThreadOutcome<void>.value()` returns void and also consumes the outcome's value once.
+
+`join()` and `join_result()` share one join claim: neither can be called after
+the other on the same thread. Outcomes are opaque, own untaken successful values,
+and remain valid after the thread handle is cleaned up. Outcome cleanup destroys
+an untaken value. `ok()` continues to describe worker success after extraction;
+it does not indicate that a value is still available. Named outcome methods
+borrow their receiver, whose owner must stay alive through the call.
+
+Direct `join()` and `value()` results have runtime-backed ownership contracts,
+so an exclusively held managed result can be moved into a subsequent worker.
+Live aliases still prevent that transfer. Bound/indirect result calls and ordinary
+user factories keep their conservative transfer requirements.
+
+Allocation, invalid-handle/layout and OS join errors still raise VM errors.
+Outcome allocation and mutex setup happen before claiming the join, so failed
+setup does not consume it. This API recovers worker failures without turning
+infrastructure errors into a null `ThreadOutcome` value.
+
+## Lifetime and current limits
+
 Handles are opaque and can only be created by spawn. They cannot be constructed
 as table literals or subclassed. Ordinary handle aliases follow the existing
 owning/borrowed binding rules. On owner cleanup, an unjoined handle waits for its
-worker and discards any untaken result or error; call `join()` to observe errors.
+worker and discards any untaken result or error; call `join()` or `join_result()` to observe errors.
 Allocation and launch errors unwind evaluated arguments and committed task data.
 Thread launch failure raises a VM error rather than returning a null handle.
 
@@ -63,8 +108,8 @@ lowered native helpers are rejected by runtime admission. Nested spawn/join and
 passing thread handles across worker boundaries remain unverified. Keep graphics
 and audio operations on their required threads.
 
-The initial target is Linux x86-64/WSL. Source execution, format **26** images,
+The initial target is Linux x86-64/WSL. Source execution, format **27** images,
 `oby-run` and bundles use the same runtime; rebuild older artifacts.
-Recoverable `join_result()`, shared handles, channels, atomics and cancellation
-tokens remain planned extensions. See [concurrency analysis](concurrency-analysis.md)
+Shared handles, channels, atomics and cancellation tokens remain planned
+extensions. See [concurrency analysis](concurrency-analysis.md)
 for source proofs and runtime ownership transactions.

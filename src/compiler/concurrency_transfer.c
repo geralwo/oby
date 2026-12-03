@@ -254,6 +254,25 @@ static size_t stored_root(Proof *proof, ASTNode *node, const Type *storage_type)
     if (!id && (!storage_type || (shape & CONCURRENCY_TRANSFER_BORROWED))) id = lender(proof, node);
     return id;
 }
+/* A direct opaque-resource method whose entire body forwards a trusted runtime
+   primitive has a concrete ownership-result contract. Mutation, bound aliases,
+   extra arguments/statements and ordinary similarly named factories do not. */
+static bool runtime_owned_result(Proof *proof, ASTNode *call) {
+    ASTNode *callee = call->as.call.callee;
+    Symbol *target = callee->sym;
+    if (!target || !target->is_method || target->concurrency_mutated || target->address_taken ||
+        !type_is_thread_resource(target->declaring_type) || array_length(call->as.call.args) != 1) return false;
+    ASTNode *function = target->init;
+    if (!function || function->kind != AST_FUNC_LITERAL || !function->sema.concurrency_checked ||
+        function->sema.concurrency_epoch != proof->sema->concurrency_epoch) return false;
+    ASTNode *body = function->as.func.body;
+    if (!body || body->kind != AST_BLOCK || array_length(body->as.block.stmts) != 1) return false;
+    ASTNode *statement = *(ASTNode **)array_get(body->as.block.stmts, 0);
+    ASTNode *value = statement->kind == AST_RETURN ? statement->as.ret.value : NULL;
+    if (!value || value->kind != AST_CALL) return false;
+    return value->sema.builtin == BUILTIN_THREAD_JOIN || value->sema.builtin == BUILTIN_THREAD_OUTCOME_VALUE ||
+        value->sema.builtin == BUILTIN_THREAD_OUTCOME_ERROR || value->sema.builtin == BUILTIN_THREAD_OUTCOME_TRACE;
+}
 static void expression_child(ASTNode *node, void *context) {
     Proof *proof = context;
     size_t id = expression(proof, node);
@@ -311,7 +330,7 @@ static size_t expression(Proof *proof, ASTNode *node) {
                 if (entry) entry->capability = CAP_MOVED;
             }
         }
-        if (type_owns_value(node->type)) result = new_root(proof, node, false, false);
+        if (type_owns_value(node->type)) result = new_root(proof, node, runtime_owned_result(proof, node), false);
         break;
     }
     case AST_ARRAY_LITERAL:

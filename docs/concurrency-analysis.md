@@ -163,7 +163,7 @@ return rules still apply to managed results.
 
 ## Artifact contracts and isolated worker entry
 
-Image format **26** owns copies of concrete function effects, separate body and
+Image format **27** owns copies of concrete function effects, separate body and
 capture requirements, native-call reachability, parameter offsets/sizes, move
 modes, transfer shapes, destruction indices and inferred loan summaries. Capture
 records preserve their transfer shapes, move modes and destruction indices.
@@ -253,6 +253,21 @@ is recognized only on the trusted prelude Thread template; the join entry
 primitive is private to the prelude. Constructors and subclasses cannot forge handles.
 See [threads](threading.md) for the public API and current limits.
 
-Recoverable outcomes, Shared handles, cancellation tokens and native
-lifetime/affinity reviews remain later steps. The private handoff VM entry in `worker_internal.h` is for
+Recoverable `join_result()` outcomes now retain the successful result/artifact
+or copied worker error and trace independently of the Thread handle. Status/text
+queries are non-consuming; value extraction validates success and matching
+artifact/layout and admits one transfer under a mutex. Void and null successes
+remain distinct from failures. Constructors/subclasses cannot forge outcome
+resources, and outcomes remain unverified across worker boundaries. Infrastructure
+allocation/OS failures still propagate rather than being encoded as worker outcomes.
+
+Direct opaque-resource methods whose sole return forwards a checked ownership
+primitive establish a proven result root (`join`, outcome `value`, and copied
+error/trace Strings). This permits another transfer after extraction without
+reviving old moved bindings. The proof requires the checked concrete method and
+rejects mutation/address exposure, indirect/bound aliases and ordinary factories;
+live aliases to the returned graph still block publication.
+
+Shared handles, cancellation tokens and native lifetime/affinity reviews remain
+later steps. The private handoff VM entry in `worker_internal.h` is for
 the committed task implementation, not a bypass for host/source proof obligations.

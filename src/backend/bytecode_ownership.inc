@@ -32,6 +32,8 @@ static void finish_spills(Codegen *cg) {
         case OP_BNOT: case OP_NOT: case OP_GETFIELD: case OP_EXTRACT_FIELD:
         case OP_ARRAY_POP: case OP_APPEND: case OP_CONV: case OP_DROP_IF: mask = 3; break;
         case OP_THREAD_SPAWN: case OP_THREAD_JOIN: mask = 3; break;
+        case OP_THREAD_OUTCOME_OK: case OP_THREAD_OUTCOME_ERROR:
+        case OP_THREAD_OUTCOME_TRACE: case OP_THREAD_OUTCOME_VALUE: mask = 3; break;
         case OP_ADD_INT: case OP_SUB_INT: case OP_MUL_INT: case OP_DIV_INT: case OP_MOD_INT:
         case OP_ADD_FLOAT: case OP_SUB_FLOAT: case OP_MUL_FLOAT: case OP_DIV_FLOAT:
         case OP_BAND: case OP_BOR: case OP_BXOR: case OP_SHL: case OP_SHRU: case OP_SAR:
@@ -39,6 +41,7 @@ static void finish_spills(Codegen *cg) {
         case OP_EQPACKED: case OP_NEPACKED: case OP_GETINDEX: case OP_SETINDEX:
         case OP_ARRAY_INSERT: case OP_ARRAY_REMOVE: case OP_ARRAY_REPEAT:
         case OP_ADDRINDEX:
+        case OP_THREAD_JOIN_RESULT:
         case OP_ARRAY_SWAP: case OP_EXTRACT_INDEX: mask = 7; break;
         case OP_SETFIELD: case OP_CLOSURE: mask = 5; break;
         default: break;
@@ -68,7 +71,8 @@ static uint32_t drop_type(Codegen *cg, Type *type) {
         DropMapping *mapping = array_get(cg->drop_types, i);
         if (mapping->type == type) return mapping->id;
     }
-    ObjKind kind = type_is_thread(type) ? OBJ_THREAD : type->kind == TYPE_ARRAY ? OBJ_ARRAY : type->kind == TYPE_STRING ? OBJ_STRING :
+    ObjKind kind = type_is_thread_outcome(type) ? OBJ_THREAD_OUTCOME : type_is_thread(type) ? OBJ_THREAD :
+        type->kind == TYPE_ARRAY ? OBJ_ARRAY : type->kind == TYPE_STRING ? OBJ_STRING :
         type->kind == TYPE_FUNC ? OBJ_CLOSURE : OBJ_OBJECT;
     uint32_t id = drop_schema_add(cg->schema, kind);
     if (id == DROP_NONE) return id;

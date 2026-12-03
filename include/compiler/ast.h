@@ -87,6 +87,11 @@ typedef enum {
     BUILTIN_REFERENCE,
     BUILTIN_THREAD_SPAWN,
     BUILTIN_THREAD_JOIN,
+    BUILTIN_THREAD_JOIN_RESULT,
+    BUILTIN_THREAD_OUTCOME_OK,
+    BUILTIN_THREAD_OUTCOME_ERROR,
+    BUILTIN_THREAD_OUTCOME_TRACE,
+    BUILTIN_THREAD_OUTCOME_VALUE,
 } BuiltinId;
 
 /* What sema learned about a node, kept apart from the syntax: a freshly

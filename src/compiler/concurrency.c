@@ -159,7 +159,7 @@ static void scan(ASTNode *node, void *context) {
     if (node->kind == AST_CASE && node->sym) effect(analysis, CONCURRENCY_INDIRECT_CALL, node);
     if (node->kind == AST_CALL) {
         ASTNode *callee = node->as.call.callee;
-        if (node->sema.builtin == BUILTIN_THREAD_SPAWN || node->sema.builtin == BUILTIN_THREAD_JOIN)
+        if (node->sema.builtin >= BUILTIN_THREAD_SPAWN && node->sema.builtin <= BUILTIN_THREAD_OUTCOME_VALUE)
             effect(analysis, CONCURRENCY_UNKNOWN, node);
         else if (node->sema.builtin == BUILTIN_REFERENCE || node->sema.builtin == BUILTIN_FREE ||
             node->sema.builtin == BUILTIN_MALLOC_STRING) effect(analysis, CONCURRENCY_REFERENCE_MEMORY, node);
@@ -309,6 +309,7 @@ bool concurrency_require_callable(Sema *sema, ASTNode *callable, uint32_t forbid
 }
 
 static uint32_t transfer(const Type *type, const Type **path, size_t depth) {
+    if (type_is_thread_resource(type)) return CONCURRENCY_TRANSFER_UNKNOWN;
     if (!type || type->kind == TYPE_UNKNOWN || type->is_template || depth >= 128) return CONCURRENCY_TRANSFER_UNKNOWN;
     if (type->referent || type->kind == TYPE_REFERENCE) return CONCURRENCY_TRANSFER_BORROWED;
     for (size_t i = 0; i < depth; i++) if (path[i] == type) return 0;
@@ -341,7 +342,6 @@ static uint32_t transfer(const Type *type, const Type **path, size_t depth) {
     }
 }
 uint32_t concurrency_transfer_requirements(const Type *type) {
-    if (type_is_thread(type)) return CONCURRENCY_TRANSFER_UNKNOWN;
     const Type *path[128];
     return transfer(type, path, 0);
 }
@@ -362,8 +362,8 @@ static void thread_regions(ASTNode *node, void *context) {
     Sema *sema = context;
     if (!node || node->sema.thread_epoch == sema->concurrency_epoch) return;
     node->sema.thread_epoch = sema->concurrency_epoch;
-    if ((node->kind == AST_TABLE_LITERAL || node->sema.manual_alloc) && type_is_thread(node->type) && node != node->type->inst_body) {
-        diag_error(sema->diag, node->token, "Thread handles can only be created by Thread::spawn"); sema->had_error = true;
+    if ((node->kind == AST_TABLE_LITERAL || node->sema.manual_alloc) && type_is_thread_resource(node->type) && node != node->type->inst_body) {
+        diag_error(sema->diag, node->token, "Thread handles/outcomes can only be created by Thread::spawn or join_result"); sema->had_error = true;
     }
     if (node->kind == AST_PROGRAM || (node->kind == AST_FUNC_LITERAL && node->sema.concurrency_checked)) {
         ThreadProof proof = {.sema = sema, .boundaries = array_new(sizeof(ConcurrencyTransfer))};
@@ -384,9 +384,9 @@ bool concurrency_check_threads(Sema *sema) {
     }
     for (size_t i = 0; i < array_length(sema->types.all); i++) {
         Type *type = *(Type **)array_get(sema->types.all, i);
-        if (type_is_thread(type->super_type)) {
+        if (type_is_thread_resource(type->super_type)) {
             diag_error(sema->diag, type->use_tok.length ? type->use_tok : type->decl_tok,
-                "cannot inherit the opaque Thread handle type"); sema->had_error = true;
+                "cannot inherit the opaque Thread handle/outcome type"); sema->had_error = true;
         }
         if (!type->is_template) thread_regions(type->inst_body, sema);
     }
