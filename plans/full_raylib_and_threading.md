@@ -595,9 +595,12 @@ native declarations without concurrency contracts are not implicitly thread-safe
   Linux x86-64 target its size/alignment and parameter/result/field ABI must
   match C `_Bool`, verified against compiled C fixtures. Bindgen maps C bool to
   this same Oby type. Preserve normalization across native loads and calls.
-- Before implementation, agree on comparison/logical result types, numeric
-  conversions and whether existing integer conditions remain accepted. These
-  language rules must not be silently inferred from the old byte result mapping.
+- Preserve existing condition truthiness. The user explicitly confirmed that
+  `if 1` remains valid; integer zero is false and nonzero is true. Adding `bool`
+  does not make conditions bool-only.
+- Before implementation, agree on comparison/logical result types and numeric
+  conversions. These language rules must not be silently inferred from the old
+  byte result mapping.
 - Map plain char storage to byte with target signedness recorded where numeric
   interpretation matters. Use libclang's target sizes/alignment for enums.
 - Generate every public struct and typedef alias, including pointer aliases and
