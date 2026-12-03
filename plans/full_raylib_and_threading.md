@@ -4,13 +4,27 @@ Status: implementation in progress; inventory, typed parameter packs, and the
 runtime-context/callable-entry foundation, compiler concurrency summaries, and
 scoped helper/capture proofs, isolated host entry, owned tasks and initial
 language Thread spawn/join and recoverable outcomes are implemented.
-Native bool, uint16 and their C ABI/bindgen mappings are implemented below.
+Native bool, int8, uint16 and their C ABI/bindgen mappings are implemented below.
 Bindgen also supports inline C array fields through existing packed storage.
 
 Implementation started after checkpoint commit `4e35a25`. API inventory work is
 in `d7e7c91`; typed parameter packs are implemented as described below. Further
 C ABI support, callbacks/variadics, audio integration and full raylib generation
 remain pending.
+
+### Progress: signed byte scalar interoperability
+
+The user approved general `int8` (-128 through 127) with existing integer rules.
+It has signed one-byte VM arithmetic, conversion, comparisons, shifts, storage,
+C ABI descriptions and libffi calls. Bindgen maps signed scalar C char and
+signed char to int8; plain character strings/arrays remain byte storage, while
+explicit signed-char pointers preserve their signed element type.
+
+Regression coverage exercises boundary diagnostics, arithmetic and sign extension,
+adjacent fields, arrays/references, Thread results, generated C calls, relocated
+images/bundles, and the actual pinned raylib TextSplit delimiter. Character
+literals keep their existing byte type: use int8(',') for a signed delimiter.
+Image format 36 records the additional signed-byte kind.
 
 ### Scope correction: keep the general-purpose Thread API
 

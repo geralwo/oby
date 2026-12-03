@@ -84,6 +84,7 @@ static ForeignType *describe(NativeForeign *p, const char *name, unsigned depth)
         {"void", NATIVE_ABI_VOID, &ffi_type_void}, {"int", NATIVE_ABI_SIGNED, &ffi_type_sint32},
         {"int64", NATIVE_ABI_SIGNED, &ffi_type_sint64}, {"byte", NATIVE_ABI_UNSIGNED, &ffi_type_uint8},
         {"bool", NATIVE_ABI_BOOL, &ffi_type_uint8},
+        {"int8", NATIVE_ABI_SIGNED, &ffi_type_sint8},
         {"uint16", NATIVE_ABI_UNSIGNED, &ffi_type_uint16},
         {"uint", NATIVE_ABI_UNSIGNED, &ffi_type_uint32}, {"uint64", NATIVE_ABI_UNSIGNED, &ffi_type_uint64},
         {"float", NATIVE_ABI_FLOAT, &ffi_type_float}, {"double", NATIVE_ABI_FLOAT, &ffi_type_double}

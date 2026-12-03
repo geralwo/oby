@@ -2517,7 +2517,7 @@ static bool source_c_type(Sema *s, Type *type, bool result, unsigned depth) {
     if (type->kind == TYPE_VOID) return result;
     if (type->kind != TYPE_PACKED) return false;
     if (!type->count)
-        return type == s->types.bool_type || type == s->types.byte || type == s->types.int_type || type == s->types.uint_type || type == s->types.uint16_type ||
+        return type == s->types.bool_type || type == s->types.byte || type == s->types.int_type || type == s->types.uint_type || type == s->types.uint16_type || type == s->types.int8_type ||
             type == s->types.int64_type || type == s->types.uint64_type ||
             type == s->types.float_type || type == s->types.double_type;
     for (size_t i = 0; i < type->count; i++)
@@ -7936,6 +7936,7 @@ void sema_check(Sema *s, ASTNode *program, const char *path) {
     scope_define(s->arena, s->global, "double", s->types.double_type, SYM_TYPE, false);
     scope_define(s->arena, s->global, "int", s->types.int_type, SYM_TYPE, false);
     scope_define(s->arena, s->global, "uint", s->types.uint_type, SYM_TYPE, false);
+    scope_define(s->arena, s->global, "int8", s->types.int8_type, SYM_TYPE, false);
     scope_define(s->arena, s->global, "uint16", s->types.uint16_type, SYM_TYPE, false);
     scope_define(s->arena, s->global, "int64", s->types.int64_type, SYM_TYPE, false);
     scope_define(s->arena, s->global, "uint64", s->types.uint64_type, SYM_TYPE, false);

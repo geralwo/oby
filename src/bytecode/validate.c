@@ -40,7 +40,7 @@ bool bytecode_validate(const Instruction *code, size_t words) {
             if (next >= words) valid = false;
             else { size_t width = opcode_words(OP_GET(code[next]));
                 size_t target = next + width;
-                if (OP_N(code[pc]) > KIND_UINT16 || (op == OP_TEST_WIDE_SKIP ? 2u : 1u) != width || target > words || !starts[target]) valid = false; }
+                if (OP_N(code[pc]) > KIND_INT8 || (op == OP_TEST_WIDE_SKIP ? 2u : 1u) != width || target > words || !starts[target]) valid = false; }
         }
     }
     free(starts); return valid;

@@ -1,0 +1,58 @@
+Int8PackedFixture := struct { byte prefix; int8 value; byte suffix }
+identity8 := (int8 value) -> int8 { return value }
+sum8 := (int8[] values) -> int {
+    total := 0
+    for (i := 0; i < values.length; i += 1) { total += values[i] }
+    return total
+}
+cast8 := (int value) -> int8 { return int8(value) }
+run := () {
+    int8 lowest = -128
+    int8 largest = 127
+    int number = lowest
+    int64 wide = lowest
+    float real = lowest
+    double precise = lowest
+    assert(number == -128 and wide == -128 and real == -128.0 and precise == -128.0)
+    assert(int8() == 0)
+    assert(int8(128) == -128 and int8(255) == -1 and int8(256) == 0)
+    assert(int8(18446744073709551615) == -1)
+    assert(int8(true) == 1 and int8(false) == 0)
+    assert(largest + int8(1) == -128)
+    assert(lowest - int8(1) == 127)
+    assert(largest * largest == 1)
+    assert(lowest / int8(-1) == -128)
+    assert(lowest % int8(-1) == 0)
+    assert(-lowest == -128 and -largest == -127)
+    assert((int8(1) << 7) == -128)
+    assert((lowest >> 7) == -1)
+    assert((lowest & int8(127)) == 0)
+    assert((lowest | int8(3)) == -125)
+    assert((int8(-1) ^ int8(15)) == -16)
+    assert(~int8(0) == -1)
+    largest += 1
+    assert(largest == -128)
+    assert(lowest < int8(0) and not (lowest > int8(0)))
+    if lowest { assert(true) } else { assert(false) }
+    bool truth = lowest
+    assert(truth and "${lowest}" == "-128")
+    int8[] values = [-128, 0, 127]
+    if 1 { ref<int8> element = values[1]; element = -1 }
+    values.push(-7)
+    assert(values.pop() == -7)
+    Int8PackedFixture packet = [173, -128, 219]
+    packet.value = -packet.value
+    assert(packet.value == -128 and packet.prefix == 173 and packet.suffix == 219)
+    worker := Thread::spawn(move values, sum8)
+    assert(worker.join() == -2)
+    scalar := Thread::spawn(int8(-128), identity8)
+    assert(scalar.join() == -128)
+    converted := Thread::spawn(255, cast8)
+    assert(converted.join() == -1)
+    captured := int8(-128)
+    operation := () -> int8 { return captured }
+    closure := Thread::spawn(move operation)
+    assert(closure.join_result().value() == -128)
+}
+run()
+print("int8 ok\n")

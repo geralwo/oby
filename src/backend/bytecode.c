@@ -130,7 +130,7 @@ static int kind_of(Type *t) {
     if (t->is_bool) return KIND_BOOL;
     if (t->is_float) return t->size == 8 ? KIND_FLOAT64 : KIND_FLOAT32;
     switch (t->size) {
-        case 1:  return KIND_BYTE;
+        case 1:  return type_is_unsigned(t) ? KIND_BYTE : KIND_INT8;
         case 2:  return KIND_UINT16;
         case 4:  return type_is_unsigned(t) ? KIND_UINT32 : KIND_INT32;
         case 8:  return type_is_unsigned(t) ? KIND_UINT64 : KIND_INT64;

@@ -205,6 +205,7 @@ typedef struct {
     Type *double_type;
     Type *int_type;
     Type *uint_type;
+    Type *int8_type;
     Type *uint16_type;
     Type *int64_type;
     Type *uint64_type;

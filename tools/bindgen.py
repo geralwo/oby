@@ -51,7 +51,7 @@ def generate(args):
             t=c.underlying_typedef_type.get_canonical()
             if t.kind == ci.TypeKind.RECORD: records[t.get_declaration().get_usr()]=c.spelling
     layouts={}; declarations=[]; visiting=set(); arrays={}
-    reserved={'ref','struct','move','use','extern','return','if','else','for','while','switch','case','self','break','continue','null','true','false','void','bool','int','uint16','uint','int64','uint64','byte','float','double','String'}
+    reserved={'ref','struct','move','use','extern','return','if','else','for','while','switch','case','self','break','continue','null','true','false','void','bool','int','int8','uint16','uint','int64','uint64','byte','float','double','String'}
     def ident(name):
         if not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*',name) or name in reserved:
             raise Unsupported(f'C name {name!r} requires an explicit naming adaptation')
@@ -66,7 +66,8 @@ def generate(args):
         t=canonical; k=t.kind; size=t.get_size()
         if k == ci.TypeKind.VOID: return 'void'
         if k == ci.TypeKind.BOOL and size == 1 and t.get_align() == 1: return 'bool'
-        if k == ci.TypeKind.UCHAR and size == 1: return 'byte'
+        if k in {ci.TypeKind.UCHAR,ci.TypeKind.CHAR_U} and size == 1: return 'byte'
+        if k in {ci.TypeKind.SCHAR,ci.TypeKind.CHAR_S} and size == 1: return 'int8'
         if k == ci.TypeKind.USHORT and size == 2 and t.get_align() == 2: return 'uint16'
         if k in {ci.TypeKind.INT,ci.TypeKind.LONG,ci.TypeKind.LONGLONG} and size in (4,8): return 'int' if size == 4 else 'int64'
         if k in {ci.TypeKind.UINT,ci.TypeKind.ULONG,ci.TypeKind.ULONGLONG} and size in (4,8): return 'uint' if size == 4 else 'uint64'
@@ -97,7 +98,7 @@ def generate(args):
         if k == ci.TypeKind.POINTER:
             inner=t.get_pointee().get_canonical()
             if inner.kind in {ci.TypeKind.FUNCTIONPROTO,ci.TypeKind.FUNCTIONNOPROTO}: raise Unsupported('callbacks/function pointers require an adapter')
-            if inner.kind in {ci.TypeKind.CHAR_S,ci.TypeKind.CHAR_U,ci.TypeKind.SCHAR}: return 'ref<byte>'
+            if inner.kind in {ci.TypeKind.CHAR_S,ci.TypeKind.CHAR_U}: return 'ref<byte>'
             if inner.kind == ci.TypeKind.RECORD:
                 # Opaque C handles remain opaque. Do not invent their storage.
                 if inner.get_size() < 0 or inner.get_declaration().get_usr() in visiting: return 'ref<void>'

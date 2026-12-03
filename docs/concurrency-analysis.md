@@ -163,7 +163,7 @@ return rules still apply to managed results.
 
 ## Artifact contracts and isolated worker entry
 
-Image format **35** owns copies of concrete function effects, separate body and
+Image format **36** owns copies of concrete function effects, separate body and
 capture requirements, native-call reachability, parameter offsets/sizes, move
 modes, transfer shapes, destruction indices and inferred loan summaries. Capture
 records preserve their transfer shapes, move modes and destruction indices.

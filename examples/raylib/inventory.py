@@ -160,7 +160,7 @@ def inventory(header, library, binding=None, target=TARGET, clang_args=(), clang
                 elif field.kind in {ci.CursorKind.PACKED_ATTR, ci.CursorKind.ALIGNED_ATTR}:
                     needed.add("explicit_layout")
             return needed
-        if kind == ci.TypeKind.UCHAR and type_.get_size() == 1:
+        if kind in {ci.TypeKind.UCHAR, ci.TypeKind.CHAR_U, ci.TypeKind.SCHAR, ci.TypeKind.CHAR_S} and type_.get_size() == 1:
             return set()
         if kind == ci.TypeKind.USHORT and type_.get_size() == 2 and type_.get_align() == 2:
             return set()
