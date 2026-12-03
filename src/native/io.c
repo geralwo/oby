@@ -3,6 +3,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <errno.h>
+#include <pthread.h>
 #include <fcntl.h>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -133,11 +134,14 @@ static void readbuf_drop(int fd) {
 
 #define OUT_BUF 8192
 
+/* stdout is one process resource: share its ordering and serialize whole writes,
+   rather than give each VM a buffer whose flush could reorder another VM. */
+static pthread_mutex_t out_mutex = PTHREAD_MUTEX_INITIALIZER;
 static char g_out[OUT_BUF];
 static size_t g_out_len = 0;
 static int g_out_line_buffered = -1;   /* set on first use: isatty(1) */
 
-void io_out_flush(void) {
+static void out_flush_unlocked(void) {
     size_t off = 0;
     while (off < g_out_len) {
         ssize_t n = write(STDOUT_FILENO, g_out + off, g_out_len - off);
@@ -145,6 +149,12 @@ void io_out_flush(void) {
         off += (size_t)n;
     }
     g_out_len = 0;
+}
+
+void io_out_flush(void) {
+    pthread_mutex_lock(&out_mutex);
+    out_flush_unlocked();
+    pthread_mutex_unlock(&out_mutex);
 }
 
 static void out_write_direct(const char *buf, size_t n) {
@@ -157,19 +167,23 @@ static void out_write_direct(const char *buf, size_t n) {
 }
 
 void io_out_write(const char *buf, size_t n) {
+    if (!n) return;
+    pthread_mutex_lock(&out_mutex);
     if (g_out_line_buffered < 0) {
         g_out_line_buffered = isatty(STDOUT_FILENO) == 1;
         atexit(io_out_flush);   /* whatever was buffered must go out */
     }
     if (n >= OUT_BUF) {                  /* too big to buffer */
-        io_out_flush();
+        out_flush_unlocked();
         out_write_direct(buf, n);
+        pthread_mutex_unlock(&out_mutex);
         return;
     }
-    if (g_out_len + n > OUT_BUF) io_out_flush();
+    if (g_out_len + n > OUT_BUF) out_flush_unlocked();
     memcpy(g_out + g_out_len, buf, n);
     g_out_len += n;
-    if (g_out_line_buffered && memchr(buf, '\n', n)) io_out_flush();
+    if (g_out_line_buffered && memchr(buf, '\n', n)) out_flush_unlocked();
+    pthread_mutex_unlock(&out_mutex);
 }
 
 /* The argument blocks, matching the registered signatures. */
@@ -534,9 +548,14 @@ static void nat_write(void *args, void *result) {
     read_args *a = args;
     const void *buf = array_bytes(a->buf);
     size_t count = (size_t)a->count;
-    if (a->fd == STDOUT_FILENO) io_out_flush();
+    bool stdout_write = a->fd == STDOUT_FILENO;
+    if (stdout_write) {
+        pthread_mutex_lock(&out_mutex);
+        out_flush_unlocked();
+    }
     ssize_t n = write(a->fd, buf, count);
     *(int32_t *)result = n < 0 ? io_fail_i32() : (int32_t)n;
+    if (stdout_write) pthread_mutex_unlock(&out_mutex);
 }
 
 /* ------------------------------------------------------------------ */

@@ -74,8 +74,13 @@ and signatures are copied. Native C argument blocks and frame bases honor natura
 alignment, while ordinary Oby parameters remain packed. Image format 23 includes
 result-size and destruction metadata; older images must be rebuilt.
 
+Buffered stdout is process-wide and synchronized. Each buffered output call,
+direct `io::write` to stdout, and explicit flush takes the same mutex, preserving
+whole-call ordering across VMs. Blocking stdout can block other stdout writers;
+it does not hold a VM admission or native registry lock for another VM.
+
 This foundation does not make every native operation safe across threads. Shared
-I/O buffers/output state, terminal/input decoder state, mutable SDK/native-package
+input read-ahead buffers, terminal/input decoder state, mutable SDK/native-package
 state, and device affinity still require an explicit audit and contracts. Process
 arguments are startup configuration. Hosts must serialize or restrict operations
 that share external resources; graphics/audio callbacks and language-level

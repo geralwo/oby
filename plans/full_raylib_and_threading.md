@@ -40,11 +40,27 @@ additional C ABI support, and full raylib generation remain pending.
 - API/lifetime rules: `docs/runtime-contexts.md`. Reproduction scripts and logs
   remain under `build/runtime-context-*` and `build/runtime-foundation-*`.
 - This is a foundation milestone, not completion of the native thread-safety
-  audit: shared I/O buffers/output state, terminal/input decoder state, mutable
+  audit: shared input read-ahead buffers, terminal/input decoder state, mutable
   SDK/package state, host resource lifetime, and graphics/audio affinity still
   need explicit contracts. Language Thread/Shared APIs, checked concurrency
   boundaries, libffi callbacks, C varargs/va_list, and full raylib generation are
   still pending.
+
+### Progress: shared stdout
+
+- Kept stdout's buffer process-wide and synchronized complete buffered calls,
+  direct `io::write` calls to stdout, and explicit flushes with one mutex. The
+  combined flush/write operation preserves ordering across both output paths.
+- Added a six-thread regression covering concurrent small buffered writes,
+  writes larger than the buffer, direct writes, and frequent flushes. It verifies
+  exact record counts, payload integrity, and contiguous large calls.
+- Full suite: **362 passed, 0 failed**. The output regression and foundation
+  tests pass ASan/UBSan with leak detection and TSan. Direct-call coverage uses
+  overlapping native arguments/results, matching VM dispatch. Separate frontend
+  and VM archives build successfully.
+- Input read-ahead state still requires separate resource-aware handling; moving
+  it blindly into per-thread/per-callback contexts would lose buffered bytes
+  when a descriptor or idle VM migrates. Terminal and SDK contracts remain open.
 
 ### Progress: baseline and API inventory
 
