@@ -680,6 +680,13 @@ static ASTNode *parse_primary(Parser *p) {
     }
 
     if (t.kind == TOKEN_IDENTIFIER) {
+        if (is_keyword(t, "true") || is_keyword(t, "false")) {
+            advance(p);
+            ASTNode *node = ast_node_new(p->arena, AST_BOOL_LITERAL, t);
+            node->as.literal.value = arena_strndup(p->arena, t.start, t.length);
+            node->as.literal.len = t.length;
+            return node;
+        }
         /* `extern NAME(...)` is a native function declaration. */
         if (is_keyword(t, "extern")) {
             return parse_extern_def(p);

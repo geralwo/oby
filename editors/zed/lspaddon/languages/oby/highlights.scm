@@ -126,14 +126,14 @@
 
 ; ------------------------------------------------------------------ last
 ; The language's own types are also its constructors (`int(2)`, `byte(65)`),
-; and `true`/`false` are plain identifiers resolved by the compiler. Both go
+; and `true`/`false` are contextual boolean literals. Both go
 ; last so they beat the variable and function captures above.
 ((identifier) @boolean
   (#any-of? @boolean "true" "false"))
 
 ((identifier) @type.builtin
   (#any-of? @type.builtin
-     "int" "int64" "uint" "uint64" "byte" "float" "double"
+     "bool" "int" "int64" "uint" "uint64" "byte" "float" "double"
      "String" "object" "void" "vec2" "vec3" "vec2i" "vec3i"))
 
 ((identifier) @variable.special

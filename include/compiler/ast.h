@@ -47,6 +47,7 @@ typedef enum {
     AST_UNARY_EXPR,
     AST_CONDITIONAL_EXPR,
     AST_NUMBER_LITERAL,   /* NUMBER and FLOAT tokens; `token.kind` says which */
+    AST_BOOL_LITERAL,     /* contextual true/false literals */
     AST_STRING_LITERAL,
     AST_CHAR_LITERAL,
     AST_PATH,

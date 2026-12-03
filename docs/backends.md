@@ -100,7 +100,7 @@ Raw `oby-run` preserves process arguments, including its executable/artifact
 path. Bundled applications preserve their own argv and ignore compiler options.
 The current executable bundling implementation remains Linux/ELF-specific.
 
-## Image format 33
+## Image format 34
 
 Bytecode image definitions and implementation live in `bytecode/`, shared by
 producers and consumers. The header carries magic, version, an import-table
@@ -126,6 +126,9 @@ size/drop descriptor; failed or taken outcomes never produce an unprotected valu
 Format 33 removes the additional synchronization resource kinds and instructions
 introduced in formats 28–32. Its public concurrency resources are Thread and
 ThreadOutcome. Rebuild previous images and bundles; old versions are rejected.
+Format 34 adds the one-byte normalized bool value kind and distinct bool C ABI
+descriptor. Comparisons/logical expressions have bool results; internal int32
+comparison results are narrowed explicitly without overwriting adjacent storage.
 Named destruction schemas/global cleanup tables and native import declarations
 follow. Native records carry a name, nullable ABI signature, borrowing/owning
 result flags and a structural call-ABI fingerprint. Names and schemas are owned data, not frontend addresses.

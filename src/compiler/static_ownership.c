@@ -419,7 +419,9 @@ static bool statement(Ownership *o, ASTNode *node) {
         for (unsigned iteration = 0; iteration < 3; iteration++) {
             o->bindings = copy_bindings(fixed);
             expression(o, condition);
-            bool can_exit = condition && !(condition->kind == AST_NUMBER_LITERAL && strcmp(condition->as.literal.value, "0"));
+            bool always = condition && ((condition->kind == AST_NUMBER_LITERAL && strcmp(condition->as.literal.value, "0")) ||
+                (condition->kind == AST_BOOL_LITERAL && !strcmp(condition->as.literal.value, "true")));
+            bool can_exit = condition && !always;
             if (can_exit) {
                 if (!exits) exits = copy_bindings(o->bindings);
                 else merge_bindings(exits, o->bindings, entry->length);

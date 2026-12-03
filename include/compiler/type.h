@@ -148,6 +148,7 @@ struct Type {
     size_t alignment;   /* mixed inline struct: maximum field alignment */
     size_t count;       /* packed aggregate: element count (0 = scalar) */
     bool is_float;      /* packed: floating-point (float, double) vs integer */
+    bool is_bool;       /* distinct scalar, canonical 0/1 and C _Bool ABI */
     bool laid_out;      /* obj: field offsets assigned */
     Type *base;         /* packed: underlying type; array: element type */
     Scope *members;     /* obj: static + instance members */
@@ -197,6 +198,7 @@ typedef struct {
     Type *void_type;
     Type *null_type;
     Type *byte;
+    Type *bool_type;
     Type *object;
     Type *string;
     Type *float_type;

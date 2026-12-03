@@ -300,6 +300,7 @@ static void scan(ASTNode *node, const char *source, size_t source_len,
             scan_list(node->as.func_type.params, source, source_len, offset, hit);
             scan(node->as.func_type.ret, source, source_len, offset, hit);
             break;
+        case AST_BOOL_LITERAL:
         case AST_NUMBER_LITERAL:
         case AST_STRING_LITERAL:
         case AST_CHAR_LITERAL:

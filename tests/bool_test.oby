@@ -1,0 +1,99 @@
+type Predicate = (int) -> bool
+positive := (int value) -> bool { return value > 0 }
+identity := <T>(T value) -> T { return value }
+take_bool := (bool value = true) -> bool { return value }
+BoolPackedFixture := struct { bool first; byte guard; bool last }
+BoolOrderFixture := type {
+    value := 0
+    ::== := (BoolOrderFixture a, BoolOrderFixture b) -> bool { return a.value == b.value }
+    ::< := (BoolOrderFixture a, BoolOrderFixture b) -> bool { return a.value < b.value }
+}
+run := () {
+    bool enabled = 2
+    bool disabled = 0
+    bool negative = -256
+    bool fraction = 0.25
+    bool zero = -0.0
+    assert(enabled and negative and fraction)
+    assert(not disabled and not zero)
+    assert(bool(256) == true)
+    assert(bool(0.25) == true)
+    assert(bool(0) == false)
+    int number = true
+    byte small = false
+    float real = true
+    assert(number == 1 and small == 0 and real == 1.0)
+    assert(int(true) == 1 and int(false) == 0)
+    assert(take_bool(256))
+    assert(take_bool())
+    bool wide = 18446744073709551615
+    assert(wide and (uint64(1) << 40) and true)
+    assert(true + true == 2)
+    assert((true << 4) == 16)
+    assert(~true == -2)
+    assert(-true == -1)
+    bool compound = false
+    compound += 256
+    assert(compound)
+    compound *= 0
+    assert(not compound)
+    assert(not (true == byte(2)))
+    assert(not (byte(2) == true))
+    assert(0.25 and 0.5)
+    assert(0.0 or 0.5)
+    assert(not (not 0.25))
+    hits := 0
+    if 1 { hits += 1 }
+    if -2 { hits += 1 }
+    if 0 { hits += 100 }
+    assert(hits == 2)
+    bool left = false
+    byte guard = 219
+    bool right = true
+    left = 1 < 2
+    assert(left and right and guard == 219)
+    values := [true, false, 4 > 2]
+    assert(values[0] and not values[1] and values[2])
+    values[1] = 256
+    assert(values[1])
+    BoolPackedFixture pair = [false, 173, true]
+    pair.first = 5 == 5
+    assert(pair.first and pair.last and pair.guard == 173)
+    bool selected = enabled ? 256 : 0
+    assert(selected)
+    assert(identity(true))
+    BoolOrderFixture low = { value = 1 }
+    BoolOrderFixture high = { value = 2 }
+    assert(low < high and high > low and low != high and low <= high)
+    matched := false
+    switch low {
+        case high { assert(false) }
+        case low { matched = true }
+        default { assert(false) }
+    }
+    assert(matched)
+    Predicate operation = positive
+    assert(operation(3) and not operation(-1))
+    boolean_worker := (bool value) -> bool { return not value }
+    boolean_task := Thread::spawn(true, boolean_worker)
+    assert(not boolean_task.join())
+    captured_flag := true
+    capture_worker := () -> bool { return captured_flag }
+    capture_task := Thread::spawn(move capture_worker)
+    assert(capture_task.join())
+    aggregate_worker := () -> BoolPackedFixture { return [1 < 2, 173, false] }
+    aggregate_task := Thread::spawn(aggregate_worker)
+    aggregate := aggregate_task.join()
+    assert(aggregate.first and not aggregate.last and aggregate.guard == 173)
+    worker := Thread::spawn(2, positive)
+    assert(worker.join())
+    stopped := Thread::spawn(0, positive)
+    outcome := stopped.join_result()
+    assert(outcome.ok() and not outcome.value())
+    // Both branches must short-circuit before the division by zero.
+    divisor := 0
+    assert(true or (1 / divisor > 0))
+    assert(not (false and (1 / divisor > 0)))
+}
+run()
+print("native bool ok\n")

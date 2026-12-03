@@ -88,10 +88,10 @@ to the binding generator. They pass by value using
 the C ABI through libffi. String arguments explicitly use `.to_cstr()`; their
 backing Strings stay alive for the call.
 
-The selected window/input/collision queries return C `bool`. The generator
-exposes these one-byte **results** as `byte`, so the demo compares them with zero.
-This does not add an Oby bool type or support arbitrary C bool parameters and
-fields. Keyboard/window constants are spelled out beside their uses because
+The selected window/input/collision queries return C `bool`. Newly generated
+bindings use the native Oby `bool` type for C boolean results, parameters and
+fields. Older bindings spelling results as `byte` and the demo's explicit zero
+comparisons remain compatible. Keyboard/window constants are spelled out beside their uses because
 header enum/macro constant generation remains separate work. This is a focused
 27-function binding, rather than a complete raylib API package.
 

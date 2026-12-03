@@ -241,10 +241,13 @@ is its length).
 
 ## 8. Comparisons and truthiness
 
-Comparisons (`==`, `!=`, `<`, `>`, `<=`, `>=`) have type `int` in OBY, so the VM
-writes a raw `int32` 0/1. `TEST` and `NOT` read their operand using its kind: a
-packed integer is tested as raw bytes, a tagged value is true unless it is
-`NULL`.
+Comparisons (`==`, `!=`, `<`, `>`, `<=`, `>=`) and logical operators have type
+`bool`. Comparison and `NOT` opcodes retain their internal int32 0/1 results;
+codegen stages those four bytes before converting to the one-byte bool result.
+`KIND_BOOL` loads and conversions normalize to 0/1. Float-to-bool conversions
+test nonzero before truncation, including NaN and infinity.
+`TEST` reads the operand's kind: numeric zero is false, and a tagged value is
+true unless it is `NULL`. Integer conditions remain supported.
 
 ## 9. Invariants
 
@@ -261,7 +264,7 @@ packed integer is tested as raw bytes, a tagged value is true unless it is
 
 A program image is an owned, serialized artifact defined in `bytecode/`.
 `oby --compile` writes one; `oby-run` loads it without compiler code. `--bundle`
-appends an image to the runtime-only runner. The format is **17**, with named
+appends an image to the runtime-only runner. The format is **34**, with named
 destruction schemas, cleanup tables and a native import manifest.
 
 The image reader checks structural metadata and import-table integrity without

@@ -127,6 +127,7 @@ static int kind_of(Type *t) {
     if (t->kind == TYPE_ENUM) return kind_of(t->base);
     if (t->kind != TYPE_PACKED) return KIND_TAGGED;
     if (t->count > 0) return KIND_TAGGED;
+    if (t->is_bool) return KIND_BOOL;
     if (t->is_float) return t->size == 8 ? KIND_FLOAT64 : KIND_FLOAT32;
     switch (t->size) {
         case 1:  return KIND_BYTE;
@@ -141,6 +142,8 @@ static Type *common_type(Type *a, Type *b) {
     if (!a) return b;
     if (!b) return a;
     if (a == b) return a;
+    if (a->is_bool) return b;
+    if (b->is_bool) return a;
     if (kind_of(a) == KIND_TAGGED || kind_of(b) == KIND_TAGGED) return a;
     return type_size(a) >= type_size(b) ? a : b;
 }
@@ -366,6 +369,7 @@ static void gen_expr_as(Codegen *cg, ASTNode *node, size_t dest, Type *want) {
         size_t pointer = reg_alloc(cg, VSLOT);
         gen_expr_to(cg, node, pointer);
         emit_n(cg, OP_LOADREF, dest, pointer, 0, type_size(want));
+        if (want->is_bool) emit_n(cg, OP_CONV, dest, dest, KIND_BOOL, KIND_BOOL);
         reg_free(cg, VSLOT);
         return;
     }
@@ -1470,6 +1474,11 @@ static void gen_expr_raw(Codegen *cg, ASTNode *node, size_t dest) {
     }
 
     switch (node->kind) {
+        case AST_BOOL_LITERAL: {
+            int k = function_add_const(cg->fn, const_int(!strcmp(node->as.literal.value, "true")));
+            emit_bxn(cg, OP_LOADK, dest, k, KIND_BOOL);
+            break;
+        }
         case AST_NUMBER_LITERAL: {
             Const c;
             if (node->token.kind == TOKEN_FLOAT)
@@ -1699,23 +1708,24 @@ static void gen_expr_raw(Codegen *cg, ASTNode *node, size_t dest) {
                 token_is_word(node->as.binary.op, "or")) {
                 bool is_and = token_is_word(node->as.binary.op, "and");
                 Type *it = cg->sema->types.int_type;
+                Type *bt = cg->sema->types.bool_type;
                 size_t left_base = cg->owned->length;
                 size_t r = reg_alloc(cg, type_size(it));
-                gen_expr_as_owned(cg, ln, r, it, true);
+                gen_expr_as_owned(cg, ln, r, bt, true);
                 close_temporaries(cg, left_base);
-                emit_n(cg, OP_TEST, r, 0, 0, KIND_INT32);
+                emit_n(cg, OP_TEST, r, 0, 0, KIND_BOOL);
                 int j_false = emit_jump(cg, OP_JMP, 0);
 
                 /* Left truthy: `and` is (right != 0), `or` is 1. */
                 if (is_and) {
                     size_t right_base = cg->owned->length;
-                    size_t r2 = reg_alloc(cg, type_size(it));
-                    gen_expr_as_owned(cg, rn, r2, it, true);
-                    size_t z = reg_alloc(cg, type_size(it));
+                    size_t r2 = reg_alloc(cg, type_size(bt));
+                    gen_expr_as_owned(cg, rn, r2, bt, true);
+                    size_t z = reg_alloc(cg, type_size(bt));
                     emit_bxn(cg, OP_LOADK, z,
-                                        function_add_const(cg->fn, const_int(0)), KIND_INT32);
-                    emit_n(cg, OP_NE, r, r2, z, KIND_INT32);
-                    reg_free(cg, 2 * type_size(it));
+                                        function_add_const(cg->fn, const_int(0)), KIND_BOOL);
+                    emit_n(cg, OP_NE, r, r2, z, KIND_BOOL);
+                    reg_free(cg, 2 * type_size(bt));
                     close_temporaries(cg, right_base);
                 } else {
                     emit_bxn(cg, OP_LOADK, r,
@@ -1730,13 +1740,13 @@ static void gen_expr_raw(Codegen *cg, ASTNode *node, size_t dest) {
                                         function_add_const(cg->fn, const_int(0)), KIND_INT32);
                 } else {
                     size_t right_base = cg->owned->length;
-                    size_t r2 = reg_alloc(cg, type_size(it));
-                    gen_expr_as_owned(cg, rn, r2, it, true);
-                    size_t z = reg_alloc(cg, type_size(it));
+                    size_t r2 = reg_alloc(cg, type_size(bt));
+                    gen_expr_as_owned(cg, rn, r2, bt, true);
+                    size_t z = reg_alloc(cg, type_size(bt));
                     emit_bxn(cg, OP_LOADK, z,
-                                        function_add_const(cg->fn, const_int(0)), KIND_INT32);
-                    emit_n(cg, OP_NE, r, r2, z, KIND_INT32);
-                    reg_free(cg, 2 * type_size(it));
+                                        function_add_const(cg->fn, const_int(0)), KIND_BOOL);
+                    emit_n(cg, OP_NE, r, r2, z, KIND_BOOL);
+                    reg_free(cg, 2 * type_size(bt));
                     close_temporaries(cg, right_base);
                 }
                 patch_jump(cg, j_end);
@@ -1783,7 +1793,7 @@ static void gen_expr_raw(Codegen *cg, ASTNode *node, size_t dest) {
                at run time. `>>` is logical for unsigned values, arithmetic for
                signed ones. */
             if (tk == TOKEN_SHIFT_LEFT || tk == TOKEN_SHIFT_RIGHT) {
-                Type *lt = ln->type;
+                Type *lt = node->type;
                 int kind = kind_of(lt);
                 size_t saved = cg->next_off;
                 size_t l = operand_reg(cg, ln, lt);
@@ -1881,7 +1891,7 @@ static void gen_expr_raw(Codegen *cg, ASTNode *node, size_t dest) {
                 break;
             }
             ASTNode *on = node->as.unary.operand;
-            Type *ot = node->type;
+            Type *ot = token_is_word(node->as.unary.op, "not") ? on->type : node->type;
             TokenKind tk = node->as.unary.op.kind;
             if (tk != TOKEN_MINUS && tk != TOKEN_TILDE &&
                 !token_is_word(node->as.unary.op, "not"))
@@ -2139,7 +2149,22 @@ static void gen_expr_raw(Codegen *cg, ASTNode *node, size_t dest) {
 
 static void gen_expr_to(Codegen *cg, ASTNode *node, size_t dest) {
     release_regs(cg, dest, dest + node_size(node));
-    gen_expr_raw(cg, node, dest);
+    bool boolean = node && node->type && node->type->is_bool && !type_is_storage_reference(node->type);
+    bool test = boolean && (node->kind == AST_BINARY_EXPR ||
+        (node->kind == AST_UNARY_EXPR && token_is_word(node->as.unary.op, "not")));
+    if (test) {
+        /* Comparison/NOT opcodes have int32 results, independent of operand
+           width. Stage all four bytes before narrowing to one-byte bool. */
+        size_t saved = cg->next_off;
+        size_t scratch = reg_alloc(cg, sizeof(int32_t));
+        gen_expr_raw(cg, node, scratch);
+        emit_n(cg, OP_CONV, dest, scratch, KIND_INT32, KIND_BOOL);
+        release_regs(cg, saved, cg->next_off);
+        cg->next_off = saved;
+    } else {
+        gen_expr_raw(cg, node, dest);
+        if (boolean) emit_n(cg, OP_CONV, dest, dest, KIND_BOOL, KIND_BOOL);
+    }
     if (node && node->sema.produces_owner) {
         (void)drop_type(cg, node->type);
         if (node->sema.ownership_kind == VALUE_OWNED) track_owner(cg, dest, node->type);
@@ -2834,7 +2859,7 @@ static void gen_stmt_raw(Codegen *cg, ASTNode *node) {
                         emit_abc(cg, OP_MOVE, a0, sv, 0);
                         emit_abc(cg, OP_MOVE, a1, cv, 0);
                         emit_n(cg, OP_CALL, base, 2, CALL_RESULT_DEFAULT, OWN_DURABLE);
-                        jump_unless(cg, base, KIND_INT32, misses);
+                        jump_unless(cg, base, kind_of(c->sym->type->ret), misses);
                         reg_free(cg, VSLOT * 3);
                         reg_free(cg, csize);
                     } else {

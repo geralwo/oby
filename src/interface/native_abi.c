@@ -5,7 +5,7 @@ static uint64_t word(uint64_t hash, uint64_t value) {
     return hash;
 }
 static uint64_t type_hash(uint64_t hash, const NativeAbiType *type, unsigned depth) {
-    if (!type || depth > 64 || type->kind > NATIVE_ABI_REFERENCE || !type->alignment ||
+    if (!type || depth > 64 || type->kind > NATIVE_ABI_BOOL || !type->alignment ||
         (type->alignment & (type->alignment - 1))) return 0;
     if (type->kind == NATIVE_ABI_VOID) {
         if (type->size || type->alignment != 1) return 0;
@@ -14,6 +14,7 @@ static uint64_t type_hash(uint64_t hash, const NativeAbiType *type, unsigned dep
          type->kind == NATIVE_ABI_ARRAY || type->kind == NATIVE_ABI_OBJECT ||
          type->kind == NATIVE_ABI_FUNCTION) &&
         (type->size != sizeof(void *) || type->alignment != _Alignof(void *))) return 0;
+    if (type->kind == NATIVE_ABI_BOOL && (type->size != 1 || type->alignment != 1)) return 0;
     hash = word(word(word(hash, type->kind), type->size), type->alignment);
     if (type->kind == NATIVE_ABI_ARRAY || type->kind == NATIVE_ABI_REFERENCE) {
         hash = word(hash, type->count);

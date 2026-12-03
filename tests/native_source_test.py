@@ -288,7 +288,7 @@ print("namespaces ok\\n")
             '--namespace', 'Generated', '--native-prefix', 'c_', executable=sys.executable)
         case.write_text('use "generated_namespace/bindings.oby"\nGenerated::Point p = [1,2.5]\nq := Generated::c_shift(p,41)\nassert(q.x == 42)\nassert(Generated::boolean_result(3) == 1)\n')
         run(case)
-        header.write_text('#include <stdbool.h>\nvoid unsupported_input(bool value);\n')
+        header.write_text('void unsupported_input(long double value);\n')
         run(root / 'tools/bindgen.py', '--header', header, '--library', author_library,
             '--output', work / 'rejected', '--clang-python-path', clang_path,
             executable=sys.executable, ok=False, contains='unsupported C type')

@@ -51,12 +51,12 @@ header configuration must match the target architecture and C ABI. Generation
 neither compiles nor opens the supplied library. The runnable
 [example](../examples/native-ffi/README.md) includes a precompiled-library option.
 
-Supported source C types are byte, signed/unsigned 32/64-bit integers,
+Supported source C types are bool, byte, signed/unsigned 32/64-bit integers,
 float/double, void, typed/opaque data pointers and naturally laid out nonempty
 structs, including large and nested structs. Define struct fields with ordinary
 Oby syntax; no second layout description is required. Strings, managed arrays,
-objects and functions are not C values. One-byte C bool results are exposed as
-byte (0/1). C bool parameters/fields, enums, unsupported integer widths,
+objects and functions are not C values. C bool parameters, results and fields
+use the native [bool](bool.md) type with canonical 0/1 storage. Enums, unsupported integer widths,
 callbacks, varargs, unions, bitfields and packed/explicit alignment remain outside
 this initial subset. The header generator also rejects fixed-array C fields.
 

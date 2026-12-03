@@ -415,6 +415,7 @@ static void print_ast_p(ASTNode *node, int depth, const char *prefix) {
             print_ast_p(node->as.conditional.else_expr, depth + 1, prefix);
             return;
 
+        case AST_BOOL_LITERAL:
         case AST_NUMBER_LITERAL:
         case AST_CHAR_LITERAL:
             printf("Literal: %.*s\n", (int)node->as.literal.len, node->as.literal.value);

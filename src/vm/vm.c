@@ -86,6 +86,7 @@ static bool values_equal(const void *a, const void *b) {
 /* Bytes a packed kind occupies. */
 static size_t kind_size(int kind) {
     switch (kind) {
+        case KIND_BOOL:
         case KIND_BYTE:    return 1;
         case KIND_INT32:
         case KIND_UINT32:
@@ -115,6 +116,7 @@ static void store_f64(void *slot, double value) { memcpy(slot, &value, sizeof va
 /* The integer value of a packed slot, sign- or zero-extended. */
 static int64_t read_int(int kind, const uint8_t *p) {
     switch (kind) {
+    case KIND_BOOL: return load_byte(p) != 0;
     case KIND_BYTE: { uint8_t value; memcpy(&value, p, sizeof value); return value; }
     case KIND_INT32: { int32_t value; memcpy(&value, p, sizeof value); return value; }
     case KIND_UINT32: { uint32_t value; memcpy(&value, p, sizeof value); return value; }
@@ -127,6 +129,7 @@ static int64_t read_int(int kind, const uint8_t *p) {
 /* Write `v` into `p` as a packed value of `kind`. */
 static void write_int(int kind, uint8_t *p, int64_t v) {
     switch (kind) {
+    case KIND_BOOL: store_byte(p, v != 0); break;
     case KIND_BYTE: { uint8_t value = (uint8_t)v; memcpy(p, &value, sizeof value); break; }
     case KIND_INT32: { int32_t value = (int32_t)v; memcpy(p, &value, sizeof value); break; }
     case KIND_UINT32: { uint32_t value = (uint32_t)v; memcpy(p, &value, sizeof value); break; }
@@ -162,6 +165,11 @@ static void load_const(int kind, uint8_t *dst, const Const *c) {
 
 /* Convert a packed value at `src` (kind `from`) to kind `to` at `dst`. */
 static void convert_value(int from, int to, uint8_t *dst, const uint8_t *src) {
+    if (to == KIND_BOOL) {
+        bool value = (from == KIND_FLOAT32 || from == KIND_FLOAT64) ? read_float(from, src) != 0.0 : read_int(from, src) != 0;
+        store_byte(dst, value);
+        return;
+    }
     if (from == to) {
         memmove(dst, src, kind_size(from));
         return;
@@ -1180,6 +1188,9 @@ static int vm_execute(VM *vm, const ExecutionBoundary *boundary) {
                 const uint8_t *pc = vm->stack + f->base + c;
                 bool res;
                 switch (kind) {
+                    case KIND_BOOL:
+                        res = cmp_int(op, read_int(KIND_BOOL, pb), read_int(KIND_BOOL, pc));
+                        break;
                     case KIND_BYTE:
                         res = cmp_int(op, load_byte(pb), load_byte(pc));
                         break;

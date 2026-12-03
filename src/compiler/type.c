@@ -222,6 +222,8 @@ void type_context_init(TypeContext *tc, Arena *arena) {
     tc->null_type = type_new(tc, TYPE_NULL, "null");
     tc->byte = type_packed(tc, "byte", NULL, 1);
     tc->byte->base = tc->byte;
+    tc->bool_type = type_packed(tc, "bool", tc->byte, 1);
+    tc->bool_type->is_bool = true;
     tc->object = type_obj(tc, "object");
     tc->string = type_string(tc, "String");
     tc->float_type = type_float(tc, "float", 4);
@@ -345,6 +347,7 @@ size_t type_align(const Type *t) {
 }
 
 bool type_is_unsigned(const Type *t) {
+    if (t && t->is_bool) return true;
     if (!t) return false;
     if (t->kind == TYPE_ENUM) return type_is_unsigned(t->base);
     if (t->kind == TYPE_PACKED && t->is_float) return false;

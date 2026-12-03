@@ -118,7 +118,7 @@ def inventory(header, library, binding=None, target=TARGET, clang_args=(), clang
         type_ = type_.get_canonical()
         kind = type_.kind
         if kind == ci.TypeKind.BOOL:
-            return set() if result and type_.get_size() == 1 else {"c_bool"}
+            return set() if type_.get_size() == 1 and type_.get_align() == 1 else {"c_bool"}
         if kind == ci.TypeKind.ENUM:
             return {"enum_type"}
         if kind in {ci.TypeKind.FUNCTIONPROTO, ci.TypeKind.FUNCTIONNOPROTO}:

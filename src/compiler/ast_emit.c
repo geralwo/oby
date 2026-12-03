@@ -270,6 +270,7 @@ static void emit_expr(Text *t, const ASTNode *node) {
     if (!plain) t_char(t, '(');
 
     switch (node->kind) {
+        case AST_BOOL_LITERAL:
         case AST_NUMBER_LITERAL:
             t_put_n(t, node->as.literal.value ? node->as.literal.value : "0",
                     node->as.literal.value ? node->as.literal.len : 1);
@@ -943,8 +944,9 @@ static void dump_node(Text *t, const ASTNode *node) {
             t_char(t, ')');
             break;
 
+        case AST_BOOL_LITERAL:
         case AST_NUMBER_LITERAL:
-            t_put(t, "(number ");
+            t_put(t, node->kind == AST_BOOL_LITERAL ? "(bool " : "(number ");
             dump_text(t, node->as.literal.value ? node->as.literal.value : "",
                       node->as.literal.value ? node->as.literal.len : 0);
             t_put(t, " len=");

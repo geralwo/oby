@@ -32,6 +32,7 @@ typedef enum {
     KIND_FLOAT64 = 5,   /* 8 bytes, IEEE-754 */
     KIND_UINT32  = 6,   /* 4 bytes, unsigned integer */
     KIND_UINT64  = 7,   /* 8 bytes, unsigned integer */
+    KIND_BOOL    = 8,   /* 1 byte, normalized to 0 or 1 */
 } ValueKind;
 
 /* Legacy storage classifications retained in instruction/host interfaces.

@@ -43,6 +43,10 @@ static bool is_float_type(Type *t);
    return its value. Used for enum auto-increment and constant counts. */
 static bool int_const_value(ASTNode *node, long long *out) {
     if (!node) return false;
+    if (node->kind == AST_BOOL_LITERAL) {
+        *out = !strcmp(node->as.literal.value, "true");
+        return true;
+    }
     if (node->kind == AST_NUMBER_LITERAL && node->token.kind == TOKEN_NUMBER) {
         unsigned long long v;
         if (!parse_int_literal(node->as.literal.value, &v)) return false;
@@ -269,6 +273,8 @@ static ASTNode *path_prefix(Sema *s, ASTNode *path, size_t count) {
    fits a strictly wider signed one (byte -> int, uint -> int64); a signed
    source never fits an unsigned one (its negatives do not). */
 static bool int_nests(Type *to, Type *from) {
+    if (from->is_bool) return true;
+    if (to->is_bool) return false;
     bool to_u = type_is_unsigned(to), from_u = type_is_unsigned(from);
     if (to_u == from_u) return to->size >= from->size;
     if (!from_u) return false;               /* signed -> unsigned */
@@ -328,7 +334,7 @@ static Type *adapt_literal_to(Sema *s, ASTNode *node, Type *expect) {
     bool neg;
     unsigned long long mag;
     if (!literal_int_value(node, &neg, &mag)) return NULL;
-    if (!expect || expect->kind == TYPE_ENUM || !is_numeric(expect) ||
+    if (!expect || expect->is_bool || expect->kind == TYPE_ENUM || !is_numeric(expect) ||
         is_float_type(expect))
         return NULL;
     if (!literal_fits(expect, neg, mag)) {
@@ -349,6 +355,7 @@ static Type *adapt_literal_to(Sema *s, ASTNode *node, Type *expect) {
 static void adapt_operand_literal(Sema *s, ASTNode *side, Type **type, Type *other) {
     Type *t = *type;
     if (!t || !other) return;
+    if (t->is_bool || other->is_bool) return;
     if (t->kind == TYPE_UNKNOWN || other->kind == TYPE_UNKNOWN) return;
     if (!is_numeric(t) || !is_numeric(other)) return;
     if (is_float_type(t) || is_float_type(other)) return;
@@ -1071,6 +1078,7 @@ static bool assignable(Sema *s, Type *target, Type *value) {
     /* An enum value is assignable to its underlying type. */
     if (value->kind == TYPE_ENUM) return assignable(s, target, value->base);
     if (is_numeric(target) && is_numeric(value)) {
+        if (target->is_bool || value->is_bool) return true;
         bool tf = is_float_type(target);
         bool vf = is_float_type(value);
         if (tf && vf) return true;                          /* float <-> double */
@@ -1079,6 +1087,7 @@ static bool assignable(Sema *s, Type *target, Type *value) {
         return int_nests(target, value);                    /* value-preserving only */
     }
     if (target->kind == TYPE_ARRAY && value->kind == TYPE_ARRAY) {
+        if (target->base != value->base && (target->base->is_bool || value->base->is_bool)) return false;
         /* A known length must match; 0 means unknown (growable). */
         if (target->size != 0 && value->size != 0 && target->size != value->size) return false;
         if (!!target->base->referent != !!value->base->referent) return false;
@@ -1092,12 +1101,14 @@ static bool assignable(Sema *s, Type *target, Type *value) {
         if (target->param_count != value->param_count ||
             type_owns_value(target->ret) != type_owns_value(value->ret)) return false;
         for (size_t i = 0; i < target->param_count; i++)
-            if (type_param_moves(target, i) != type_param_moves(value, i) ||
+            if ((target->params[i] != value->params[i] && (target->params[i]->is_bool || value->params[i]->is_bool)) ||
+                type_param_moves(target, i) != type_param_moves(value, i) ||
                 (target->params[i] != value->params[i] &&
                  (type_is_subtype(target->params[i], value->params[i]) || type_is_subtype(value->params[i], target->params[i]))) ||
                 !assignable(s, target->params[i], value->params[i])) return false;
         if (target->ret != value->ret &&
             (type_is_subtype(target->ret, value->ret) || type_is_subtype(value->ret, target->ret))) return false;
+        if (target->ret != value->ret && (target->ret->is_bool || value->ret->is_bool)) return false;
         return assignable(s, target->ret, value->ret);
     }
     return false;
@@ -1112,6 +1123,9 @@ static Type *promote(Sema *s, Type *a, Type *b, Token tok) {
         sema_error(s, tok, "'%.*s' needs integer operands", (int)tok.length, tok.start);
         return s->types.unknown;
     }
+    if (a->is_bool && b->is_bool) return s->types.int_type;
+    if (a->is_bool && is_numeric(b)) return !b->is_float && b->size < 4 ? s->types.int_type : b;
+    if (b->is_bool && is_numeric(a)) return !a->is_float && a->size < 4 ? s->types.int_type : a;
     if (a == b) return a;
     if (is_numeric(a) && is_numeric(b)) {
         bool af = is_float_type(a);
@@ -1145,7 +1159,7 @@ static Type *promote(Sema *s, Type *a, Type *b, Token tok) {
 static bool default_syntax(ASTNode *v) {
     if (!v) return false;
     switch (v->kind) {
-        case AST_NUMBER_LITERAL: case AST_STRING_LITERAL: case AST_CHAR_LITERAL:
+        case AST_BOOL_LITERAL: case AST_NUMBER_LITERAL: case AST_STRING_LITERAL: case AST_CHAR_LITERAL:
         case AST_NULL: case AST_PATH:
             return true;
         case AST_UNARY_EXPR:
@@ -2083,8 +2097,8 @@ static void check_comparison_member(Sema *s, Type *owner, const char *member,
                    owner->name ? owner->name : "?");
         return;
     }
-    if (mt->ret != lookup_builtin(s, "int"))
-        sema_error(s, at, "'::%s' must return 'int'", member);
+    if (mt->ret != lookup_builtin(s, "int") && mt->ret != s->types.bool_type)
+        sema_error(s, at, "'::%s' must return 'int' or 'bool'", member);
 }
 
 /* A comparison that follows from `::==` and `::<` rather than being defined. */
@@ -2500,7 +2514,7 @@ static bool source_c_type(Sema *s, Type *type, bool result, unsigned depth) {
     if (type->kind == TYPE_VOID) return result;
     if (type->kind != TYPE_PACKED) return false;
     if (!type->count)
-        return type == s->types.byte || type == s->types.int_type || type == s->types.uint_type ||
+        return type == s->types.bool_type || type == s->types.byte || type == s->types.int_type || type == s->types.uint_type ||
             type == s->types.int64_type || type == s->types.uint64_type ||
             type == s->types.float_type || type == s->types.double_type;
     for (size_t i = 0; i < type->count; i++)
@@ -3487,14 +3501,7 @@ static void rewrite_comparison(Sema *s, ASTNode *node, Symbol *member) {
     call->as.call.args = arena_array_new(s->arena, sizeof(ASTNode *));
     array_push(call->as.call.args, &left);
     array_push(call->as.call.args, &right);
-    call->type = lookup_builtin(s, "int");
-
-    if (!negate) {
-        node->kind = AST_CALL;
-        node->as.call = call->as.call;
-        node->type = call->type;
-        return;
-    }
+    call->type = member->type->ret;
 
     /* `a != b` is `not T::==(a, b)`, and the same shape for `<=` and `>=`. */
     Token not_tok;
@@ -3503,10 +3510,17 @@ static void rewrite_comparison(Sema *s, ASTNode *node, Symbol *member) {
     not_tok.length = 3;
     not_tok.line = node->token.line;
     not_tok.message = NULL;
+    if (!negate) {
+        ASTNode *inner = ast_node_new(s->arena, AST_UNARY_EXPR, node->token);
+        inner->as.unary.op = not_tok;
+        inner->as.unary.operand = call;
+        inner->type = s->types.bool_type;
+        call = inner;
+    }
     node->kind = AST_UNARY_EXPR;
     node->as.unary.op = not_tok;
     node->as.unary.operand = call;
-    node->type = lookup_builtin(s, "int");
+    node->type = s->types.bool_type;
 }
 
 /* True if `t` is the contextual keyword `kw`. */
@@ -3610,6 +3624,7 @@ static void resolve_binary(Sema *s, ASTNode *node, Type *lt, Type *rt,
        value. The count may be any integer; it is read as a 64-bit value at run
        time, so `x << 63` needs a 64-bit value. */
     if (op.kind == TOKEN_SHIFT_LEFT || op.kind == TOKEN_SHIFT_RIGHT) {
+        if (lt && lt->is_bool) lt = s->types.int_type;
         if (lt && lt->kind != TYPE_UNKNOWN && (!is_numeric(lt) || is_float_type(lt))) {
             char got[64];
             type_str(lt, got, sizeof(got));
@@ -5844,6 +5859,8 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
     if (!node) return s->types.void_type;
 
     switch (node->kind) {
+        case AST_BOOL_LITERAL:
+            return node->type = s->types.bool_type;
         case AST_NUMBER_LITERAL:
             if (node->token.kind == TOKEN_FLOAT) {
                 /* A float literal is a `float`; the lowercase `f` suffix only
@@ -6446,7 +6463,7 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
                 r = reference_read(s, node->as.binary.right, r);
             }
             if (pointer_compare && (type_is_storage_reference(l) || type_is_storage_reference(r))) {
-                node->type = s->types.int_type;
+                node->type = s->types.bool_type;
                 return node->type;
             }
             /* A literal operand takes the other side's integer type when the
@@ -6496,10 +6513,10 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
                                "cannot compare '%s' and '%s'; convert one side explicitly",
                                a, b);
                 }
-                node->type = lookup_builtin(s, "int");
+                node->type = s->types.bool_type;
             } else if (token_is_word(node->as.binary.op, "and") ||
                        token_is_word(node->as.binary.op, "or")) {
-                /* Logical operators: integer operands, int result. */
+                /* Numeric truth tests, boolean result. */
                 if (l && l->kind != TYPE_UNKNOWN && !is_numeric(l)) {
                     char got[64];
                     type_str(l, got, sizeof(got));
@@ -6512,7 +6529,7 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
                     sema_error(s, node->token, "'%.*s' needs integer operands, got '%s'",
                                (int)node->as.binary.op.length, node->as.binary.op.start, got);
                 }
-                node->type = lookup_builtin(s, "int");
+                node->type = s->types.bool_type;
             } else {
                 resolve_binary(s, node, l, r, node->as.binary.op, binary_op_name(op));
             }
@@ -6550,6 +6567,7 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
                 }
                 node->type = t;
             } else if (node->as.unary.op.kind == TOKEN_TILDE) {
+                if (t && t->is_bool) t = s->types.int_type;
                 /* `~`: integer operand, the operand's own type (no promotion). */
                 if (t && t->kind != TYPE_UNKNOWN && (!is_numeric(t) || is_float_type(t))) {
                     char got[64];
@@ -6559,13 +6577,13 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
                 }
                 node->type = t;
             } else if (token_is_word(node->as.unary.op, "not")) {
-                /* `not`: integer operand, int result. */
+                /* `not`: numeric truth test, boolean result. */
                 if (t && t->kind != TYPE_UNKNOWN && !is_numeric(t)) {
                     char got[64];
                     type_str(t, got, sizeof(got));
                     sema_error(s, node->token, "'not' needs an integer operand, got '%s'", got);
                 }
-                node->type = lookup_builtin(s, "int");
+                node->type = s->types.bool_type;
             } else {
                 /* The parser only makes `+`, `-`, `~` and `not`; never let
                    anything else quietly act like `not`. */
@@ -7906,6 +7924,7 @@ void sema_check(Sema *s, ASTNode *program, const char *path) {
     s->defer_inst = true;
 
     scope_define(s->arena, s->global, "byte", s->types.byte, SYM_TYPE, false);
+    scope_define(s->arena, s->global, "bool", s->types.bool_type, SYM_TYPE, false);
     scope_define(s->arena, s->global, "object", s->types.object, SYM_TYPE, false);
     scope_define(s->arena, s->global, "void", s->types.void_type, SYM_TYPE, false);
     scope_define(s->arena, s->global, "String", s->types.string, SYM_TYPE, false);

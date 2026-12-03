@@ -4,6 +4,7 @@ Status: implementation in progress; inventory, typed parameter packs, and the
 runtime-context/callable-entry foundation, compiler concurrency summaries, and
 scoped helper/capture proofs, isolated host entry, owned tasks and initial
 language Thread spawn/join and recoverable outcomes are implemented.
+Native bool and its C ABI/bindgen mapping are implemented as described below.
 
 Implementation started after checkpoint commit `4e35a25`. API inventory work is
 in `d7e7c91`; typed parameter packs are implemented as described below. Further
@@ -37,6 +38,40 @@ Raylib creates its own audio thread. Completing the binding requires safe C
 callback entry and lifetime management on that thread; it does not require an
 Oby cancellation or synchronization library. Any new public language/API design
 must be discussed with the user before implementation.
+
+### Progress: native bool and C boolean interoperability
+
+- Added one native `bool`, true/false literals and a one-byte canonical 0/1
+  representation matching C `_Bool` on the pinned target. C parameters, results,
+  pointers and mixed struct fields use this same type through generated bindings.
+- Recorded the user's C-style implicit numeric conversion choice: zero is false,
+  nonzero is true, bool converts to numeric 0/1, and comparisons/logical operators
+  return bool. Integer conditions remain accepted. Floating truth tests happen
+  before truncation, including NaN/infinity; logical operators short-circuit.
+- Kept byte distinct. Value conversions do not reinterpret array storage or
+  function parameter/result layouts. Arithmetic promotes boolean operands;
+  comparison operators may return bool or the legacy int. Internal int32
+  comparison results are staged before narrowing so adjacent byte storage is safe.
+- Added a distinct bool C ABI descriptor/fingerprint and FFI normalization for
+  scalar and aggregate arguments/results. Bindgen no longer rejects C bool
+  parameters/fields. Old manually written byte result declarations still work.
+- Format **34** carries the bool value kind. Tests cover typed/default/generic
+  values, arrays, packed fields, references, comparisons, short-circuiting, numeric
+  conversions and Thread inputs/captures/results. C oracle tests verify scalar
+  and aggregate ABI, offsets/alignment, overflow arguments, pointer writes,
+  normalization, generated bindings and relocated bytecode/bundles. Source
+  emission and frontend/VM archive builds agree. Guide: `docs/bool.md`.
+- Validation: **380 passed, 0 failed** in the existing workspace. ASan/UBSan
+  with leak detection and TSan pass the bool/Thread/runtime regressions; the C
+  ABI integration also passes through an ASan/UBSan compiler/VM. An isolated
+  checkout verifies 376 tests without the unrelated enum edits; two lexer tests
+  require the existing ignored `examples/lexer/lexer.oby` fixture and cannot run
+  there. Both pass in the workspace suite. The refreshed raylib inventory has no
+  C-bool blocker: remaining type categories are integer widths (37 functions),
+  inline arrays (30), function pointers (10) and variadic calls (2), overlapping.
+- The remaining ordinary C ABI work starts with narrow integers, then the other
+  array/alias/constant/view generator gaps. Callback, variadic and audio gates
+  remain pending. No new threading APIs are part of this milestone.
 
 ### Progress: runtime contexts and callable entry
 
@@ -598,9 +633,10 @@ native declarations without concurrency contracts are not implicitly thread-safe
 - Preserve existing condition truthiness. The user explicitly confirmed that
   `if 1` remains valid; integer zero is false and nonzero is true. Adding `bool`
   does not make conditions bool-only.
-- Before implementation, agree on comparison/logical result types and numeric
-  conversions. These language rules must not be silently inferred from the old
-  byte result mapping.
+- The user selected C-style implicit numeric conversions: numeric zero becomes
+  false, nonzero becomes true, and bool converts to numeric 0/1. Comparisons and
+  `and`/`or`/`not` return bool, with true/false literals. Integer conditions remain
+  accepted. Numeric conversions apply to values, not array/function storage ABI.
 - Map plain char storage to byte with target signedness recorded where numeric
   interpretation matters. Use libclang's target sizes/alignment for enums.
 - Generate every public struct and typedef alias, including pointer aliases and

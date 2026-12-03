@@ -66,7 +66,7 @@ static size_t lender(Proof *proof, ASTNode *node) {
 static bool inline_copy(ASTNode *node, unsigned depth) {
     if (!node || depth > 128 || concurrency_transfer_requirements(node->type)) return false;
     switch (node->kind) {
-    case AST_NUMBER_LITERAL: case AST_CHAR_LITERAL: case AST_NULL: return true;
+    case AST_BOOL_LITERAL: case AST_NUMBER_LITERAL: case AST_CHAR_LITERAL: case AST_NULL: return true;
     case AST_PATH:
         return node->sym && (node->sym->has_const || (!node->sym->is_global && !node->sym->is_receiver && node->sym->kind != SYM_MEMBER));
     case AST_BINARY_EXPR: return inline_copy(node->as.binary.left, depth + 1) && inline_copy(node->as.binary.right, depth + 1);
@@ -78,7 +78,7 @@ static bool construction_expression(ASTNode *node, unsigned depth) {
     if (!node || depth > 128 || (concurrency_transfer_requirements(node->type) &
         (CONCURRENCY_TRANSFER_BORROWED | CONCURRENCY_TRANSFER_CALLABLE | CONCURRENCY_TRANSFER_UNKNOWN))) return false;
     switch (node->kind) {
-    case AST_NUMBER_LITERAL: case AST_CHAR_LITERAL: case AST_STRING_LITERAL: case AST_NULL: return true;
+    case AST_BOOL_LITERAL: case AST_NUMBER_LITERAL: case AST_CHAR_LITERAL: case AST_STRING_LITERAL: case AST_NULL: return true;
     case AST_PATH:
         return node->sym && (node->sym->has_const || (!node->sym->is_global && !node->sym->is_receiver && node->sym->kind != SYM_MEMBER));
     case AST_BINARY_EXPR:
@@ -443,10 +443,12 @@ static void statement(Proof *proof, ASTNode *node) {
         if (container && concurrency_transfer_requirements(node->as.member_assign.value->type)) root(proof, container)->proven = false;
         return;
     }
-    if (node->kind == AST_IF && node->as.if_stmt.cond->kind == AST_NUMBER_LITERAL &&
-        (!strcmp(node->as.if_stmt.cond->as.literal.value, "0") || !strcmp(node->as.if_stmt.cond->as.literal.value, "1"))) {
+    if (node->kind == AST_IF && (node->as.if_stmt.cond->kind == AST_BOOL_LITERAL ||
+        (node->as.if_stmt.cond->kind == AST_NUMBER_LITERAL &&
+        (!strcmp(node->as.if_stmt.cond->as.literal.value, "0") || !strcmp(node->as.if_stmt.cond->as.literal.value, "1"))))) {
         expression(proof, node->as.if_stmt.cond);
-        statement(proof, !strcmp(node->as.if_stmt.cond->as.literal.value, "1") ?
+        bool truth = !strcmp(node->as.if_stmt.cond->as.literal.value, "1") || !strcmp(node->as.if_stmt.cond->as.literal.value, "true");
+        statement(proof, truth ?
             node->as.if_stmt.then_branch : node->as.if_stmt.else_branch);
         return;
     }

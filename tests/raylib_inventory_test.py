@@ -107,7 +107,7 @@ void variadic(const char *format, ...) { (void)format; }
     assert report["summary"]["unknown_bindings"] == ["stale"]
     assert not functions["plain"]["requires"]
     assert not functions["boolean_result"]["requires"]
-    assert functions["complex_value"]["requires"] == ["c_bool", "inline_array", "integer_width"]
+    assert functions["complex_value"]["requires"] == ["inline_array", "integer_width"]
     assert functions["callback"]["requires"] == ["function_pointer"]
     assert functions["variadic"]["requires"] == ["variadic_call"]
     assert functions["typed_enum"]["requires"] == ["enum_type"]

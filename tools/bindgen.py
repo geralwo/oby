@@ -50,7 +50,7 @@ def generate(args):
             t=c.underlying_typedef_type.get_canonical()
             if t.kind == ci.TypeKind.RECORD: records[t.get_declaration().get_usr()]=c.spelling
     layouts={}; declarations=[]; visiting=set()
-    reserved={'ref','struct','move','use','extern','return','if','else','for','while','switch','case','self','break','continue','null','void','int','uint','int64','uint64','byte','float','double','String'}
+    reserved={'ref','struct','move','use','extern','return','if','else','for','while','switch','case','self','break','continue','null','true','false','void','bool','int','uint','int64','uint64','byte','float','double','String'}
     def ident(name):
         if not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*',name) or name in reserved:
             raise Unsupported(f'C name {name!r} requires an explicit naming adaptation')
@@ -64,6 +64,7 @@ def generate(args):
             raise Unsupported('explicitly aligned typedefs require an adapter')
         t=canonical; k=t.kind; size=t.get_size()
         if k == ci.TypeKind.VOID: return 'void'
+        if k == ci.TypeKind.BOOL and size == 1 and t.get_align() == 1: return 'bool'
         if k == ci.TypeKind.UCHAR and size == 1: return 'byte'
         if k in {ci.TypeKind.INT,ci.TypeKind.LONG,ci.TypeKind.LONGLONG} and size in (4,8): return 'int' if size == 4 else 'int64'
         if k in {ci.TypeKind.UINT,ci.TypeKind.ULONG,ci.TypeKind.ULONGLONG} and size in (4,8): return 'uint' if size == 4 else 'uint64'
@@ -128,11 +129,7 @@ def generate(args):
                     raise Unsupported('self-contained bindings use actual C types; convert Strings with to_cstr() and manage buffers/resources explicitly (or select --legacy-manifest for old conversion hints)')
                 symbol=ident(f.spelling)
                 params=[type_name(p.type)+' '+ident(p.spelling or f'arg{i}') for i,p in enumerate(f.get_arguments())]
-                result_type=f.result_type.get_canonical()
-                # C _Bool returns canonical 0/1 in one byte on these targets.
-                # Expose it as byte; bool parameters/fields still need a distinct
-                # normalization contract and remain rejected by type_name().
-                result='byte' if result_type.kind == ci.TypeKind.BOOL and result_type.get_size()==1 else type_name(f.result_type)
+                result=type_name(f.result_type)
                 lines.append('    '+symbol+'('+', '.join(params)+')'+(' -> '+result if result!='void' else ''))
                 alias=ident(hint.get('alias',args.native_prefix+symbol))
                 if alias!=symbol: aliases.append(alias+' := '+symbol)
@@ -154,7 +151,7 @@ def generate(args):
             aliases=[namespace+'::'+line.replace(' := ', ' := '+namespace+'::', 1) for line in aliases]
         else:
             block='extern "C" '+oby_string('lib/'+library.name)+' {\n'+'\n'.join(lines)+'\n}'
-        note='// C bool results are represented as byte (0 or 1).\n' if any(f.result_type.get_canonical().kind == ci.TypeKind.BOOL for f in functions) else ''
+        note='// C bool uses the native Oby bool type.\n' if any(f.result_type.get_canonical().kind == ci.TypeKind.BOOL for f in functions) else ''
         text='// Generated from '+header.name+' for '+args.target+'; raw pointers require explicit lifetimes and release.\n'+note+'\n\n'.join(declarations+[block]+aliases)+'\n'
         destination.parent.mkdir(parents=True,exist_ok=True)
         if destination!=library: shutil.copy2(library,destination)

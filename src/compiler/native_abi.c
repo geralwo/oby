@@ -24,7 +24,7 @@ static NativeAbiType *describe(Arena *arena, const Type *type, unsigned depth) {
                 fields[i].offset = type_packed_offset(type, i);
                 fields[i].type = describe(arena, type_packed_element(type, i), depth + 1);
             }
-        } else out->kind = type->is_float ? NATIVE_ABI_FLOAT :
+        } else out->kind = type->is_bool ? NATIVE_ABI_BOOL : type->is_float ? NATIVE_ABI_FLOAT :
             type_is_unsigned(type) ? NATIVE_ABI_UNSIGNED : NATIVE_ABI_SIGNED;
         break;
     case TYPE_STRING: out->kind = NATIVE_ABI_STRING; break;

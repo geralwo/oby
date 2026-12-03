@@ -2,6 +2,7 @@ panic := extern ob_panic(String message) -> void
 // Typed malloc<T>() and free(value) are compiler primitives.
 
 byte::new := extern byte_from_int(int n) -> byte
+bool::new := (bool value) -> bool { return value }
 
 // ASCII character classification. Results are int 0/1; bytes above 127
 // match none of these classes. is_space includes space, tab, LF, VT, FF, CR.

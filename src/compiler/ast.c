@@ -13,7 +13,7 @@ static const char *const ast_kind_names[] = {
     "AST_ASSIGN", "AST_COMPOUND_ASSIGN", "AST_MEMBER_ASSIGN",
     "AST_MEMBER_ACCESS", "AST_CALL", "AST_INDEX", "AST_TABLE_LITERAL",
     "AST_ARRAY_LITERAL", "AST_INTERPOLATED_STRING", "AST_BINARY_EXPR",
-    "AST_UNARY_EXPR", "AST_CONDITIONAL_EXPR", "AST_NUMBER_LITERAL", "AST_STRING_LITERAL",
+    "AST_UNARY_EXPR", "AST_CONDITIONAL_EXPR", "AST_NUMBER_LITERAL", "AST_BOOL_LITERAL", "AST_STRING_LITERAL",
     "AST_CHAR_LITERAL", "AST_PATH", "AST_RETURN", "AST_BREAK",
     "AST_CONTINUE", "AST_IF", "AST_WHILE", "AST_FOR", "AST_SWITCH",
     "AST_CASE", "AST_NULL", "AST_USE", "AST_FUNC_LITERAL", "AST_EXTERN_DEF", "AST_EXTERN_BLOCK",
@@ -254,6 +254,7 @@ ASTNode *ast_clone(Arena *arena, ASTNode *node) {
             c->as.conditional.else_expr = ast_clone(arena, node->as.conditional.else_expr);
             break;
 
+        case AST_BOOL_LITERAL:
         case AST_NUMBER_LITERAL:
         case AST_STRING_LITERAL:
         case AST_CHAR_LITERAL:
@@ -624,6 +625,11 @@ static void validate_node(AstCheck *v, const ASTNode *node) {
             v_req(v, node, node->as.conditional.else_expr, "else expression");
             break;
 
+        case AST_BOOL_LITERAL:
+            if (!node->as.literal.value ||
+                (strcmp(node->as.literal.value, "true") && strcmp(node->as.literal.value, "false")))
+                v_report(v, node, "not a boolean literal");
+            break;
         case AST_NUMBER_LITERAL:
             if (!node->as.literal.value) v_missing(v, node, "literal text");
             if (node->token.kind != TOKEN_NUMBER && node->token.kind != TOKEN_FLOAT)
@@ -918,6 +924,7 @@ void ast_for_each_child(ASTNode *node, void *ctx, void (*visit)(ASTNode *, void 
             visit_list(node->as.func_type.params, ctx, visit);
             visit(node->as.func_type.ret, ctx);
             return;
+        case AST_BOOL_LITERAL:
         case AST_NUMBER_LITERAL:
         case AST_STRING_LITERAL:
         case AST_CHAR_LITERAL:
