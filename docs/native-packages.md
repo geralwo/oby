@@ -51,7 +51,7 @@ header configuration must match the target architecture and C ABI. Generation
 neither compiles nor opens the supplied library. The runnable
 [example](../examples/native-ffi/README.md) includes a precompiled-library option.
 
-Supported source C types are bool, byte, signed/unsigned 32/64-bit integers,
+Supported source C types are bool, byte, uint16, signed/unsigned 32/64-bit integers,
 float/double, void, typed/opaque data pointers and naturally laid out nonempty
 structs, including large and nested structs. Define struct fields with ordinary
 Oby syntax; no second layout description is required. Strings, managed arrays,

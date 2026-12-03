@@ -231,6 +231,7 @@ void type_context_init(TypeContext *tc, Arena *arena) {
     /* Native integer types: fixed-width packed values over `byte`. */
     tc->int_type = type_packed(tc, "int", tc->byte, 4);
     tc->uint_type = type_packed(tc, "uint", tc->byte, 4);
+    tc->uint16_type = type_packed(tc, "uint16", tc->byte, 2);
     tc->int64_type = type_packed(tc, "int64", tc->byte, 8);
     tc->uint64_type = type_packed(tc, "uint64", tc->byte, 8);
 }

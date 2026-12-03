@@ -264,7 +264,7 @@ true unless it is `NULL`. Integer conditions remain supported.
 
 A program image is an owned, serialized artifact defined in `bytecode/`.
 `oby --compile` writes one; `oby-run` loads it without compiler code. `--bundle`
-appends an image to the runtime-only runner. The format is **34**, with named
+appends an image to the runtime-only runner. The format is **35**, with named
 destruction schemas, cleanup tables and a native import manifest.
 
 The image reader checks structural metadata and import-table integrity without

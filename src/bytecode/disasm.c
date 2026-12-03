@@ -5,7 +5,7 @@
 
 /* The `ValueKind` names, indexed by the enum. */
 static const char *const KINDS[] = {
-    "tagged", "byte", "int", "float", "int64", "double", "uint", "uint64", "bool",
+    "tagged", "byte", "int", "float", "int64", "double", "uint", "uint64", "bool", "uint16",
 };
 
 static const char *kind_name(unsigned n) {

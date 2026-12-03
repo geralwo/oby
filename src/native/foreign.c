@@ -84,6 +84,7 @@ static ForeignType *describe(NativeForeign *p, const char *name, unsigned depth)
         {"void", NATIVE_ABI_VOID, &ffi_type_void}, {"int", NATIVE_ABI_SIGNED, &ffi_type_sint32},
         {"int64", NATIVE_ABI_SIGNED, &ffi_type_sint64}, {"byte", NATIVE_ABI_UNSIGNED, &ffi_type_uint8},
         {"bool", NATIVE_ABI_BOOL, &ffi_type_uint8},
+        {"uint16", NATIVE_ABI_UNSIGNED, &ffi_type_uint16},
         {"uint", NATIVE_ABI_UNSIGNED, &ffi_type_uint32}, {"uint64", NATIVE_ABI_UNSIGNED, &ffi_type_uint64},
         {"float", NATIVE_ABI_FLOAT, &ffi_type_float}, {"double", NATIVE_ABI_FLOAT, &ffi_type_double}
     };
@@ -200,6 +201,7 @@ static const char *invoke(const NativeBinding *binding, void *input, void *resul
     if ((type->kind == NATIVE_ABI_SIGNED || type->kind == NATIVE_ABI_UNSIGNED || type->kind == NATIVE_ABI_BOOL) && type->size < sizeof(ffi_arg)) {
         ffi_arg wide; memcpy(&wide, returned, sizeof wide);
         if (type->size == 1) { uint8_t narrow = (uint8_t)wide; memcpy(result, &narrow, 1); }
+        else if (type->size == 2) { uint16_t narrow = (uint16_t)wide; memcpy(result, &narrow, 2); }
         else if (type->size == 4) { uint32_t narrow = (uint32_t)wide; memcpy(result, &narrow, 4); }
     } else memcpy(result, returned, type->size);
     normalize(type, result);

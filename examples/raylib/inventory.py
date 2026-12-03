@@ -153,6 +153,8 @@ def inventory(header, library, binding=None, target=TARGET, clang_args=(), clang
             return needed
         if kind == ci.TypeKind.UCHAR and type_.get_size() == 1:
             return set()
+        if kind == ci.TypeKind.USHORT and type_.get_size() == 2 and type_.get_align() == 2:
+            return set()
         if kind in {ci.TypeKind.INT, ci.TypeKind.UINT, ci.TypeKind.LONG,
                     ci.TypeKind.ULONG, ci.TypeKind.LONGLONG, ci.TypeKind.ULONGLONG}:
             return set() if type_.get_size() in (4, 8) else {"integer_width"}

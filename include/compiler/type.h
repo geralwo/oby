@@ -205,6 +205,7 @@ typedef struct {
     Type *double_type;
     Type *int_type;
     Type *uint_type;
+    Type *uint16_type;
     Type *int64_type;
     Type *uint64_type;
 } TypeContext;
@@ -257,7 +258,7 @@ size_t type_align(const Type *t);
    `(int, String) -> void`). Always NUL-terminates. */
 void type_str(const Type *t, char *buf, size_t cap);
 
-/* True for the unsigned integer types (`byte`, `uint`, `uint64`). Used by the
+/* True for the unsigned integer types (`byte`, `uint16`, `uint`, `uint64`). Used by the
    numeric conversion rules and to pick the VM kind. */
 bool type_is_unsigned(const Type *t);
 

@@ -4,7 +4,7 @@ Status: implementation in progress; inventory, typed parameter packs, and the
 runtime-context/callable-entry foundation, compiler concurrency summaries, and
 scoped helper/capture proofs, isolated host entry, owned tasks and initial
 language Thread spawn/join and recoverable outcomes are implemented.
-Native bool and its C ABI/bindgen mapping are implemented as described below.
+Native bool, uint16 and their C ABI/bindgen mappings are implemented below.
 
 Implementation started after checkpoint commit `4e35a25`. API inventory work is
 in `d7e7c91`; typed parameter packs are implemented as described below. Further
@@ -38,6 +38,34 @@ Raylib creates its own audio thread. Completing the binding requires safe C
 callback entry and lifetime management on that thread; it does not require an
 Oby cancellation or synchronization library. Any new public language/API design
 must be discussed with the user before implementation.
+
+### Progress: uint16 and unsigned-short interoperability
+
+- Added the user-approved general `uint16` scalar: 0–65535, two-byte storage and
+  alignment on the pinned target. Literals are range checked, preserving
+  conversions widen implicitly, and `uint16(value)` explicitly keeps the low
+  16 bits of an integer. The scalar constructor reuses the existing numeric
+  conversion instruction and works in workers without a new native-call API.
+- Added exact-width VM loads/stores, arithmetic, unsigned comparisons, bitwise
+  operations, shifts and conversions. Unsigned multiplication uses a wide
+  unsigned intermediate to avoid signed C overflow. Array and function storage
+  cannot be silently reinterpreted at another scalar width.
+- Bindgen maps C `unsigned short` to uint16 in values, fields and pointers.
+  Libffi small-result handling now extracts two-byte results. C oracle tests
+  cover mixed layouts, pointer/array mutation, alignment, register overflow
+  arguments and relocated artifacts. A compiled probe against the pinned
+  raylib.h verifies the actual Mesh layout and by-value calls with indices
+  0, 32768 and 65535. No raylib-specific compiler/runtime handling was added.
+- Format **35** adds the uint16 value kind. Full workspace suite: **383 passed,
+  0 failed**. Source, saved bytecode, standalone runner, bundles and emitted
+  source agree; frontend/VM archives build. ASan/UBSan with leak detection and
+  TSan pass the scalar/Thread/runtime tests. C ABI and actual Mesh probes also
+  pass through an ASan/UBSan compiler/VM. Guide: `docs/uint16.md`.
+- Refreshed inventory: 576 of 619 functions have no known type blocker.
+  Remaining categories overlap: 16 integer-width cases (char storage), 30 inline
+  array cases, 10 function-pointer cases and 2 variadic calls. The next ordinary
+  ABI work is inline C arrays, including character-array storage; aliases and
+  constants, callbacks/variadics, audio and final package integration remain.
 
 ### Progress: native bool and C boolean interoperability
 
@@ -625,8 +653,8 @@ native declarations without concurrency contracts are not implicitly thread-safe
   16-bit mesh indices and C bool parameters/fields. The user selected one native
   Oby `bool` type compatible with C bool, with no separate C-only boolean type.
   `byte` remains unsigned 8-bit. The next concrete missing width in this header
-  is `Mesh.indices`: C `unsigned short`. A general `uint16` with existing integer
-  conversion rules is proposed; user confirmation is pending. Additional narrow
+  is `Mesh.indices`: C `unsigned short`. The user approved a general `uint16`
+  with existing integer conversion rules. Additional narrow
   types are not implied prerequisites and need their own demonstrated use and
   language decision before implementation.
 - Native `bool` has false/true values and canonical 0/1 storage. On the pinned

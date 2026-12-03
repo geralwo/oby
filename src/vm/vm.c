@@ -88,6 +88,7 @@ static size_t kind_size(int kind) {
     switch (kind) {
         case KIND_BOOL:
         case KIND_BYTE:    return 1;
+        case KIND_UINT16:  return 2;
         case KIND_INT32:
         case KIND_UINT32:
         case KIND_FLOAT32: return 4;
@@ -100,6 +101,8 @@ static size_t kind_size(int kind) {
 
 static uint8_t load_byte(const void *slot) { uint8_t value; memcpy(&value, slot, sizeof value); return value; }
 static void store_byte(void *slot, uint8_t value) { memcpy(slot, &value, sizeof value); }
+static uint16_t load_u16(const void *slot) { uint16_t value; memcpy(&value, slot, sizeof value); return value; }
+static void store_u16(void *slot, uint16_t value) { memcpy(slot, &value, sizeof value); }
 static int32_t load_i32(const void *slot) { int32_t value; memcpy(&value, slot, sizeof value); return value; }
 static void store_i32(void *slot, int32_t value) { memcpy(slot, &value, sizeof value); }
 static uint32_t load_u32(const void *slot) { uint32_t value; memcpy(&value, slot, sizeof value); return value; }
@@ -118,6 +121,7 @@ static int64_t read_int(int kind, const uint8_t *p) {
     switch (kind) {
     case KIND_BOOL: return load_byte(p) != 0;
     case KIND_BYTE: { uint8_t value; memcpy(&value, p, sizeof value); return value; }
+    case KIND_UINT16: return load_u16(p);
     case KIND_INT32: { int32_t value; memcpy(&value, p, sizeof value); return value; }
     case KIND_UINT32: { uint32_t value; memcpy(&value, p, sizeof value); return value; }
     case KIND_INT64: { int64_t value; memcpy(&value, p, sizeof value); return value; }
@@ -131,6 +135,7 @@ static void write_int(int kind, uint8_t *p, int64_t v) {
     switch (kind) {
     case KIND_BOOL: store_byte(p, v != 0); break;
     case KIND_BYTE: { uint8_t value = (uint8_t)v; memcpy(p, &value, sizeof value); break; }
+    case KIND_UINT16: store_u16(p, (uint16_t)v); break;
     case KIND_INT32: { int32_t value = (int32_t)v; memcpy(p, &value, sizeof value); break; }
     case KIND_UINT32: { uint32_t value = (uint32_t)v; memcpy(p, &value, sizeof value); break; }
     case KIND_INT64: memcpy(p, &v, sizeof v); break;
@@ -943,6 +948,17 @@ static int vm_execute(VM *vm, const ExecutionBoundary *boundary) {
                 const uint8_t *pc = vm->stack + f->base + c;
                 bool zero = false;
                 switch (kind) {
+                    case KIND_UINT16: {
+                        /* Unsigned promotion avoids signed-int overflow in
+                           65535 * 65535 before the low 16 bits are stored. */
+                        uint32_t x = load_u16(pb), y = load_u16(pc);
+                        if (div && y == 0) { zero = true; break; }
+                        store_u16(pa, (uint16_t)(op == OP_ADD_INT ? x + y
+                            : op == OP_SUB_INT ? x - y
+                            : op == OP_MUL_INT ? x * y
+                            : op == OP_DIV_INT ? x / y : x % y));
+                        break;
+                    }
                     case KIND_BYTE: {
                         uint8_t x = load_byte(pb), y = load_byte(pc);
                         if (div && y == 0) { zero = true; break; }
@@ -1037,6 +1053,7 @@ static int vm_execute(VM *vm, const ExecutionBoundary *boundary) {
                 const uint8_t *pb = vm->stack + f->base + b;
                 switch (kind) {
                     case KIND_BYTE:  store_byte(pa, (uint8_t)(-load_byte(pb))); break;
+                    case KIND_UINT16: store_u16(pa, (uint16_t)(0u - load_u16(pb))); break;
                     case KIND_INT64: store_i64(pa, -load_i64(pb)); break;
                     case KIND_UINT32: store_u32(pa, (uint32_t)(-load_u32(pb))); break;
                     case KIND_UINT64: store_u64(pa, (uint64_t)(-load_u64(pb))); break;
@@ -1068,6 +1085,11 @@ static int vm_execute(VM *vm, const ExecutionBoundary *boundary) {
                 const uint8_t *pb = vm->stack + f->base + b;
                 const uint8_t *pc = vm->stack + f->base + c;
                 switch (kind) {
+                    case KIND_UINT16: {
+                        uint16_t x = load_u16(pb), y = load_u16(pc);
+                        store_u16(pa, (uint16_t)(op == OP_BAND ? x & y : op == OP_BOR ? x | y : x ^ y));
+                        break;
+                    }
                     case KIND_BYTE: {
                         uint8_t x = load_byte(pb), y = load_byte(pc);
                         store_byte(pa, op == OP_BAND ? (uint8_t)(x & y)
@@ -1110,6 +1132,7 @@ static int vm_execute(VM *vm, const ExecutionBoundary *boundary) {
                 unsigned long long bits = 0;
                 switch (kind) {
                     case KIND_BYTE:   bits = 8;  break;
+                    case KIND_UINT16: bits = 16; break;
                     case KIND_INT32:
                     case KIND_UINT32: bits = 32; break;
                     case KIND_INT64:
@@ -1121,6 +1144,11 @@ static int vm_execute(VM *vm, const ExecutionBoundary *boundary) {
                     return 1;
                 }
                 switch (kind) {
+                    case KIND_UINT16: {
+                        uint32_t x = load_u16(pb);
+                        store_u16(pa, (uint16_t)(op == OP_SHL ? x << count : x >> count));
+                        break;
+                    }
                     case KIND_BYTE: {
                         uint8_t x = load_byte(pb);
                         store_byte(pa, op == OP_SHL ? (uint8_t)(x << count)
@@ -1164,6 +1192,7 @@ static int vm_execute(VM *vm, const ExecutionBoundary *boundary) {
                 const uint8_t *pb = vm->stack + f->base + b;
                 switch (kind) {
                     case KIND_BYTE:   store_byte(pa, (uint8_t)~load_byte(pb)); break;
+                    case KIND_UINT16: store_u16(pa, (uint16_t)~load_u16(pb)); break;
                     case KIND_INT32:
                     case KIND_UINT32: store_u32(pa, ~load_u32(pb)); break;
                     case KIND_INT64:
@@ -1190,6 +1219,9 @@ static int vm_execute(VM *vm, const ExecutionBoundary *boundary) {
                 switch (kind) {
                     case KIND_BOOL:
                         res = cmp_int(op, read_int(KIND_BOOL, pb), read_int(KIND_BOOL, pc));
+                        break;
+                    case KIND_UINT16:
+                        res = cmp_uint(op, load_u16(pb), load_u16(pc));
                         break;
                     case KIND_BYTE:
                         res = cmp_int(op, load_byte(pb), load_byte(pc));

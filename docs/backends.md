@@ -100,7 +100,7 @@ Raw `oby-run` preserves process arguments, including its executable/artifact
 path. Bundled applications preserve their own argv and ignore compiler options.
 The current executable bundling implementation remains Linux/ELF-specific.
 
-## Image format 34
+## Image format 35
 
 Bytecode image definitions and implementation live in `bytecode/`, shared by
 producers and consumers. The header carries magic, version, an import-table
@@ -129,6 +129,9 @@ ThreadOutcome. Rebuild previous images and bundles; old versions are rejected.
 Format 34 adds the one-byte normalized bool value kind and distinct bool C ABI
 descriptor. Comparisons/logical expressions have bool results; internal int32
 comparison results are narrowed explicitly without overwriting adjacent storage.
+Format 35 adds the uint16 value kind, with two-byte loads/stores, arithmetic,
+comparisons and conversions. C `unsigned short` uses an unsigned two-byte ABI
+descriptor; libffi's widened small returns are narrowed to the exact width.
 Named destruction schemas/global cleanup tables and native import declarations
 follow. Native records carry a name, nullable ABI signature, borrowing/owning
 result flags and a structural call-ABI fingerprint. Names and schemas are owned data, not frontend addresses.

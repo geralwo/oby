@@ -304,7 +304,7 @@ static bool literal_int_value(ASTNode *node, bool *neg, unsigned long long *mag)
 static unsigned long long int_type_max(Type *t) {
     if (type_is_unsigned(t))
         return t->size >= 8 ? 18446744073709551615ull
-             : t->size >= 4 ? 4294967295ull : 255ull;
+             : t->size >= 4 ? 4294967295ull : t->size == 2 ? 65535ull : 255ull;
     return t->size >= 8 ? 9223372036854775807ull
          : t->size >= 4 ? 2147483647ull : 127ull;
 }
@@ -1088,6 +1088,7 @@ static bool assignable(Sema *s, Type *target, Type *value) {
     }
     if (target->kind == TYPE_ARRAY && value->kind == TYPE_ARRAY) {
         if (target->base != value->base && (target->base->is_bool || value->base->is_bool)) return false;
+        if (is_numeric(target->base) && is_numeric(value->base) && type_size(target->base) != type_size(value->base)) return false;
         /* A known length must match; 0 means unknown (growable). */
         if (target->size != 0 && value->size != 0 && target->size != value->size) return false;
         if (!!target->base->referent != !!value->base->referent) return false;
@@ -1102,6 +1103,7 @@ static bool assignable(Sema *s, Type *target, Type *value) {
             type_owns_value(target->ret) != type_owns_value(value->ret)) return false;
         for (size_t i = 0; i < target->param_count; i++)
             if ((target->params[i] != value->params[i] && (target->params[i]->is_bool || value->params[i]->is_bool)) ||
+                (is_numeric(target->params[i]) && is_numeric(value->params[i]) && type_size(target->params[i]) != type_size(value->params[i])) ||
                 type_param_moves(target, i) != type_param_moves(value, i) ||
                 (target->params[i] != value->params[i] &&
                  (type_is_subtype(target->params[i], value->params[i]) || type_is_subtype(value->params[i], target->params[i]))) ||
@@ -1109,6 +1111,7 @@ static bool assignable(Sema *s, Type *target, Type *value) {
         if (target->ret != value->ret &&
             (type_is_subtype(target->ret, value->ret) || type_is_subtype(value->ret, target->ret))) return false;
         if (target->ret != value->ret && (target->ret->is_bool || value->ret->is_bool)) return false;
+        if (is_numeric(target->ret) && is_numeric(value->ret) && type_size(target->ret) != type_size(value->ret)) return false;
         return assignable(s, target->ret, value->ret);
     }
     return false;
@@ -2514,7 +2517,7 @@ static bool source_c_type(Sema *s, Type *type, bool result, unsigned depth) {
     if (type->kind == TYPE_VOID) return result;
     if (type->kind != TYPE_PACKED) return false;
     if (!type->count)
-        return type == s->types.bool_type || type == s->types.byte || type == s->types.int_type || type == s->types.uint_type ||
+        return type == s->types.bool_type || type == s->types.byte || type == s->types.int_type || type == s->types.uint_type || type == s->types.uint16_type ||
             type == s->types.int64_type || type == s->types.uint64_type ||
             type == s->types.float_type || type == s->types.double_type;
     for (size_t i = 0; i < type->count; i++)
@@ -3361,19 +3364,20 @@ static Type *resolve_call_overload(Sema *s, ASTNode *callee, Array *args,
         }
         if (tt->kind == TYPE_PACKED && argc == 0) return tt; /* zero-init */
         if (is_packed_agg(tt)) return tt; /* checked field-by-field by the caller */
-        /* `float(x)` / `double(x)`: an explicit conversion of one numeric
-           value (decision 10). A float literal argument takes the target type
-           whole, so `double(0.1)` does not round through `float`. */
-        if (tt->kind == TYPE_PACKED && argc == 1 && is_float_type(tt)) {
+        /* A scalar without a declared constructor uses the existing numeric
+           conversion instruction. Keep declared integer constructors and their
+           checked float conversions. Float literals take a float target whole,
+           so double(0.1) does not round through float. */
+        if (is_numeric(tt) && argc == 1 && (is_float_type(tt) || !array_length(ctors))) {
             Type *at = arg_types[0];
             if (!at || at->kind == TYPE_UNKNOWN) return s->types.unknown;
-            if (!is_numeric(at)) {
+            if (!is_numeric(at) || (!is_float_type(tt) && is_float_type(at))) {
                 char got[64];
                 type_str(at, got, sizeof(got));
                 sema_error(s, callee->token, "cannot convert '%s' to '%s'", got, tname);
                 return s->types.unknown;
             }
-            adapt_literal_to(s, *(ASTNode **)array_get(args, 0), tt);
+            if (is_float_type(tt)) adapt_literal_to(s, *(ASTNode **)array_get(args, 0), tt);
             return tt;
         }
         if (array_length(ctors) == 0) {
@@ -7932,6 +7936,7 @@ void sema_check(Sema *s, ASTNode *program, const char *path) {
     scope_define(s->arena, s->global, "double", s->types.double_type, SYM_TYPE, false);
     scope_define(s->arena, s->global, "int", s->types.int_type, SYM_TYPE, false);
     scope_define(s->arena, s->global, "uint", s->types.uint_type, SYM_TYPE, false);
+    scope_define(s->arena, s->global, "uint16", s->types.uint16_type, SYM_TYPE, false);
     scope_define(s->arena, s->global, "int64", s->types.int64_type, SYM_TYPE, false);
     scope_define(s->arena, s->global, "uint64", s->types.uint64_type, SYM_TYPE, false);
 

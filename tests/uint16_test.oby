@@ -1,0 +1,68 @@
+UInt16PackedFixture := struct { byte prefix; uint16 index; byte suffix }
+identity16 := (uint16 value) -> uint16 { return value }
+sum16 := (uint16[] values) -> int {
+    total := 0
+    for (i := 0; i < values.length; i += 1) { total += values[i] }
+    return total
+}
+cast16 := (int value) -> uint16 { return uint16(value) }
+run := () {
+    uint16 largest = 65535
+    uint16 zero = 0
+    byte small = 255
+    uint16 widened = small
+    assert(widened == 255)
+    int number = largest
+    uint unsigned_number = largest
+    int64 wide = largest
+    uint64 unsigned_wide = largest
+    float real = largest
+    double precise = largest
+    assert(number == 65535 and unsigned_number == 65535 and wide == 65535)
+    assert(unsigned_wide == 65535 and real == 65535.0 and precise == 65535.0)
+    assert(uint16() == 0)
+    assert(uint16(65536) == 0 and uint16(-1) == 65535)
+    assert(uint16(18446744073709551615) == 65535)
+    assert(uint16(true) == 1 and uint16(false) == 0)
+    assert(largest + uint16(1) == 0)
+    assert(zero - uint16(1) == 65535)
+    assert(largest * largest == 1)
+    assert(largest / uint16(256) == 255)
+    assert(largest % uint16(256) == 255)
+    assert((uint16(1) << 15) == 32768)
+    assert((largest >> 15) == 1)
+    assert((largest & uint16(255)) == 255)
+    assert((uint16(256) | uint16(3)) == 259)
+    assert((uint16(255) ^ uint16(15)) == 240)
+    assert(~uint16(0) == 65535)
+    largest += 1
+    assert(largest == 0)
+    largest -= 1
+    assert(largest == 65535)
+    assert(largest > zero and not (largest < zero))
+    if largest { assert(true) } else { assert(false) }
+    assert("${largest}" == "65535")
+    uint16[] indices = [1, 256, 65535]
+    if 1 {
+        ref<uint16> element = indices[1]
+        element = 32768
+    }
+    assert(indices[1] == 32768)
+    indices.push(42)
+    assert(indices.pop() == 42)
+    UInt16PackedFixture packet = [173, 65535, 219]
+    packet.index = packet.index * packet.index
+    assert(packet.index == 1 and packet.prefix == 173 and packet.suffix == 219)
+    worker := Thread::spawn(move indices, sum16)
+    assert(worker.join() == 98304)
+    scalar := Thread::spawn(uint16(65535), identity16)
+    assert(scalar.join() == 65535)
+    converted := Thread::spawn(-1, cast16)
+    assert(converted.join() == 65535)
+    captured := uint16(32768)
+    operation := () -> uint16 { return captured }
+    closure := Thread::spawn(move operation)
+    assert(closure.join_result().value() == 32768)
+}
+run()
+print("uint16 ok\n")

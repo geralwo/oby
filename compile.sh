@@ -667,6 +667,7 @@ function _run_tests()
     if python3 tests/native_ffi_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
     if python3 tests/native_source_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
     if python3 tests/bool_ffi_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
+    if python3 tests/uint16_ffi_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
     if python3 tests/raylib_inventory_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
     if python3 tests/parameter_pack_artifact_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
     if python3 tests/large_struct_package_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
