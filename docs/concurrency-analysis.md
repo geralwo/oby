@@ -60,9 +60,56 @@ hidden inside aggregates; erased `object` storage remains unknown.
 
 This query does not prove that a value graph is exclusively owned. In particular,
 the existing binding ownership checker does not track outstanding aliases.
-Thread spawn and Shared construction must additionally prove argument and capture
-transfer, lender lifetime, and scoped-borrow escape constraints. Marking a
-capture `move` records a requirement for that proof; it does not waive it.
+The scoped transfer checker below proves a conservative subset at explicit
+boundaries. Thread spawn and Shared construction still need to connect these
+proofs to runtime handoff and worker/capture contracts. Marking a capture `move`
+records a requirement for proof; it does not waive it.
+
+## Scoped ownership handoffs
+
+`concurrency_require_transfers(sema, region, values, count)` checks proposed
+handoffs in a concrete function or program. Each `ConcurrencyTransfer` names an
+existing AST expression and the concrete storage type after ordinary argument
+conversion. The expected type matters: copying a scalar read through a reference
+is different from storing that reference in a worker. Ordinary typechecking must
+have established the conversion before this API runs.
+
+The checker tracks allocation roots, owning/moved capabilities, local aliases,
+and projected loans. It accepts a limited set of fresh arrays, nested fresh
+graphs, plain data objects, String copies/interpolations, and inline values.
+Loans follow concrete parameter, element, and field storage types, including
+implicit reference conversions; scalar storage copies do not retain their lender.
+Scoped aliases retire when their lexical block ends; writing through a reference
+keeps its loan live. Direct local moves carry the same root into the destination.
+Field/buffer projections retain their lender identity and cannot acquire owning
+capabilities merely because the lender's binding leaves scope.
+
+At a handoff, the checker rejects live aliases and unproven construction or
+escape histories. After it, parent reads, writes, captures and old moved-binding
+uses are rejected. Explicitly replacing the binding with independent fresh data
+is allowed. Several handoffs can be checked together in evaluation order.
+Immutable program String constants can remain shared; the eventual runtime
+consumer must retain the owning artifact for their full lifetime.
+
+Current proof limits are intentional: runtime-dependent branches/loops involving
+heap transfers, arbitrary helper/constructor results, unverified retaining calls,
+container/capture escapes, ownership extraction from projections, manual owners,
+erased values, callable environments and owning parameters with unproved caller
+preconditions are rejected. Literal `if 0`/`if 1` can establish ordinary lexical
+scopes without a branch merge. Object defaults and String construction use a
+restricted expression set: helpers can otherwise expose a partially constructed
+receiver or one of its children. The checker does not infer a borrow contract
+from an owning function parameter or a zero effect bitmask.
+
+This operation is opt-in and does not change ordinary reference behavior. It
+does not rewrite the AST, emit transfers, start a thread, or approve a worker's
+effects. The consuming boundary must preserve evaluation order, implement each
+proved handoff exactly once, retain artifacts, and separately validate callable
+behavior/captures and runtime contracts. A consuming boundary must not return an
+unprotected alias to a transferred input. These proof requests are trusted
+compiler integration points, not user annotations that make arbitrary helpers
+into transfer endpoints. Failed/partial proofs return an error
+and release their analysis state; allocation failures cannot leave cached approval.
 
 No image version or serialized layout changes in this milestone. The summaries
 belong to the frontend arena and disappear when it is freed; later integration

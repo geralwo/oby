@@ -20,4 +20,14 @@ bool concurrency_analyze(Sema *sema, const ConcurrencyNativeContract *contracts,
 uint32_t concurrency_callable_effects(const Sema *sema, ASTNode *callable);
 bool concurrency_require_callable(Sema *sema, ASTNode *callable, uint32_t forbidden);
 uint32_t concurrency_transfer_requirements(const Type *type);
+typedef struct {
+    ASTNode *value;
+    const Type *storage_type; /* concrete stored type after ordinary argument conversion */
+} ConcurrencyTransfer;
+/* Check proposed ownership handoffs in a concrete function or program region.
+   Expressions are borrowed AST identities evaluated at the proposed boundary.
+   Checks both preexisting aliases and subsequent parent uses. This proves a
+   conservative straight-line/scoped subset; it does not emit a runtime handoff
+   or alter ordinary reference semantics. The consumer must implement the moves. */
+bool concurrency_require_transfers(Sema *sema, ASTNode *region, const ConcurrencyTransfer *values, size_t count);
 #endif

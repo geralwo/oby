@@ -1,8 +1,8 @@
 # Complete raylib bindings, typed parameter packs, and general-purpose threading
 
 Status: implementation in progress; inventory, typed parameter packs, and the
-runtime-context/callable-entry foundation and compiler concurrency summaries are
-implemented.
+runtime-context/callable-entry foundation, compiler concurrency summaries, and
+initial scoped transfer proofs are implemented.
 
 Implementation started after checkpoint commit `4e35a25`. API inventory work is
 in `d7e7c91`; typed parameter packs are implemented as described below. Threading,
@@ -154,6 +154,35 @@ additional C ABI support, and full raylib generation remain pending.
   and TSan pass the new effect/transfer tests and runtime foundation tests.
   Frontend/VM archives build independently. Collection uses per-Sema generations
   to avoid repeated AST/instance walks; failed reruns invalidate old summaries.
+
+### Progress: scoped transfer proofs
+
+- Added opt-in checks for proposed ownership handoffs over concrete functions or
+  program regions. Each request carries the actual stored type after ordinary
+  conversion, preventing a reference argument from being mistaken for a scalar
+  copy or an owning graph.
+- Tracked fresh graph roots, owner/moved capabilities, lexical aliases, and
+  projected loans. Accepted fresh local data graphs, direct moves, completed
+  lexical borrows, inline copies, and immutable program String constants.
+  Parent reads/writes/captures after a checked handoff are rejected; independent
+  reinitialization remains valid. Reference stores do not retire their loans,
+  and field/buffer projections never become owners when a lender leaves scope.
+- Rejected unproven helper/capture/container escapes, caller parameter aliases,
+  dynamic branch/loop transfers, projection extraction, manual/raw owners and
+  callable environments. Constructor/default-field expressions cannot invoke
+  unverified helpers while silently retaining a fresh receiver or child graph.
+- Added positive/negative handoff cases and allocation-failure coverage for
+  partial analysis state. Ordinary reference semantics are unchanged. The proof
+  does not emit a runtime transfer or expose Thread/Shared APIs.
+- Guide: `docs/concurrency-analysis.md`. Next: checked borrow/helper and callable
+  environment contracts, then artifact/runtime integration and the pthread-backed
+  APIs. Preserve evaluation order and implement every proved handoff exactly once.
+- Validation: **368 passed, 0 failed**. Focused ASan/UBSan with leak detection
+  and TSan pass the new proof/allocation tests and existing runtime foundation
+  tests. Frontend and VM archives build independently. Regressions include
+  implicit reference conversions into calls/fields/arrays, conditional aliases,
+  partially constructed graphs, zero-count repetition initializers, multiple
+  handoffs, repeated-transfer rejection, and safe scalar copying from a borrow.
 
 ### Progress: baseline and API inventory
 

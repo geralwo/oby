@@ -1,0 +1,423 @@
+#include <string.h>
+#include "compiler/concurrency.h"
+
+enum { CAP_BORROW, CAP_OWNER, CAP_MOVED };
+typedef struct { ASTNode *creation; bool proven, immortal, escaped, crossed; } Root;
+typedef struct { Symbol *symbol; size_t root; unsigned capability; } TransferBinding;
+typedef struct { ASTNode *node; const Type *storage_type; bool seen; } Handoff;
+typedef struct {
+    Sema *sema;
+    Array *roots, *bindings, *handoffs;
+    unsigned control_depth;
+    ASTNode *failure;
+    const char *reason;
+} Proof;
+
+static void fail(Proof *proof, ASTNode *node, const char *reason) {
+    if (!proof->reason) { proof->failure = node; proof->reason = reason; }
+}
+static bool push(Proof *proof, Array *array, const void *value) {
+    if (array && array_push(array, value) == 0) return true;
+    fail(proof, NULL, "out of memory proving transfer");
+    return false;
+}
+static TransferBinding *binding(Proof *proof, Symbol *symbol) {
+    for (size_t i = array_length(proof->bindings); i > 0; i--) {
+        TransferBinding *entry = array_get(proof->bindings, i - 1);
+        if (entry->symbol == symbol) return entry;
+    }
+    return NULL;
+}
+static Root *root(Proof *proof, size_t id) { return id ? array_get(proof->roots, id - 1) : NULL; }
+static size_t new_root(Proof *proof, ASTNode *node, bool proven, bool immortal) {
+    Root value = {node, proven && !proof->control_depth, immortal, false, false};
+    return push(proof, proof->roots, &value) ? proof->roots->length : 0;
+}
+static bool word(Token token, const char *value) {
+    return token.length == strlen(value) && !memcmp(token.start, value, token.length);
+}
+static bool moved(ASTNode *node) {
+    return node && node->kind == AST_UNARY_EXPR && word(node->as.unary.op, "move");
+}
+static ASTNode *source(ASTNode *node) { return moved(node) ? node->as.unary.operand : node; }
+static TransferBinding *direct_binding(Proof *proof, ASTNode *node) {
+    node = source(node);
+    return node && node->kind == AST_PATH && array_length(node->as.path.parts) == 1 ? binding(proof, node->sym) : NULL;
+}
+static size_t lender(Proof *proof, ASTNode *node) {
+    if (!node) return 0;
+    if (node->kind == AST_PATH) {
+        TransferBinding *entry = binding(proof, node->sym);
+        if (entry) return entry->root;
+        for (size_t i = 0; i < array_length(node->sema.syms); i++) {
+            entry = binding(proof, *(Symbol **)array_get(node->sema.syms, i));
+            if (entry) return entry->root;
+        }
+    }
+    if (node->kind == AST_MEMBER_ACCESS) return lender(proof, node->as.member_access.object);
+    if (node->kind == AST_INDEX) return lender(proof, node->as.index.target);
+    if (node->kind == AST_UNARY_EXPR) return lender(proof, node->as.unary.operand);
+    return 0;
+}
+/* Fresh aggregates may copy inline locals/constants, but not call a helper or
+   expose the partially constructed self through a default initializer. */
+static bool inline_copy(ASTNode *node, unsigned depth) {
+    if (!node || depth > 128 || concurrency_transfer_requirements(node->type)) return false;
+    switch (node->kind) {
+    case AST_NUMBER_LITERAL: case AST_CHAR_LITERAL: case AST_NULL: return true;
+    case AST_PATH:
+        return node->sym && (node->sym->has_const || (!node->sym->is_global && !node->sym->is_receiver && node->sym->kind != SYM_MEMBER));
+    case AST_BINARY_EXPR: return inline_copy(node->as.binary.left, depth + 1) && inline_copy(node->as.binary.right, depth + 1);
+    case AST_UNARY_EXPR: return !moved(node) && inline_copy(node->as.unary.operand, depth + 1);
+    default: return false;
+    }
+}
+static bool construction_expression(ASTNode *node, unsigned depth) {
+    if (!node || depth > 128 || (concurrency_transfer_requirements(node->type) &
+        (CONCURRENCY_TRANSFER_BORROWED | CONCURRENCY_TRANSFER_CALLABLE | CONCURRENCY_TRANSFER_UNKNOWN))) return false;
+    switch (node->kind) {
+    case AST_NUMBER_LITERAL: case AST_CHAR_LITERAL: case AST_STRING_LITERAL: case AST_NULL: return true;
+    case AST_PATH:
+        return node->sym && (node->sym->has_const || (!node->sym->is_global && !node->sym->is_receiver && node->sym->kind != SYM_MEMBER));
+    case AST_BINARY_EXPR:
+        return construction_expression(node->as.binary.left, depth + 1) && construction_expression(node->as.binary.right, depth + 1);
+    case AST_UNARY_EXPR:
+        return !moved(node) && construction_expression(node->as.unary.operand, depth + 1);
+    case AST_INTERPOLATED_STRING:
+        for (size_t i = 0; i < array_length(node->as.interpolated.parts); i++)
+            if (!construction_expression(*(ASTNode **)array_get(node->as.interpolated.parts, i), depth + 1)) return false;
+        return true;
+    default: return false;
+    }
+}
+static bool fresh_graph(ASTNode *node, unsigned depth) {
+    if (!node || depth > 128 || node->sema.manual_alloc) return false;
+    uint32_t shape = concurrency_transfer_requirements(node->type);
+    if (!shape) return inline_copy(node, depth + 1);
+    if (shape & (CONCURRENCY_TRANSFER_BORROWED | CONCURRENCY_TRANSFER_CALLABLE | CONCURRENCY_TRANSFER_UNKNOWN)) return false;
+    if (node->kind == AST_STRING_LITERAL) return true;
+    if (node->kind == AST_INTERPOLATED_STRING || (node->kind == AST_BINARY_EXPR && node->type->kind == TYPE_STRING))
+        return construction_expression(node, depth + 1);
+    if (node->kind == AST_ARRAY_LITERAL) {
+        if (node->as.array.repeat) {
+            if (!node->sema.count_const) return false;
+            if (node->sema.count > 1 && type_owns_value(node->as.array.repeat->type) &&
+                node->as.array.repeat->kind != AST_STRING_LITERAL) return false;
+            return fresh_graph(node->as.array.repeat, depth + 1);
+        }
+        for (size_t i = 0; i < array_length(node->as.array.elements); i++)
+            if (!fresh_graph(*(ASTNode **)array_get(node->as.array.elements, i), depth + 1)) return false;
+        return true;
+    }
+    if (node->kind == AST_TABLE_LITERAL && node->type->kind == TYPE_OBJ) {
+        for (Type *type = node->type; type; type = type->super_type) {
+            if (array_length(type->initializers)) return false;
+            if (type->members) for (size_t i = 0; i < array_length(type->members->symbols); i++) {
+                Symbol *field = *(Symbol **)array_get(type->members->symbols, i);
+                if (field->is_static || field->is_global || field->kind == SYM_TYPE) continue;
+                ASTNode *value = ast_table_field_value(node, field);
+                if (!value) value = field->init;
+                if (!fresh_graph(value, depth + 1)) return false;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+static bool is_handoff(Proof *proof, ASTNode *node) {
+    for (size_t i = 0; i < array_length(proof->handoffs); i++)
+        if (((Handoff *)array_get(proof->handoffs, i))->node == node) return true;
+    return false;
+}
+static void use(Proof *proof, ASTNode *node, size_t id) {
+    if (id && root(proof, id)->crossed) fail(proof, node, "parent uses a value after its checked transfer");
+}
+static void escape(Proof *proof, size_t id) {
+    if (id && root(proof, id)->crossed) fail(proof, root(proof, id)->creation, "parent retains a value after its checked transfer");
+    if (id && !root(proof, id)->immortal) root(proof, id)->escaped = true;
+}
+static void handoff(Proof *proof, ASTNode *node, size_t id) {
+    const Type *storage_type = NULL;
+    for (size_t i = 0; i < proof->handoffs->length; i++) {
+        Handoff *entry = array_get(proof->handoffs, i);
+        if (entry->node == node) { entry->seen = true; storage_type = entry->storage_type; }
+    }
+    uint32_t shape = concurrency_transfer_requirements(storage_type);
+    if (!shape) return; /* copies carry no aliases into the worker */
+    shape |= concurrency_transfer_requirements(node->type);
+    if (shape & CONCURRENCY_TRANSFER_BORROWED) { fail(proof, node, "borrowed references cannot cross this transfer boundary"); return; }
+    if (shape & (CONCURRENCY_TRANSFER_UNKNOWN | CONCURRENCY_TRANSFER_CALLABLE)) {
+        fail(proof, node, "value requires a concrete graph/callable transfer proof"); return;
+    }
+    Root *value = root(proof, id);
+    if (!value) { fail(proof, node, "transfer source is not a proven local owner"); return; }
+    if (value->immortal) return; /* immutable program constants retain artifact lifetime */
+    if (proof->control_depth) { fail(proof, node, "control-flow transfer requires a path-sensitive proof"); return; }
+    TransferBinding *owner = direct_binding(proof, node);
+    if ((source(node)->kind == AST_PATH && !owner) ||
+        (owner && (owner->capability != CAP_OWNER || owner->symbol->is_global))) {
+        fail(proof, node, "transfer source is not an exclusively owned local binding"); return;
+    }
+    if (source(node)->kind == AST_MEMBER_ACCESS || source(node)->kind == AST_INDEX ||
+        (source(node)->kind == AST_PATH && array_length(source(node)->as.path.parts) != 1)) {
+        fail(proof, node, "projected ownership extraction requires a graph transfer proof"); return;
+    }
+    if (!value->proven || value->escaped) {
+        fail(proof, node, "owner has unproven construction, call, capture or container aliases"); return;
+    }
+    for (size_t i = 0; i < proof->bindings->length; i++) {
+        TransferBinding *alias = array_get(proof->bindings, i);
+        if (alias != owner && alias->root == id && alias->capability != CAP_MOVED) {
+            fail(proof, node, "owner has a live scoped alias or borrow at transfer"); return;
+        }
+    }
+    value->crossed = true;
+    if (owner) owner->capability = CAP_MOVED;
+}
+
+static size_t expression(Proof *, ASTNode *);
+static size_t stored_root(Proof *proof, ASTNode *node, const Type *storage_type) {
+    size_t id = expression(proof, node);
+    uint32_t shape = concurrency_transfer_requirements(storage_type);
+    if (!shape) return 0;
+    if (!id && (!storage_type || (shape & CONCURRENCY_TRANSFER_BORROWED))) id = lender(proof, node);
+    return id;
+}
+static void expression_child(ASTNode *node, void *context) {
+    Proof *proof = context;
+    size_t id = expression(proof, node);
+    use(proof, node, id);
+}
+static size_t expression(Proof *proof, ASTNode *node) {
+    if (!node || proof->reason) return 0;
+    bool boundary = is_handoff(proof, node);
+    size_t result = 0;
+    switch (node->kind) {
+    case AST_PATH: case AST_MEMBER_ACCESS: case AST_INDEX:
+        ast_for_each_child(node, proof, expression_child);
+        result = lender(proof, node);
+        use(proof, node, result);
+        if (!concurrency_transfer_requirements(node->type)) result = 0;
+        break;
+    case AST_UNARY_EXPR:
+        result = expression(proof, node->as.unary.operand);
+        if (moved(node)) {
+            TransferBinding *entry = direct_binding(proof, node);
+            if (!boundary && entry) entry->capability = CAP_MOVED;
+            if (!entry) { escape(proof, result); result = new_root(proof, node, false, false); }
+        } else if (concurrency_transfer_requirements(node->type) & CONCURRENCY_TRANSFER_BORROWED)
+            result = lender(proof, node->as.unary.operand);
+        else result = 0;
+        break;
+    case AST_FUNC_LITERAL:
+        for (size_t i = 0; i < array_length(node->sema.upvalues); i++) {
+            TransferBinding *entry = binding(proof, *(Symbol **)array_get(node->sema.upvalues, i));
+            if (entry) { use(proof, node, entry->root); escape(proof, entry->root); }
+        }
+        break;
+    case AST_CONDITIONAL_EXPR:
+        for (size_t i = 0; i < proof->roots->length; i++) ((Root *)array_get(proof->roots, i))->proven = false;
+        proof->control_depth++;
+        ast_for_each_child(node, proof, expression_child);
+        proof->control_depth--;
+        if (type_owns_value(node->type)) result = new_root(proof, node, false, false);
+        break;
+    case AST_CALL: {
+        size_t receiver = expression(proof, node->as.call.callee);
+        if (node->sema.builtin == BUILTIN_NONE) escape(proof, receiver);
+        for (size_t i = 0; i < array_length(node->as.call.args); i++) {
+            ASTNode *argument = *(ASTNode **)array_get(node->as.call.args, i);
+            Type *signature = node->as.call.callee->type;
+            const Type *storage = signature && signature->kind == TYPE_FUNC && i < signature->param_count ? signature->params[i] : NULL;
+            size_t argument_root = stored_root(proof, argument, storage);
+            if (is_handoff(proof, argument)) continue;
+            if (node->sema.builtin == BUILTIN_REFERENCE) { result = lender(proof, argument); continue; }
+            bool inline_array_operation = node->sema.builtin >= BUILTIN_ARRAY_PUSH && node->sema.builtin <= BUILTIN_ARRAY_SWAP &&
+                i == 0 && argument->type && argument->type->kind == TYPE_ARRAY &&
+                !concurrency_transfer_requirements(argument->type->base);
+            if (!inline_array_operation) escape(proof, argument_root);
+            if (argument_root && argument->sema.transfers) {
+                TransferBinding *entry = direct_binding(proof, argument);
+                if (entry) entry->capability = CAP_MOVED;
+            }
+        }
+        if (type_owns_value(node->type)) result = new_root(proof, node, false, false);
+        break;
+    }
+    case AST_ARRAY_LITERAL:
+        for (size_t i = 0; i < array_length(node->as.array.elements); i++) {
+            const Type *storage = node->type && node->type->kind == TYPE_ARRAY ? node->type->base :
+                node->type && node->type->kind == TYPE_PACKED ? type_packed_element(node->type, i) : NULL;
+            escape(proof, stored_root(proof, *(ASTNode **)array_get(node->as.array.elements, i), storage));
+        }
+        escape(proof, stored_root(proof, node->as.array.repeat, node->type ? node->type->base : NULL));
+        expression(proof, node->as.array.count_expr);
+        result = new_root(proof, node, fresh_graph(node, 0), false);
+        break;
+    case AST_TABLE_LITERAL:
+        if (node->as.table.fields) for (size_t i = 0; i < node->as.table.fields->length; i++) {
+            ASTNode *field = *(ASTNode **)array_get(node->as.table.fields, i);
+            ASTNode *value = field->kind == AST_BIND ? field->as.bind.value :
+                field->kind == AST_ASSIGN ? field->as.assign.value : field->as.member_assign.value;
+            const char *name = field->kind == AST_BIND ? field->as.bind.name :
+                field->kind == AST_MEMBER_ASSIGN ? field->as.member_assign.member : NULL;
+            if (!name && field->kind == AST_ASSIGN && field->as.assign.target->kind == AST_PATH) {
+                Array *parts = field->as.assign.target->as.path.parts;
+                if (array_length(parts)) name = ((PathSegment *)array_get(parts, parts->length - 1))->name;
+            }
+            Symbol *member = name && node->type && node->type->members ? scope_lookup_local(node->type->members, name) : NULL;
+            escape(proof, stored_root(proof, value, member ? member->type : NULL));
+        }
+        result = new_root(proof, node, fresh_graph(node, 0), false);
+        break;
+    default:
+        ast_for_each_child(node, proof, expression_child);
+        if (type_owns_value(node->type)) result = new_root(proof, node, fresh_graph(node, 0), node->kind == AST_STRING_LITERAL);
+        break;
+    }
+    if (!result && (concurrency_transfer_requirements(node->type) & CONCURRENCY_TRANSFER_BORROWED))
+        for (size_t i = 0; i < proof->roots->length; i++) ((Root *)array_get(proof->roots, i))->proven = false;
+    if (boundary && !proof->reason) handoff(proof, node, result);
+    return result;
+}
+static void statement(Proof *, ASTNode *);
+static void statement_child(ASTNode *node, void *context) { statement(context, node); }
+static void statement(Proof *proof, ASTNode *node) {
+    if (!node || proof->reason) return;
+    if (node->kind == AST_BLOCK || node->kind == AST_PROGRAM) {
+        size_t base = proof->bindings->length;
+        Array *statements = node->kind == AST_BLOCK ? node->as.block.stmts : node->as.program.stmts;
+        for (size_t i = 0; i < array_length(statements); i++) statement(proof, *(ASTNode **)array_get(statements, i));
+        array_set_length(proof->bindings, base);
+        return;
+    }
+    if (node->kind == AST_BIND || node->kind == AST_ASSIGN) {
+        ASTNode *value = node->kind == AST_BIND ? node->as.bind.value : node->as.assign.value;
+        ASTNode *target = node->kind == AST_ASSIGN ? node->as.assign.target : NULL;
+        bool declaration = node->kind == AST_BIND || node->as.assign.is_declaration;
+        bool direct = !target || (target->kind == AST_PATH && array_length(target->as.path.parts) == 1);
+        if (node->kind == AST_ASSIGN && node->sema.reference_store) {
+            expression(proof, target);
+            const Type *storage = target->type && type_is_storage_reference(target->type) ? target->type->referent : target->type;
+            size_t id = stored_root(proof, value, storage);
+            escape(proof, id);
+            size_t container = lender(proof, target);
+            if (container && concurrency_transfer_requirements(value->type)) root(proof, container)->proven = false;
+            return; /* assignment through a reference does not retire its loan */
+        }
+        if (!direct) expression(proof, target);
+        size_t id = direct ? expression(proof, value) : stored_root(proof, value, target->type);
+        if (!direct) {
+            escape(proof, id);
+            size_t container = lender(proof, target);
+            if (container && concurrency_transfer_requirements(value->type)) root(proof, container)->proven = false;
+            return;
+        }
+        if (!node->sym) return;
+        use(proof, value, id);
+        uint32_t shape = concurrency_transfer_requirements(node->sym->type);
+        if (!id && (shape & CONCURRENCY_TRANSFER_BORROWED)) id = lender(proof, value);
+        TransferBinding *previous = direct_binding(proof, value);
+        bool owns = type_owns_value(node->sym->type) &&
+            (value->sema.produces_owner || (previous && (moved(value) || value->sema.transfers))) &&
+            !(shape & CONCURRENCY_TRANSFER_BORROWED);
+        if (previous && value->sema.transfers) previous->capability = CAP_MOVED;
+        if (node->sym->is_global) escape(proof, id);
+        TransferBinding fresh = {node->sym, id, owns ? CAP_OWNER : CAP_BORROW};
+        TransferBinding *entry = declaration ? NULL : binding(proof, node->sym);
+        if (entry) *entry = fresh;
+        else push(proof, proof->bindings, &fresh);
+        return;
+    }
+    if (node->kind == AST_MEMBER_ASSIGN) {
+        expression(proof, node->as.member_assign.target);
+        size_t id = stored_root(proof, node->as.member_assign.value, node->sym ? node->sym->type : NULL);
+        escape(proof, id);
+        size_t container = lender(proof, node->as.member_assign.target);
+        if (container && concurrency_transfer_requirements(node->as.member_assign.value->type)) root(proof, container)->proven = false;
+        return;
+    }
+    if (node->kind == AST_IF && node->as.if_stmt.cond->kind == AST_NUMBER_LITERAL &&
+        (!strcmp(node->as.if_stmt.cond->as.literal.value, "0") || !strcmp(node->as.if_stmt.cond->as.literal.value, "1"))) {
+        expression(proof, node->as.if_stmt.cond);
+        statement(proof, !strcmp(node->as.if_stmt.cond->as.literal.value, "1") ?
+            node->as.if_stmt.then_branch : node->as.if_stmt.else_branch);
+        return;
+    }
+    if (node->kind == AST_IF || node->kind == AST_WHILE || node->kind == AST_FOR ||
+        node->kind == AST_SWITCH || node->kind == AST_CONDITIONAL_EXPR) {
+        for (size_t i = 0; i < proof->roots->length; i++) ((Root *)array_get(proof->roots, i))->proven = false;
+        proof->control_depth++;
+        ast_for_each_child(node, proof, statement_child);
+        proof->control_depth--;
+        return;
+    }
+    if (node->kind == AST_RETURN) {
+        size_t id = expression(proof, node->as.ret.value);
+        if (!is_handoff(proof, node->as.ret.value)) escape(proof, id);
+        return;
+    }
+    if (node->kind == AST_TYPE_DEF || node->kind == AST_PACKED_DEF || node->kind == AST_ENUM_DEF) {
+        for (size_t i = 0; i < proof->roots->length; i++) {
+            Root *value = array_get(proof->roots, i);
+            if (value->crossed) fail(proof, node, "runtime declaration after transfer requires an effect proof");
+            value->proven = false;
+        }
+        return;
+    }
+    if (node->kind == AST_TYPE_ALIAS || node->kind == AST_EXTERN_DEF) return;
+    if (node->kind == AST_COMPOUND_ASSIGN) {
+        expression(proof, node->as.compound.target); expression(proof, node->as.compound.value);
+        if (type_owns_value(node->as.compound.target->type)) {
+            TransferBinding *entry = direct_binding(proof, node->as.compound.target);
+            if (entry) {
+                entry->root = new_root(proof, node, false, false);
+                entry->capability = CAP_OWNER;
+            } else {
+                size_t id = lender(proof, node->as.compound.target);
+                if (id) root(proof, id)->proven = false;
+            }
+        }
+        return;
+    }
+    expression(proof, node);
+}
+
+bool concurrency_require_transfers(Sema *sema, ASTNode *region, const ConcurrencyTransfer *values, size_t count) {
+    Proof proof = {.sema = sema, .roots = array_new(sizeof(Root)), .bindings = array_new(sizeof(TransferBinding)),
+        .handoffs = array_new(sizeof(Handoff))};
+    if (!sema->concurrency_valid || !region || (count && !values)) fail(&proof, region, "transfer needs a checked concrete region");
+    if (!proof.roots || !proof.bindings || !proof.handoffs) fail(&proof, region, "out of memory proving transfer");
+    for (size_t i = 0; i < count && !proof.reason; i++) {
+        for (size_t j = 0; j < i; j++) if (values[i].value == values[j].value) fail(&proof, values[i].value, "duplicate transfer expression");
+        if (!values[i].value || !values[i].storage_type) { fail(&proof, region, "missing transfer expression or storage type"); break; }
+        Handoff value = {values[i].value, values[i].storage_type, false};
+        push(&proof, proof.handoffs, &value);
+    }
+    if (!proof.reason && region->kind == AST_FUNC_LITERAL) {
+        if (!region->sema.concurrency_checked || region->sema.concurrency_epoch != sema->concurrency_epoch)
+            fail(&proof, region, "transfer needs a checked concrete region");
+        for (size_t i = 0; i < array_length(region->as.func.params) && !proof.reason; i++) {
+            ASTNode *parameter = *(ASTNode **)array_get(region->as.func.params, i);
+            size_t id = concurrency_transfer_requirements(parameter->type) ? new_root(&proof, parameter, false, false) : 0;
+            TransferBinding entry = {parameter->sym, id, type_param_moves(region->type, i) ? CAP_OWNER : CAP_BORROW};
+            push(&proof, proof.bindings, &entry);
+        }
+        statement(&proof, region->as.func.body);
+    } else if (!proof.reason && region->kind == AST_PROGRAM) statement(&proof, region);
+    else if (!proof.reason) fail(&proof, region, "transfer region must be a concrete function or program");
+    for (size_t i = 0; i < array_length(proof.handoffs) && !proof.reason; i++)
+        if (!((Handoff *)array_get(proof.handoffs, i))->seen) fail(&proof, region, "transfer expression is outside the checked region");
+    array_destroy(proof.roots); array_destroy(proof.bindings); array_destroy(proof.handoffs);
+    if (!proof.reason) return true;
+    const char *old_file = sema->diag->file, *old_source = sema->diag->source;
+    for (size_t i = 0; i < array_length(sema->programs); i++) {
+        ProgramUnit *unit = *(ProgramUnit **)array_get(sema->programs, i);
+        uintptr_t at = proof.failure ? (uintptr_t)proof.failure->token.start : 0, start = (uintptr_t)unit->source;
+        if (unit->source && at >= start && at < start + strlen(unit->source)) diag_set_source(sema->diag, unit->file, unit->source);
+    }
+    diag_error(sema->diag, proof.failure ? proof.failure->token : (Token){0}, "%s", proof.reason);
+    diag_set_source(sema->diag, old_file, old_source);
+    sema->had_error = true;
+    return false;
+}
