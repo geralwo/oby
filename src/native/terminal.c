@@ -5,6 +5,7 @@
 #include <termios.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
+#include <pthread.h>
 #include "native/terminal.h"
 #include "native/native.h"
 #include "native/io.h"
@@ -40,6 +41,7 @@ static int g_mouse = 0;
 static int g_alt = 0;      /* the alternate screen buffer is active */
 static int g_no_wrap = 0;  /* line wrap is disabled */
 static int g_atexit = 0;
+static pthread_mutex_t terminal_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static void emit(const char *buf, int n) {
     if (n > 0) io_out_write(buf, (size_t)n);
@@ -52,6 +54,7 @@ static void emit_str(const char *s) {
 /* Undo every mode this program may have set. Safe to call twice, and safe
    when nothing was set. */
 static void terminal_restore(void) {
+    pthread_mutex_lock(&terminal_mutex);
     if (g_raw) {
         tcsetattr(STDIN_FILENO, TCSAFLUSH, &g_saved);
         g_raw = 0;
@@ -74,6 +77,7 @@ static void terminal_restore(void) {
     /* Leave the terminal usable even if the program died mid-frame. */
     emit_str("\x1b[0m\x1b[?25h");
     io_out_flush();
+    pthread_mutex_unlock(&terminal_mutex);
 }
 
 static void ensure_restore_at_exit(void) {
@@ -190,11 +194,23 @@ static void nat_set_color(void *args, void *result) {
     emit(buf, snprintf(buf, sizeof buf, "\x1b[%d;%dm", a->fg, a->bg));
 }
 
+#define TERMINAL_NATIVE(name) \
+    static void locked_##name(void *args, void *result) { \
+        pthread_mutex_lock(&terminal_mutex); \
+        name(args, result); \
+        pthread_mutex_unlock(&terminal_mutex); \
+    }
+TERMINAL_NATIVE(nat_raw_mode)
+TERMINAL_NATIVE(nat_mouse_mode)
+TERMINAL_NATIVE(nat_alt_screen)
+TERMINAL_NATIVE(nat_no_wrap)
+#undef TERMINAL_NATIVE
+
 void terminal_register_natives(void) {
-    native_add("term_raw_mode", nat_raw_mode, "(int) -> void");
-    native_add("term_mouse_mode", nat_mouse_mode, "(int) -> void");
-    native_add("term_alt_screen", nat_alt_screen, "(int) -> void");
-    native_add("term_no_wrap", nat_no_wrap, "(int) -> void");
+    native_add("term_raw_mode", locked_nat_raw_mode, "(int) -> void");
+    native_add("term_mouse_mode", locked_nat_mouse_mode, "(int) -> void");
+    native_add("term_alt_screen", locked_nat_alt_screen, "(int) -> void");
+    native_add("term_no_wrap", locked_nat_no_wrap, "(int) -> void");
     native_add("term_restore", nat_restore, "() -> void");
     native_add("term_width", nat_width, "() -> int");
     native_add("term_height", nat_height, "() -> int");

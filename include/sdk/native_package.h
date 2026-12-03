@@ -23,7 +23,10 @@ typedef struct ObyHostServicesV1 {
     void (*string_release)(void *context, void *unfinished_value);
 } ObyHostServicesV1;
 /* State and services are explicit. Errors must remain valid until the call
-   returns to the host (constant or package-state storage, never a local buffer). */
+   returns to the host (constant or package-state storage, never a local buffer).
+   The standard host rejects overlapping/reentrant calls on the same instance.
+   Separate instances may overlap: adapters must synchronize library globals and
+   obey upstream device/thread affinity. Setup/close never race calls. */
 typedef const char *(*ObyNativeCallV1)(void *state, const ObyHostServicesV1 *services,
                                     void *arguments, void *result);
 typedef struct {

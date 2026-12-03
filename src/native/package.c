@@ -1,8 +1,10 @@
 #include <stdlib.h>
 #include <string.h>
+#include <stdatomic.h>
 #include "native/package.h"
 #include "core/string.h"
 #include "core/array.h"
+#include "core/context.h"
 
 typedef struct {
     struct NativePackageInstance *instance;
@@ -15,7 +17,7 @@ struct NativePackageInstance {
     NativeDecl *declarations;
     PackageCall *calls;
     NativeHost host;
-    char error[512];
+    _Atomic bool active;
 };
 static const char *string_view(void *context, const void *value, const char **data, size_t *length) {
     (void)context;
@@ -62,10 +64,16 @@ static void copy_error(char *destination, size_t capacity, const char *message) 
 static const char *package_invoke(const NativeBinding *binding, void *args, void *result) {
     PackageCall *call = binding->context;
     NativePackageInstance *instance = call->instance;
+    if (atomic_exchange_explicit(&instance->active, true, memory_order_acquire))
+        return "native package instance is already active; use a separate instance for concurrent calls";
     const char *error = call->export->call(instance->state, &instance->services, args, result);
-    if (!error) return NULL;
-    copy_error(instance->error, sizeof instance->error, error);
-    return instance->error;
+    if (error) {
+        RuntimeContext *context = runtime_context_current();
+        copy_error(context->native_error, sizeof context->native_error, error);
+        error = context->native_error;
+    }
+    atomic_store_explicit(&instance->active, false, memory_order_release);
+    return error;
 }
 static NativeBinding package_resolve(void *context, const NativeDecl *declaration) {
     NativePackageInstance *instance = context;
@@ -107,6 +115,7 @@ NativePackageInstance *native_package_create(const ObyNativePackageV1 *descripto
     if (!failure) {
         instance = calloc(1, sizeof *instance);
         if (!instance) failure = "out of memory creating native package";
+        else atomic_init(&instance->active, false);
     }
     if (!failure) {
         instance->descriptor = descriptor; instance->services = *services;

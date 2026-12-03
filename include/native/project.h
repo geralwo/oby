@@ -13,7 +13,10 @@ bool native_project_add_inline(NativeProject *project, const char *source,
     const char *metadata, NativeImports *imports, char *error, size_t capacity);
 bool native_project_attach(const NativeProject *project, NativeImports *imports,
     char *error, size_t capacity);
-/* Loading is explicit and belongs on the VM caller/main thread. */
+/* Loading is explicit and belongs on the VM caller/main thread. Setup/loading/
+   mutation/destruction require exclusive host ownership, outside VM execution.
+   After setup, catalog/resolve metadata may be read concurrently; SDK calls
+   still follow per-instance exclusion and library/device affinity contracts. */
 bool native_project_load(NativeProject *project, const NativeImports *imports,
     char *error, size_t capacity);
 const NativeHost *native_project_host(const NativeProject *project);

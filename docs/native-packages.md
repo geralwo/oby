@@ -286,6 +286,15 @@ through VM/global cleanup. Startup failures unwind open libraries and prepared
 metadata. OS library constructors execute when libraries load, so runtime loading
 is execution of trusted native code.
 
+Project setup/loading/mutation/destruction requires exclusive host ownership.
+After setup, declaration and resolver metadata may be read concurrently. SDK
+package instances reject overlapping/reentrant calls; use separate instances
+when independent state is needed, subject to upstream library and host-service
+thread safety. Direct libffi bindings use immutable prepared call metadata and
+per-call scratch, but their ABI declarations do not establish C function thread
+safety or device affinity. See [SDK contracts](native-sdk.md#embedding) and
+[runtime contexts](runtime-contexts.md).
+
 Artifacts record exact package IDs/versions and portable manifest paths, covered
 by the image integrity fingerprint. Distribute the entire output directory:
 

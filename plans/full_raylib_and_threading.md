@@ -39,10 +39,10 @@ additional C ABI support, and full raylib generation remain pending.
   per-process `setarch x86_64 -R` to avoid its startup mapping conflict.
 - API/lifetime rules: `docs/runtime-contexts.md`. Reproduction scripts and logs
   remain under `build/runtime-context-*` and `build/runtime-foundation-*`.
-- This is a foundation milestone, not completion of the native thread-safety
-  audit: terminal/input decoder state, mutable
-  SDK/package state, host resource lifetime, and graphics/audio affinity still
-  need explicit contracts. Language Thread/Shared APIs, checked concurrency
+- This foundation milestone does not establish language-level concurrency
+  safety. The native audit continues in the milestones below; host resource
+  lifetime and graphics/audio affinity still need checked boundary metadata.
+  Language Thread/Shared APIs, checked concurrency
   boundaries, libffi callbacks, C varargs/va_list, and full raylib generation are
   still pending.
 
@@ -88,6 +88,39 @@ additional C ABI support, and full raylib generation remain pending.
   caller-owned buffers, and cancellation still need caller coordination or later
   language-level checks. Terminal/input decoder and SDK/device contracts remain
   the next audit steps; language Thread/Shared APIs remain pending.
+
+### Progress: terminal/input and SDK ownership contracts
+
+- Terminal modes remain process-device state, with serialized mode changes,
+  saved termios state, and explicit/exit-time restoration. Application code owns
+  session lifetime and multi-call mode/output sequences; VMs do not receive
+  independent terminal devices.
+- Serialized decoder polling/waiting, queries, owned text snapshot creation, and
+  shutdown. Shutdown now clears keys, modifiers, mouse state, partial sequences,
+  and text storage. An application event loop owns poll/query transactions;
+  per-call exclusion does not preserve a batch across another poll. Blocking
+  waits must finish before shutdown or stdin replacement.
+- Decoder reads now consume stdin's descriptor read-ahead and hold the fd lock
+  across poll/read, avoiding a readiness/read race with another native reader.
+- SDK instances reject concurrent or recursive export invocation before entering
+  adapter code. Independent instances can overlap. Copied package errors belong
+  to the caller's runtime context, avoiding cross-thread error-buffer overwrites.
+  Descriptor fields, SDK version, and image format are unchanged.
+- Documented exclusive project/package setup/loading/mutation/destruction,
+  borrowed code/service lifetimes, idle migration subject to adapter affinity,
+  shared upstream globals, and immutable prepared libffi metadata with per-call
+  scratch. Direct ABI declarations do not establish C function thread safety.
+- Full suite: **366 passed, 0 failed**. Focused ASan/UBSan with leak detection
+  and TSan pass the new tests and existing runtime foundation tests. An isolated
+  PTY verifies actual termios restoration during concurrent mode changes. Input
+  tests cover buffered stdin, key/modifier/mouse decoding, concurrent polling,
+  snapshots and shutdown. SDK tests cover active-call and recursive rejection,
+  independent-instance overlap, sequential migration, and copied error isolation.
+  Separate frontend and VM archives build successfully.
+- Contracts are recorded in `docs/runtime-contexts.md`, `docs/native-sdk.md`,
+  `docs/native-packages.md`, and the corresponding public headers. Next is
+  checked transfer/borrow/effect metadata and language concurrency boundaries;
+  Thread/Shared, C callbacks/varargs, and full raylib generation remain pending.
 
 ### Progress: baseline and API inventory
 

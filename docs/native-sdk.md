@@ -28,8 +28,9 @@ const char *call(void *state, const ObyHostServicesV1 *host,
 
 Return NULL for success or a message valid through return to the host. Use a
 constant or package-state buffer, never a local stack buffer. The host copies
-package errors into instance-owned storage before reporting/unwinding. There is
-no process-global current VM or hidden thread-local adapter context.
+package errors into the calling runtime context before releasing the instance's
+call guard and reporting/unwinding. Another thread cannot overwrite that copy.
+Adapter state and services remain explicit.
 
 The package owner keeps the descriptor, code, dependencies, and host-service
 context alive through VM execution and global cleanup. Destroy the VM first,
@@ -100,7 +101,20 @@ for trusted compiled native code, not a sandbox for native binaries.
 uniform `NativeFn`, and its invocation callback. Standard natives use the legacy
 function slot; package bindings use explicit package context. The VM owns the
 binding table but not package state. A caller can deliberately share a package
-instance, or create separate instances for isolated state across VMs.
+instance for serialized calls, or create separate instances for isolated state
+across VMs. The standard SDK host rejects overlapping or recursive calls on one
+instance before entering adapter code or writing the result. It does not silently
+block a callback behind an active native call. Independent instances can overlap;
+the adapter must protect any shared library globals and obey library/device
+affinity. Idle migration is allowed only if the adapter and service context permit
+it. This adds no SDK descriptor fields or image-format changes.
+
+Setup, open, close, and destruction require host coordination. In particular,
+finish all users and VM cleanup before destroying an instance; its call guard
+does not protect a freed object or extend library/service lifetimes. Do not load
+or mutate a NativeProject while its VMs execute. Error pointers returned by the
+host are borrowed from the calling runtime context until its next native call or
+disposal; copy them if longer retention is needed. VM errors already copy them.
 
 For declaration-only tooling, supply manifest/data catalogs without creating a
 runtime package instance. The frontend itself never initializes a library. The

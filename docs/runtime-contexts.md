@@ -98,7 +98,7 @@ not implemented.
 
 Hosts must coordinate descriptor lifetime: finish its users and close through
 `io::close` before reuse. External `close`/`dup2`, duplicated descriptors sharing
-one OS file position, raw host reads, and terminal input decoding bypass this
+one OS file position, and raw host reads bypass this
 table and require host coordination. Locking individual native calls does not
 make a sequence of calls an atomic transaction or protect caller-owned byte
 arrays from unrelated mutation. Raw writes remain outside the input lock so
@@ -107,9 +107,44 @@ kernel-position semantics of raw writes
 are unchanged; callers mixing buffered reads and writes should explicitly seek
 to the intended position.
 
-This foundation does not make every native operation safe across threads. Shared
-terminal/input decoder state, mutable SDK/native-package
-state, and device affinity still require an explicit audit and contracts. Process
-arguments are startup configuration. Hosts must serialize or restrict operations
-that share external resources; graphics/audio callbacks and language-level
-concurrency safety remain later plan steps.
+## Terminal and input session ownership
+
+Terminal modes and the decoded stdin batch are process-device resources. They
+are shared across VMs and survive VM/context disposal. Mode changes, saved
+termios state, and explicit/exit-time restoration use one mutex. The application
+owns the terminal session and coordinates sequences spanning several calls;
+individual call locking does not give each VM an independent terminal.
+
+The input decoder has its own mutex around poll/wait, queries, snapshot creation,
+and shutdown. Its reads consume stdin read-ahead from the descriptor layer and
+hold stdin's lock across readiness checking and read. Returned text is an owned
+copy. One event loop must coordinate polling and queries: another poll starts a
+new shared batch. `input_shutdown` clears keys, modifiers, mouse state, partial
+sequences, and text storage; it waits for an active call and cannot cancel a
+blocked `input_wait`. Hosts must finish waits before shutdown or replacing stdin.
+Terminal mode transitions and competing consumers of stdin remain application
+session decisions. Lock order is decoder/terminal, then descriptor/output; no
+descriptor or output operation enters the decoder or terminal locks.
+
+## Native package ownership
+
+SDK package instances admit one export call at a time. Overlapping and recursive
+calls fail immediately before adapter code runs; separate instances may overlap.
+Errors are copied into the calling runtime context while the instance is still
+guarded, so calls on another thread cannot change a returned error message.
+Retain borrowed error pointers only until the next native call in that context
+or its disposal; `VMError` owns its own copy.
+
+The host owns package/project setup, loading, mutation, and destruction and must
+keep descriptor/code/service contexts alive through VM/global cleanup. Perform
+these lifecycle operations exclusively, outside execution. After loading, project
+declarations/resolvers and libffi call metadata may be read concurrently; SDK
+state still follows per-instance exclusion. An idle instance can migrate only
+when the adapter's library/device and service-context rules permit it. Separate
+instances do not make shared library globals safe. Direct C declarations likewise
+describe ABI, not thread safety, affinity, or raw-pointer lifetime guarantees.
+
+Process arguments, environment/locale setup, and external resource configuration
+require host startup/lifecycle coordination. Graphics/audio affinity, checked
+concurrency boundaries, foreign-thread callbacks, and language Thread/Shared APIs
+remain later plan steps; this runtime work does not infer those contracts.

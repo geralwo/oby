@@ -16,10 +16,12 @@ typedef struct {
     int release;    /* 1 for the `m` terminator */
 } InputMouseEvent;
 
-/* Register the input natives. */
+/* Process-wide decoded stdin batch. Native calls are serialized; one application
+   event loop must coordinate poll/wait plus queries as a logical transaction.
+   Decoder reads share io's stdin read-ahead. Returned text is an owned snapshot. */
 void input_register_natives(void);
-/* Release the keyboard text buffer. The CLI calls this on exit; it is a no-op
-   when nothing was read. */
+/* Clear keyboard/mouse/partial-sequence state and release the text buffer under
+   the decoder lock. Waits for active poll/wait; cannot cancel a blocked wait. */
 void input_shutdown(void);
 
 /* Test hook: decode one key from `len` bytes of a terminal stream. Returns the

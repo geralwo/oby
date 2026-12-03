@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <poll.h>
 #include <stdint.h>
+#include <pthread.h>
 #include "native/input.h"
 #include "native/native.h"
 #include "native/io.h"
@@ -35,6 +36,10 @@
 
 #define KEY_MAX   512
 #define INPUT_BUF 64
+
+/* One process stdin stream and one decoded batch. Individual native calls are
+   serialized; the application owns the poll/query event-loop transaction. */
+static pthread_mutex_t input_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 /* Must match Input::Key in src/prelude/Input.oby. */
 #define KEY_NONE      0
@@ -316,14 +321,8 @@ static int drain(int timeout_ms) {
 
     int t = timeout_ms;
     for (;;) {
-        struct pollfd pfd;
-        pfd.fd = STDIN_FILENO;
-        pfd.events = POLLIN;
-        pfd.revents = 0;
-        if (poll(&pfd, 1, t) <= 0) break;
-
         uint8_t chunk[32];
-        ssize_t n = read(STDIN_FILENO, chunk, sizeof chunk);
+        ssize_t n = io_stdin_read(chunk, sizeof chunk, t);
         if (n <= 0) break;
 
         if (g_buf_len + (int)n > INPUT_BUF) n = INPUT_BUF - g_buf_len;
@@ -447,24 +446,51 @@ int input_decode_test(const uint8_t *bytes, int len, int *key, int *mods,
     return parse_key(bytes, len, key, mods, mouse);
 }
 
+#define INPUT_NATIVE(name) \
+    static void locked_##name(void *args, void *result) { \
+        pthread_mutex_lock(&input_mutex); \
+        name(args, result); \
+        pthread_mutex_unlock(&input_mutex); \
+    }
+INPUT_NATIVE(nat_poll)
+INPUT_NATIVE(nat_wait)
+INPUT_NATIVE(nat_is_key_pressed)
+INPUT_NATIVE(nat_mods)
+INPUT_NATIVE(nat_text)
+INPUT_NATIVE(nat_mouse_x)
+INPUT_NATIVE(nat_mouse_y)
+INPUT_NATIVE(nat_mouse_clicked)
+INPUT_NATIVE(nat_mouse_released)
+INPUT_NATIVE(nat_mouse_down)
+INPUT_NATIVE(nat_mouse_dragged)
+INPUT_NATIVE(nat_mouse_wheel)
+#undef INPUT_NATIVE
+
 void input_register_natives(void) {
-    native_add("input_poll", nat_poll, "() -> int");
-    native_add("input_wait", nat_wait, "(int) -> int");
-    native_add("input_is_key_pressed", nat_is_key_pressed, "(Input::Key) -> int");
-    native_add("input_mods", nat_mods, "(Input::Key) -> int");
-    native_add("input_text", nat_text, "() -> String");
-    native_add("input_mouse_x", nat_mouse_x, "() -> int");
-    native_add("input_mouse_y", nat_mouse_y, "() -> int");
-    native_add("input_mouse_clicked", nat_mouse_clicked, "(Input::Mouse) -> int");
-    native_add("input_mouse_released", nat_mouse_released, "(Input::Mouse) -> int");
-    native_add("input_mouse_down", nat_mouse_down, "(Input::Mouse) -> int");
-    native_add("input_mouse_dragged", nat_mouse_dragged, "() -> int");
-    native_add("input_mouse_wheel", nat_mouse_wheel, "() -> int");
+    native_add("input_poll", locked_nat_poll, "() -> int");
+    native_add("input_wait", locked_nat_wait, "(int) -> int");
+    native_add("input_is_key_pressed", locked_nat_is_key_pressed, "(Input::Key) -> int");
+    native_add("input_mods", locked_nat_mods, "(Input::Key) -> int");
+    native_add("input_text", locked_nat_text, "() -> String");
+    native_add("input_mouse_x", locked_nat_mouse_x, "() -> int");
+    native_add("input_mouse_y", locked_nat_mouse_y, "() -> int");
+    native_add("input_mouse_clicked", locked_nat_mouse_clicked, "(Input::Mouse) -> int");
+    native_add("input_mouse_released", locked_nat_mouse_released, "(Input::Mouse) -> int");
+    native_add("input_mouse_down", locked_nat_mouse_down, "(Input::Mouse) -> int");
+    native_add("input_mouse_dragged", locked_nat_mouse_dragged, "() -> int");
+    native_add("input_mouse_wheel", locked_nat_mouse_wheel, "() -> int");
 }
 
 void input_shutdown(void) {
+    pthread_mutex_lock(&input_mutex);
     free(g_text);
     g_text = NULL;
     g_text_len = 0;
     g_text_cap = 0;
+    memset(g_pressed, 0, sizeof g_pressed);
+    memset(g_mods, 0, sizeof g_mods);
+    g_buf_len = 0;
+    g_mouse_x = g_mouse_y = g_mouse_seen = g_mouse_held = 0;
+    g_mouse_clicked = g_mouse_released = g_mouse_dragged = g_mouse_wheel = 0;
+    pthread_mutex_unlock(&input_mutex);
 }
