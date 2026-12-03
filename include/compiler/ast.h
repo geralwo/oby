@@ -85,6 +85,8 @@ typedef enum {
     BUILTIN_FREE,
     BUILTIN_MALLOC_STRING,
     BUILTIN_REFERENCE,
+    BUILTIN_THREAD_SPAWN,
+    BUILTIN_THREAD_JOIN,
 } BuiltinId;
 
 /* What sema learned about a node, kept apart from the syntax: a freshly
@@ -99,6 +101,7 @@ typedef struct {
     struct ASTNode *concurrency_origin; /* first transitive capability witness */
     uint32_t concurrency_origin_effects;
     uint64_t concurrency_epoch; /* per-Sema collection, avoiding repeated AST/instance walks */
+    uint64_t thread_epoch;
     uint64_t concurrency_parameter_epoch;
     uint32_t *concurrency_parameters; /* arena-owned, per concrete parameter */
     Symbol *implicit_receiver; /* function literal: lexical receiver for completion */

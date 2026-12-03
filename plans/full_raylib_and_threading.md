@@ -2,11 +2,11 @@
 
 Status: implementation in progress; inventory, typed parameter packs, and the
 runtime-context/callable-entry foundation, compiler concurrency summaries, and
-scoped helper/capture proofs, isolated host worker entry and runtime owned tasks
-are implemented.
+scoped helper/capture proofs, isolated host entry, owned tasks and initial
+language Thread spawn/join are implemented.
 
 Implementation started after checkpoint commit `4e35a25`. API inventory work is
-in `d7e7c91`; typed parameter packs are implemented as described below. Threading,
+in `d7e7c91`; typed parameter packs are implemented as described below. Further threading,
 additional C ABI support, and full raylib generation remain pending.
 
 ### Progress: runtime contexts and callable entry
@@ -261,6 +261,34 @@ additional C ABI support, and full raylib generation remain pending.
   and TSan cover task ownership, moved captures, rollback/allocation failures,
   cleanup before and after VM entry, loaded images, unaligned slots, retained
   results and runtime foundation tests. Frontend and VM archives build independently.
+
+### Progress: language Thread spawn/join
+
+- Added the trusted prelude `Thread<T>` handle, compiler-checked
+  `Thread::spawn(inputs..., worker)` and `join()`, including void and managed
+  results. Every concrete spawn region runs the source transfer proof after
+  ordinary ownership/effect analysis. Guarded argument blocks preserve cleanup
+  through evaluation, packet creation and launch failure; result adoption moves
+  ownership into the joining VM without copying managed graphs.
+- Added pthread-backed resource control blocks with atomic execution references.
+  Explicit join reports copied worker errors/traces and rejects repeat joins.
+  Owner cleanup joins unjoined workers and discards untaken outcomes. Handles
+  cannot be constructed or subclassed and cannot cross worker boundaries yet.
+- Image format **26** adds spawn/join opcodes and the resource destruction kind.
+  The compiler, independent VM archive, standalone runner and bundled runner use
+  the same runtime. OS handles and live finalizer pointers are never serialized.
+- Named workers, moved closures, stable dependencies, inline/mixed inputs,
+  unaligned argument slots, managed results, void returns and borrowed join
+  method values are covered. Source checks reject aliases, unsafe captures,
+  globals, unreviewed calls, argument mismatches and access to private primitives.
+- Guide: `docs/threading.md`. Recoverable `join_result()`, native lifetime
+  contracts, Shared, synchronization, channels and cancellation remain pending.
+- Validation: **374 passed, 0 failed**. Focused ASan/UBSan with leak detection
+  and TSan pass language/runtime tests, allocation/launch failure injection and
+  the runtime foundation suite. Independent frontend/VM archives build. The
+  thread example agrees under source execution, image execution, `oby-run` and
+  the bundled runner. Runtime tests synchronize two pthread starts, exercise
+  owned and void results, error traces, repeat joins and unjoined cleanup.
 
 ### Progress: baseline and API inventory
 

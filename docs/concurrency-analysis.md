@@ -163,7 +163,7 @@ return rules still apply to managed results.
 
 ## Artifact contracts and isolated worker entry
 
-Image format **25** owns copies of concrete function effects, separate body and
+Image format **26** owns copies of concrete function effects, separate body and
 capture requirements, native-call reachability, parameter offsets/sizes, move
 modes, transfer shapes, destruction indices and inferred loan summaries. Capture
 records preserve their transfer shapes, move modes and destruction indices.
@@ -243,8 +243,16 @@ frontend, program/image wrapper and other VMs are disposed. Leaving a result
 untaken makes task close destroy it. Ordinary compiler return ownership rules
 apply; native/raw-reference effects remain rejected.
 
-The language `Thread::spawn`/join endpoint still needs to connect source proofs
-to emitted owner-slot disarming, OS launch/failure handling, and result adoption.
-Thread/Shared handles, cancellation tokens and native lifetime/affinity reviews
-remain later steps. The private handoff VM entry in `worker_internal.h` is for
+The initial language `Thread::spawn`/join endpoint connects source proofs to
+emitted owner disarming, pthread launch/failure handling and result adoption.
+Every concrete spawn region is checked after ownership/effect analysis. Guarded
+argument slots own evaluated inputs until task commit; launch/entry failures
+unwind the appropriate owners. Thread handles use a resource finalizer and an
+atomic control-block reference shared with the executing pthread. Source spawn
+is recognized only on the trusted prelude Thread template; the join entry
+primitive is private to the prelude. Constructors and subclasses cannot forge handles.
+See [threads](threading.md) for the public API and current limits.
+
+Recoverable outcomes, Shared handles, cancellation tokens and native
+lifetime/affinity reviews remain later steps. The private handoff VM entry in `worker_internal.h` is for
 the committed task implementation, not a bypass for host/source proof obligations.

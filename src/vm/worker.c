@@ -250,3 +250,10 @@ void vm_worker_result_release(VMWorkerResult *result) {
     bytecode_storage_release(result->storage);
     free(result);
 }
+int vm_worker_result_adopt(VMWorkerResult *result, BytecodeStorage *storage, void *output, size_t size, VMError *error) {
+    if (!result || !result->valid || result->storage != storage || result->size != size || (size && !output))
+        return reject(error, "thread result does not match the receiving artifact/layout");
+    if (size) memcpy(output, result->data, size);
+    result->valid = false;
+    return 0;
+}

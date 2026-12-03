@@ -21,6 +21,7 @@ typedef enum {
     OBJ_OBJECT,
     OBJ_CLOSURE,
     OBJ_FUNC,
+    OBJ_THREAD,
 } ObjKind;
 
 /* Flags */
@@ -39,6 +40,9 @@ typedef struct Obj {
     uint16_t pad;
     uint32_t size;
 } Obj;
+/* Resource implementations provide their own finalizer without coupling core
+   destruction to the VM/OS module that owns the resource. */
+typedef struct { Obj base; void (*destroy)(Obj *); } ObjResource;
 
 Obj *ob_alloc(ObjKind kind, size_t total);
 void ob_free(Obj *obj); /* raw release; typed destruction is ob_destroy */

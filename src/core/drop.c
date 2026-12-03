@@ -44,6 +44,7 @@ uint32_t drop_schema_add(DropSchema *schema, ObjKind kind) {
 
 void ob_destroy(const DropSchema *schema, uint32_t index, Obj *value) {
     if (!value || (value->flags & (OBJ_F_CONST | OBJ_F_READONLY | OBJ_F_SCRATCH))) return;
+    if (value->kind == OBJ_THREAD) { ((ObjResource *)value)->destroy(value); return; }
     if (schema && index < schema->count) {
         const DropType *type = &schema->types[index];
         if (type->kind == OBJ_ARRAY && type->element != DROP_NONE) {

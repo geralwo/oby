@@ -5,6 +5,7 @@
 #include <stdarg.h>
 #include "vm/vm.h"
 #include "vm/worker_internal.h"
+#include "vm/thread.h"
 #include "bytecode/program.h"
 #include "bytecode/opcode.h"
 #include "bytecode/opcode_names.h"
@@ -688,6 +689,40 @@ static int vm_execute(VM *vm, const ExecutionBoundary *boundary) {
         }
         Instruction ins = f->fn->code[f->ip++];
         switch (OP_GET(ins)) {
+            case OP_THREAD_SPAWN: {
+                size_t block = OP_B(ins), count = OP_C(ins);
+                if (block > f->fn->frame_size || sizeof(Obj *) > f->fn->frame_size - block) return 1;
+                Obj *callable; memcpy(&callable, vm->stack + f->base + block, sizeof callable);
+                Function *operation = callable && callable->kind == OBJ_FUNC ? (Function *)callable :
+                    callable && callable->kind == OBJ_CLOSURE ? ((Closure *)callable)->fn : NULL;
+                if (!operation || operation->param_count < 0 || count != (size_t)operation->param_count ||
+                    !operation->concurrency.checked || operation->parameter_bytes > f->fn->frame_size - block - sizeof(Obj *)) {
+                    vm_error(vm, "invalid thread worker/argument block"); return 1;
+                }
+                void **inputs = count ? calloc(count, sizeof *inputs) : NULL;
+                if (count && !inputs) { vm_error(vm, "out of memory staging thread arguments"); return 1; }
+                for (size_t i = 0; i < count; i++) inputs[i] = vm->stack + f->base + block + sizeof(Obj *) + operation->concurrency.parameters[i].offset;
+                VMError error;
+                Obj *thread = vm_thread_start(vm->program, &callable, inputs, count, &error);
+                memcpy(vm->stack + f->base + block, &callable, sizeof callable);
+                free(inputs);
+                if (!thread) { vm_error(vm, "%s", error.message); return 1; }
+                SET_R(OP_A(ins), thread);
+                break;
+            }
+            case OP_THREAD_JOIN: {
+                Obj *thread = R(OP_B(ins));
+                VMError error;
+                if (vm_thread_join(thread, vm->storage, vm->stack + f->base + OP_A(ins), OP_C(ins), f->fn->result_drop, &error)) {
+                    vm_error(vm, "%s", error.message);
+                    if (vm->active_error && error.trace[0]) {
+                        size_t length = strlen(vm->active_error->trace);
+                        snprintf(vm->active_error->trace + length, sizeof vm->active_error->trace - length, "\nworker: %s", error.trace);
+                    }
+                    return 1;
+                }
+                break;
+            }
             case OP_HALT:
                 if (boundary->capture) {
                     vm_error(vm, "callable executed a program halt");
@@ -1808,6 +1843,7 @@ static const char *worker_plan(Function *program, Function *worker, Array *funct
             } else if (op == OP_SETGLOBAL || op == OP_SETGLOBAL_TAGGED || op == OP_MOVE_GLOBAL || op == OP_ADDRGLOBAL)
                 return "worker accesses mutable program globals";
             else if (op == OP_CALLNATIVE) return "worker needs reviewed native runtime contracts";
+            else if (op == OP_THREAD_SPAWN || op == OP_THREAD_JOIN) return "worker needs reviewed nested thread runtime contracts";
         }
     }
     return NULL;

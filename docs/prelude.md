@@ -684,3 +684,9 @@ int::to_str := extern int_to_str(int i) -> String
 
 The OBY name and the C symbol are independent, so one native can back several
 names.
+
+## Threads
+
+`Thread::spawn(inputs..., worker)` creates a checked `Thread<T>`. `join()` waits
+once and returns the worker result; handle cleanup waits and releases untaken
+work. See [threads](threading.md) for ownership, worker restrictions and examples.

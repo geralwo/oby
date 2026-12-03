@@ -239,6 +239,12 @@ static void print_ins(FILE *out, const Function *fn, size_t at, Instruction ins)
             fprintf(out, "R%u, R%u, R%u", a, b, c);
             break;
 
+        case OP_THREAD_SPAWN:
+            fprintf(out, "R%u, R%u, %u inputs", a, b, c);
+            break;
+        case OP_THREAD_JOIN:
+            fprintf(out, "R%u, R%u, %u result bytes", a, b, c);
+            break;
         case OP_CALL:
             fprintf(out, "R%u, %u args  ; %s", a, b, own_name(n));
             if (c == CALL_RESULT_OWN_CONTENTS) fputs(", owns contents", out);

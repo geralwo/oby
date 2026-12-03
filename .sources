@@ -45,6 +45,7 @@ src/bytecode/disasm.c
 src/bytecode/opcode_names.c
 src/vm/vm.c
 src/vm/worker.c
+src/vm/thread.c
 src/compiler/frontend.c
 src/cli.c
 src/interface/native.c

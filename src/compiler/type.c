@@ -391,6 +391,9 @@ bool type_is_tagged(const Type *t) {
             return false;
     }
 }
+bool type_is_thread(const Type *type) {
+    return type && !type->referent && type->kind == TYPE_OBJ && type->origin && type->origin->thread_handle;
+}
 
 /* ------------------------------------------------------------------ */
 /* Scopes                                                             */

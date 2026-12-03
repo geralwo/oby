@@ -1,0 +1,6 @@
+// Compiler-checked factory: Thread::spawn(inputs..., worker).
+// Handles join on scope cleanup; join() consumes the recorded result once.
+Thread := type<T> {
+    private opaque := 0
+    join := () -> T { return __thread_join(self) }
+}

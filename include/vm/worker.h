@@ -25,4 +25,8 @@ bool vm_worker_task_close(VMWorkerTask *task);
 const void *vm_worker_result_data(const VMWorkerResult *result);
 size_t vm_worker_result_size(const VMWorkerResult *result);
 void vm_worker_result_release(VMWorkerResult *result);
+/* Adopt into a VM retaining the same artifact. No allocation or copy of the
+   managed graph; the result handle stops owning the value after success. */
+int vm_worker_result_adopt(VMWorkerResult *result, BytecodeStorage *storage,
+                            void *output, size_t size, VMError *error);
 #endif

@@ -12,5 +12,6 @@ src/bytecode/program.c
 src/bytecode/opcode_names.c
 src/vm/vm.c
 src/vm/worker.c
+src/vm/thread.c
 src/vm/image_run.c
 src/bytecode/validate.c

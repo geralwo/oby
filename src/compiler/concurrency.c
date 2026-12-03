@@ -159,7 +159,9 @@ static void scan(ASTNode *node, void *context) {
     if (node->kind == AST_CASE && node->sym) effect(analysis, CONCURRENCY_INDIRECT_CALL, node);
     if (node->kind == AST_CALL) {
         ASTNode *callee = node->as.call.callee;
-        if (node->sema.builtin == BUILTIN_REFERENCE || node->sema.builtin == BUILTIN_FREE ||
+        if (node->sema.builtin == BUILTIN_THREAD_SPAWN || node->sema.builtin == BUILTIN_THREAD_JOIN)
+            effect(analysis, CONCURRENCY_UNKNOWN, node);
+        else if (node->sema.builtin == BUILTIN_REFERENCE || node->sema.builtin == BUILTIN_FREE ||
             node->sema.builtin == BUILTIN_MALLOC_STRING) effect(analysis, CONCURRENCY_REFERENCE_MEMORY, node);
         else if (node->sema.builtin == BUILTIN_NONE &&
                  !(callee && callee->type && (callee->type->kind == TYPE_PACKED || callee->type->kind == TYPE_ENUM)))
@@ -339,6 +341,54 @@ static uint32_t transfer(const Type *type, const Type **path, size_t depth) {
     }
 }
 uint32_t concurrency_transfer_requirements(const Type *type) {
+    if (type_is_thread(type)) return CONCURRENCY_TRANSFER_UNKNOWN;
     const Type *path[128];
     return transfer(type, path, 0);
+}
+
+typedef struct { Sema *sema; Array *boundaries; bool failed; } ThreadProof;
+static void thread_boundaries(ASTNode *node, void *context) {
+    ThreadProof *proof = context;
+    if (!node || node->kind == AST_FUNC_LITERAL) return;
+    if (node->kind == AST_CALL && node->sema.builtin == BUILTIN_THREAD_SPAWN) {
+        for (size_t i = 0; i < array_length(node->as.call.args); i++) {
+            ConcurrencyTransfer value = {*(ASTNode **)array_get(node->as.call.args, i), node->as.call.callee->type->params[i]};
+            if (array_push(proof->boundaries, &value) != 0) proof->failed = true;
+        }
+    }
+    ast_for_each_child(node, context, thread_boundaries);
+}
+static void thread_regions(ASTNode *node, void *context) {
+    Sema *sema = context;
+    if (!node || node->sema.thread_epoch == sema->concurrency_epoch) return;
+    node->sema.thread_epoch = sema->concurrency_epoch;
+    if ((node->kind == AST_TABLE_LITERAL || node->sema.manual_alloc) && type_is_thread(node->type) && node != node->type->inst_body) {
+        diag_error(sema->diag, node->token, "Thread handles can only be created by Thread::spawn"); sema->had_error = true;
+    }
+    if (node->kind == AST_PROGRAM || (node->kind == AST_FUNC_LITERAL && node->sema.concurrency_checked)) {
+        ThreadProof proof = {.sema = sema, .boundaries = array_new(sizeof(ConcurrencyTransfer))};
+        if (!proof.boundaries) proof.failed = true;
+        if (!proof.failed) thread_boundaries(node->kind == AST_FUNC_LITERAL ? node->as.func.body : node, &proof);
+        if (proof.failed) { diag_error(sema->diag, node->token, "out of memory checking thread transfers"); sema->had_error = true; }
+        else if (proof.boundaries->length) concurrency_require_transfers(sema, node, proof.boundaries->buffer, proof.boundaries->length);
+        array_destroy(proof.boundaries);
+    }
+    ast_for_each_child(node, context, thread_regions);
+    for (size_t i = 0; i < array_length(node->sema.insts); i++) thread_regions(*(ASTNode **)array_get(node->sema.insts, i), context);
+}
+bool concurrency_check_threads(Sema *sema) {
+    for (size_t i = 0; i < array_length(sema->programs); i++) {
+        ProgramUnit *unit = *(ProgramUnit **)array_get(sema->programs, i);
+        diag_set_source(sema->diag, unit->file, unit->source);
+        thread_regions(unit->program, sema);
+    }
+    for (size_t i = 0; i < array_length(sema->types.all); i++) {
+        Type *type = *(Type **)array_get(sema->types.all, i);
+        if (type_is_thread(type->super_type)) {
+            diag_error(sema->diag, type->use_tok.length ? type->use_tok : type->decl_tok,
+                "cannot inherit the opaque Thread handle type"); sema->had_error = true;
+        }
+        if (!type->is_template) thread_regions(type->inst_body, sema);
+    }
+    return !sema->had_error;
 }

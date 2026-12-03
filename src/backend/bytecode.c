@@ -940,7 +940,7 @@ static Function *bound_thunk(Codegen *cg, Symbol *method) {
     }
 
     bool dynamic_method = method->virtual_slot || (method->is_method && !method->is_global && method->declaring_type &&
-        method->declaring_type->kind == TYPE_OBJ);
+        method->declaring_type->kind == TYPE_OBJ && !type_is_thread(method->declaring_type));
     if (method->native_id >= 0 && !dynamic_method) {
         size_t off = receiver_size, input = 0;
         size_t max_align = type_align(mt->params[0]);
@@ -1186,6 +1186,34 @@ static void gen_index_borrow(Codegen *cg, ASTNode *value, size_t dest, size_t ar
 }
 
 static void gen_call_to(Codegen *cg, ASTNode *node, size_t dest, CallResultContents contents) {
+    if (node->sema.builtin == BUILTIN_THREAD_SPAWN) {
+        Array *args = node->as.call.args;
+        size_t count = array_length(args) - 1, saved = cg->next_off;
+        size_t block = reg_alloc(cg, VSLOT);
+        size_t *offsets = arena_alloc(cg->arena, (count ? count : 1) * sizeof *offsets);
+        if (!offsets) { cg->sema->had_error = true; return; }
+        for (size_t i = 0; i < count; i++) offsets[i] = reg_alloc(cg, type_size(node->as.call.callee->type->params[i]));
+        for (size_t i = 0; i <= count; i++) {
+            ASTNode *value = *(ASTNode **)array_get(args, i);
+            Type *type = node->as.call.callee->type->params[i];
+            size_t slot = i == count ? block : offsets[i];
+            gen_expr_as_owned(cg, value, slot, type, false);
+            handoff(cg, value, slot);
+            track_owner(cg, slot, type); /* guard until the packet clears its slot */
+        }
+        emit_abc(cg, OP_THREAD_SPAWN, dest, block, count);
+        disarm_owner(cg, owner_at(cg, block));
+        for (size_t i = 0; i < count; i++) disarm_owner(cg, owner_at(cg, offsets[i]));
+        release_regs(cg, saved, cg->next_off); cg->next_off = saved;
+        return;
+    }
+    if (node->sema.builtin == BUILTIN_THREAD_JOIN) {
+        size_t saved = cg->next_off, receiver = reg_alloc(cg, VSLOT);
+        gen_expr_to(cg, *(ASTNode **)array_get(node->as.call.args, 0), receiver);
+        emit_abc(cg, OP_THREAD_JOIN, dest, receiver, type_size(node->type));
+        release_regs(cg, saved, cg->next_off); cg->next_off = saved;
+        return;
+    }
     if (node->sema.builtin == BUILTIN_REFERENCE) {
         gen_expr_to(cg, *(ASTNode **)array_get(node->as.call.args, 0), dest);
         return;
@@ -1303,7 +1331,7 @@ static void gen_call_to(Codegen *cg, ASTNode *node, size_t dest, CallResultConte
        once and read the member from that slot. */
     /* A non-static member has no local/global slot of its own, so load it from
        the object it belongs to (e.g. a function stored in a `{}` member). */
-    if (callee->sema.super_call) {
+    if (callee->sema.super_call || (target && target->is_method && type_is_thread(target->declaring_type))) {
         ASTNode *body = target->init ? target->init : target->decl;
         Function *implementation = target->native_id >= 0 ? native_thunk(cg, target)
             : gen_function(cg, body, target->name);

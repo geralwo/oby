@@ -1804,6 +1804,7 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
                 t->super_node = stmt->as.type_def.super_type;
                 t->src_file = s->diag->file;
                 t->src_source = s->diag->source;
+                t->thread_handle = s->loading_prelude && !strcmp(name, "Thread");
                 stmt->type = t;
                 t->decl_tok = target->token;
                 Symbol *sym = scope_define(s->arena, s->global, name, t, SYM_TYPE, false);
@@ -5970,6 +5971,54 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
             return node->type = s->types.unknown;
         case AST_CALL: {
             expand_value_arguments(s, node, scope);
+            if (node->sema.builtin == BUILTIN_THREAD_SPAWN || node->sema.builtin == BUILTIN_THREAD_JOIN) return node->type;
+            ASTNode *thread_core = node->as.call.callee;
+            Array *thread_parts = thread_core->kind == AST_PATH ? thread_core->as.path.parts : NULL;
+            size_t thread_argc = array_length(node->as.call.args);
+            Symbol *thread_name = array_length(thread_parts) == 2 ?
+                scope_lookup(thread_core->as.path.is_global ? s->global : scope, ((PathSegment *)array_get(thread_parts, 0))->name) : NULL;
+            if (thread_name && thread_name->kind == SYM_TYPE && thread_name->type->thread_handle &&
+                !strcmp(((PathSegment *)array_get(thread_parts, 1))->name, "spawn") &&
+                ((PathSegment *)array_get(thread_parts, 1))->is_static) {
+                if (!thread_argc) { sema_error(s, node->token, "Thread::spawn needs a worker as its last argument"); return node->type = s->types.unknown; }
+                if (((PathSegment *)array_get(thread_parts, 0))->type_args || ((PathSegment *)array_get(thread_parts, 1))->type_args)
+                    sema_error(s, node->token, "Thread::spawn infers its result type from the worker");
+                ASTNode *worker = *(ASTNode **)array_get(node->as.call.args, thread_argc - 1);
+                Type *operation = check_expr(s, worker, scope);
+                if (!operation || operation->kind != TYPE_FUNC || operation->param_count + 1 != thread_argc) {
+                    sema_error(s, node->token, "Thread::spawn inputs must match a concrete worker function"); return node->type = s->types.unknown;
+                }
+                for (size_t i = 0; i + 1 < thread_argc; i++) {
+                    ASTNode *argument = *(ASTNode **)array_get(node->as.call.args, i);
+                    Type *actual = check_expr_as(s, argument, scope, operation->params[i]);
+                    if (!assignable(s, operation->params[i], actual))
+                        sema_error(s, argument->token, "Thread::spawn input %zu does not match the worker parameter", i + 1);
+                }
+                Array *types = arena_array_new(s->arena, sizeof(Type *));
+                if (!types || array_push(types, &operation->ret) != 0) {
+                    sema_error(s, node->token, "out of memory specializing Thread::spawn"); return node->type = s->types.unknown;
+                }
+                node->type = instantiate_template(s, thread_name->type, types, node->token);
+                node->sema.builtin = BUILTIN_THREAD_SPAWN;
+                Type **signature = arena_alloc(s->arena, thread_argc * sizeof *signature);
+                if (!signature) { sema_error(s, node->token, "out of memory specializing Thread::spawn"); return node->type = s->types.unknown; }
+                for (size_t i = 0; i + 1 < thread_argc; i++) signature[i] = operation->params[i];
+                signature[thread_argc - 1] = operation;
+                thread_core->type = type_func(&s->types, signature, thread_argc, node->type);
+                return node->type;
+            }
+            if (thread_core->kind == AST_PATH && array_length(thread_parts) == 1 &&
+                !strcmp(((PathSegment *)array_get(thread_parts, 0))->name, "__thread_join")) {
+                ProgramUnit *unit = unit_for_file(s, s->diag->file);
+                if (!unit || !unit->is_prelude || thread_argc != 1) {
+                    sema_error(s, node->token, "thread entry primitive is private to the prelude"); return node->type = s->types.unknown;
+                }
+                Type *handle = check_expr(s, *(ASTNode **)array_get(node->as.call.args, 0), scope);
+                if (!type_is_thread(handle)) { sema_error(s, node->token, "thread join requires Thread<T>"); return node->type = s->types.unknown; }
+                node->sema.builtin = BUILTIN_THREAD_JOIN;
+                node->type = *(Type **)array_get(handle->type_args, 0);
+                return node->type;
+            }
             /* Reference argument checking can revisit an already resolved call.
                Its method receiver has already been inserted into the arguments. */
             if (node->type && node->as.call.callee->sym && node->as.call.callee->sym->is_method)
@@ -7914,4 +7963,5 @@ void sema_check(Sema *s, ASTNode *program, const char *path) {
     assign_global_slots(s);
     if (!s->had_error) static_ownership_check(s);
     if (!s->had_error) concurrency_analyze(s, NULL, 0);
+    if (!s->had_error) concurrency_check_threads(s);
 }

@@ -1,0 +1,31 @@
+double_number := (int value) -> int { return value * 2 }
+run := () {
+task := Thread::spawn(21, double_number)
+assert(task.join() == 42)
+
+values := [1, 2, 3]
+sum := (int[] items) -> int { return items[0] + items[1] + items[2] }
+worker := Thread::spawn(move values, sum)
+assert(worker.join() == 6)
+
+state := [7]
+operation := () [move state] -> int[] { return move state }
+captured := Thread::spawn(move operation)
+result := captured.join()
+assert(result[0] == 7)
+
+do_nothing := () {}
+empty := Thread::spawn(do_nothing)
+empty.join()
+
+join_later := Thread::spawn(5, double_number)
+named_join := join_later.join
+assert(named_join() == 10)
+
+byte prefix = 3
+mixed := (byte start, int n) -> int { return int(start) + n }
+unaligned := Thread::spawn(prefix, 39, mixed)
+assert(unaligned.join() == 42)
+}
+run()
+print("threads ok\n")

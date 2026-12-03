@@ -168,6 +168,8 @@ typedef enum {
     OP_NEWARRAY_WIDE,
     OP_SETGLOBAL_TAGGED_WIDE,
     OP_TEST_WIDE_SKIP, /* A N: TEST with a two-word successor, selected statically */
+    OP_THREAD_SPAWN, /* A destination, B callable/argument block, C argument count */
+    OP_THREAD_JOIN,  /* A destination, B thread handle, C result bytes */
     OP_COUNT
 } OpCode;
 

@@ -15,6 +15,7 @@ typedef struct {
    No ordinary function is rejected because of its effects. Can be rerun with
    reviewed host declarations; previous summaries are replaced, not trusted. */
 bool concurrency_analyze(Sema *sema, const ConcurrencyNativeContract *contracts, size_t count);
+bool concurrency_check_threads(Sema *sema);
 /* Resolved callable effects; unknown/dynamic targets fail closed. These check
    callable behavior, not argument/capture exclusivity or a spawn transaction. */
 uint32_t concurrency_callable_effects(const Sema *sema, ASTNode *callable);

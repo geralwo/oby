@@ -99,6 +99,7 @@ use "Pair.oby"
 use "Set.oby"
 use "Json.oby"
 use "Regex.oby"
+use "Thread.oby"
 
 // The buffered write to stdout, the one `io` owns; `io::flush` makes it
 // visible immediately. `Terminal::print` is an alias.

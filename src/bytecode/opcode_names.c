@@ -3,6 +3,8 @@
 /* Designated by the enum, so a renamed opcode fails to compile; the array is
    unsized and the assert below catches a new opcode that has no name yet. */
 static const char *const NAMES[] = {
+    [OP_THREAD_SPAWN] = "THREAD_SPAWN",
+    [OP_THREAD_JOIN] = "THREAD_JOIN",
     [OP_ADDRLOCAL] = "ADDRLOCAL",
     [OP_ADDRGLOBAL] = "ADDRGLOBAL",
     [OP_ADDRUPVAL] = "ADDRUPVAL",
