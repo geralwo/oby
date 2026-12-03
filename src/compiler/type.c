@@ -398,33 +398,6 @@ bool type_is_thread_outcome(const Type *type) {
     return type && !type->referent && type->kind == TYPE_OBJ && type->origin && type->origin->thread_outcome;
 }
 bool type_is_thread_resource(const Type *type) { return type_is_thread(type) || type_is_thread_outcome(type); }
-bool type_is_shared(const Type *type) {
-    return type && !type->referent && type->kind == TYPE_OBJ && type->origin && type->origin->shared_handle;
-}
-bool type_is_atomic(const Type *type) {
-    return type && !type->referent && type->kind == TYPE_OBJ && type->origin && type->origin->atomic_handle;
-}
-bool type_is_cancellation_source(const Type *type) {
-    return type && !type->referent && type->kind == TYPE_OBJ && type->cancellation_source;
-}
-bool type_is_cancellation_token(const Type *type) {
-    return type && !type->referent && type->kind == TYPE_OBJ && type->cancellation_token;
-}
-bool type_is_cancellation(const Type *type) { return type_is_cancellation_source(type) || type_is_cancellation_token(type); }
-bool type_is_channel(const Type *type) {
-    return type && !type->referent && type->kind == TYPE_OBJ && type->origin && type->origin->channel_handle;
-}
-bool type_is_channel_send_result(const Type *type) {
-    return type && !type->referent && type->kind == TYPE_OBJ && type->origin && type->origin->channel_send_result;
-}
-bool type_is_channel_receive_result(const Type *type) {
-    return type && !type->referent && type->kind == TYPE_OBJ && type->origin && type->origin->channel_receive_result;
-}
-bool type_is_channel_result(const Type *type) { return type_is_channel_send_result(type) || type_is_channel_receive_result(type); }
-bool type_is_runtime_resource(const Type *type) {
-    return type_is_thread_resource(type) || type_is_shared(type) || type_is_atomic(type) || type_is_cancellation(type) ||
-        type_is_channel(type) || type_is_channel_result(type);
-}
 
 /* ------------------------------------------------------------------ */
 /* Scopes                                                             */

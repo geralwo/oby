@@ -220,7 +220,7 @@ static void handoff(Proof *proof, ASTNode *node, size_t id) {
     if (callable) {
         ASTNode *function = value && value->creation->kind == AST_FUNC_LITERAL ? value->creation :
             concurrency_callable_implementation(proof->sema, node);
-        if (!function || (concurrency_callable_body_effects(proof->sema, function) & ~CONCURRENCY_BLOCKING)) {
+        if (!function || concurrency_callable_body_effects(proof->sema, function)) {
             fail(proof, node, "callable body has unverified concurrency effects"); return;
         }
         if (function->sema.concurrency_calls_native) {
@@ -264,16 +264,10 @@ static size_t stored_root(Proof *proof, ASTNode *node, const Type *storage_type)
    primitive has a concrete ownership-result contract. Mutation, bound aliases,
    extra arguments/statements and ordinary similarly named factories do not. */
 static bool runtime_owned_result(Proof *proof, ASTNode *call) {
-    if (!call->sema.resource_entry && call->sema.builtin >= BUILTIN_SHARED_NEW && call->sema.builtin <= BUILTIN_SHARED_WITH_LOCKS)
-        return true; /* the public boundary is checked before this region proof */
-    if (!call->sema.resource_entry && (call->sema.builtin == BUILTIN_CHANNEL_SEND || call->sema.builtin == BUILTIN_CHANNEL_TRY_SEND)) return true;
     ASTNode *callee = call->as.call.callee;
     Symbol *target = callee->sym;
-    if (!target || !(target->is_method || target->is_static) || target->concurrency_mutated || target->address_taken ||
-        (!type_is_thread_resource(target->declaring_type) && !type_is_atomic(target->declaring_type) &&
-         !type_is_cancellation(target->declaring_type) && !type_is_channel(target->declaring_type) && !type_is_channel_result(target->declaring_type)) ||
-        ((!type_is_channel(target->declaring_type) && !type_is_channel_result(target->declaring_type)) &&
-            (array_length(call->as.call.args) > 1 || (!type_is_cancellation(target->declaring_type) && array_length(call->as.call.args) != 1)))) return false;
+    if (!target || !target->is_method || target->concurrency_mutated || target->address_taken ||
+        !type_is_thread_resource(target->declaring_type) || array_length(call->as.call.args) != 1) return false;
     ASTNode *function = target->init;
     if (!function || function->kind != AST_FUNC_LITERAL || !function->sema.concurrency_checked ||
         function->sema.concurrency_epoch != proof->sema->concurrency_epoch) return false;
@@ -283,13 +277,7 @@ static bool runtime_owned_result(Proof *proof, ASTNode *call) {
     ASTNode *value = statement->kind == AST_RETURN ? statement->as.ret.value : NULL;
     if (!value || value->kind != AST_CALL) return false;
     return value->sema.builtin == BUILTIN_THREAD_JOIN || value->sema.builtin == BUILTIN_THREAD_OUTCOME_VALUE ||
-        value->sema.builtin == BUILTIN_THREAD_OUTCOME_ERROR || value->sema.builtin == BUILTIN_THREAD_OUTCOME_TRACE ||
-        value->sema.builtin == BUILTIN_ATOMIC_NEW || value->sema.builtin == BUILTIN_ATOMIC_CLONE ||
-        value->sema.builtin == BUILTIN_CANCELLATION_SOURCE || value->sema.builtin == BUILTIN_CANCELLATION_CLONE ||
-        value->sema.builtin == BUILTIN_CANCELLATION_TOKEN || value->sema.builtin == BUILTIN_CHANNEL_NEW ||
-        value->sema.builtin == BUILTIN_CHANNEL_CLONE || value->sema.builtin == BUILTIN_CHANNEL_RECEIVE ||
-        value->sema.builtin == BUILTIN_CHANNEL_TRY_RECEIVE || value->sema.builtin == BUILTIN_CHANNEL_VALUE ||
-        value->sema.builtin == BUILTIN_CHANNEL_UNSENT;
+        value->sema.builtin == BUILTIN_THREAD_OUTCOME_ERROR || value->sema.builtin == BUILTIN_THREAD_OUTCOME_TRACE;
 }
 static void expression_child(ASTNode *node, void *context) {
     Proof *proof = context;
@@ -341,10 +329,7 @@ static size_t expression(Proof *proof, ASTNode *node) {
             size_t argument_root = stored_root(proof, argument, storage);
             if (is_handoff(proof, argument)) continue;
             if (node->sema.builtin == BUILTIN_REFERENCE) { result = lender(proof, argument); continue; }
-            bool shared_borrow = !node->sema.resource_entry &&
-                (node->sema.builtin == BUILTIN_SHARED_CLONE || node->sema.builtin == BUILTIN_SHARED_WITH_LOCK ||
-                 node->sema.builtin == BUILTIN_SHARED_WITH_LOCKS);
-            bool scoped = shared_borrow || (argument_root && target && concurrency_parameter_is_scoped(proof->sema, node->as.call.callee, i));
+            bool scoped = argument_root && target && concurrency_parameter_is_scoped(proof->sema, node->as.call.callee, i);
             if (!scoped) escape(proof, argument_root);
             if (argument_root && argument->sema.transfers) {
                 TransferBinding *entry = direct_binding(proof, argument);

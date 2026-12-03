@@ -1,8 +1,0 @@
-// Each clone owns a separate handle to the same protected value.
-// Compiler-checked static helper: Shared::with_locks(handles..., operation).
-Shared := type<T> {
-    private opaque := 0
-    ::new := (move T value) -> Shared { return __shared_new(move value) }
-    clone := () -> Shared { return __shared_clone(self) }
-    with_lock := <R>((ref<T>) -> R operation) -> R { return __shared_with_lock(self, operation) }
-}

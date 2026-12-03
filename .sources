@@ -46,11 +46,6 @@ src/bytecode/opcode_names.c
 src/vm/vm.c
 src/vm/worker.c
 src/vm/thread.c
-src/vm/shared.c
-src/vm/atomic.c
-src/vm/cancellation.c
-src/vm/channel.c
-src/core/wait.c
 src/compiler/frontend.c
 src/cli.c
 src/interface/native.c

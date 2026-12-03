@@ -5,10 +5,6 @@
 #include "vm/worker_internal.h"
 #include "bytecode/program.h"
 #include "core/array.h"
-#include "vm/shared.h"
-#include "vm/atomic.h"
-#include "vm/cancellation.h"
-#include "vm/channel.h"
 
 enum { TASK_READY, TASK_RUNNING, TASK_SUCCEEDED, TASK_FAILED, TASK_TAKEN, TASK_CLOSED };
 struct VMWorkerResult {
@@ -62,22 +58,6 @@ static bool graph(Graph *g, Obj *value, uint32_t drop, unsigned depth) {
         g->reason = "worker graph contains borrowed, arena or scratch storage"; return false;
     }
     if (!range(g, value, sizeof(Obj) + (size_t)value->size)) return false;
-    if (value->kind == OBJ_SHARED) {
-        if (vm_shared_valid(value, g->fn->storage)) return true;
-        goto invalid;
-    }
-    if (value->kind == OBJ_ATOMIC) {
-        if (vm_atomic_valid(value, g->fn->storage)) return true;
-        goto invalid;
-    }
-    if (value->kind == OBJ_CANCELLATION_SOURCE || value->kind == OBJ_CANCELLATION_TOKEN) {
-        if (vm_cancellation_valid(value, g->fn->storage)) return true;
-        goto invalid;
-    }
-    if (value->kind == OBJ_CHANNEL) {
-        if (vm_channel_valid(value, g->fn->storage)) return true;
-        goto invalid;
-    }
     if (value->kind == OBJ_STRING) {
         if (value->size < sizeof(String) - sizeof(Obj) + 1 ||
             ((String *)value)->length > value->size - (sizeof(String) - sizeof(Obj)) - 1) goto invalid;
@@ -114,21 +94,6 @@ static bool graph(Graph *g, Obj *value, uint32_t drop, unsigned depth) {
 invalid:
     g->reason = "worker graph has an unsupported or invalid owned layout";
     return false;
-}
-int vm_validate_owned_value(Function *context, const void *value, size_t size,
-                             uint32_t transfer, uint32_t drop, VMError *error) {
-    if (!context || !context->storage || !value || !size ||
-        (transfer != CONCURRENCY_TRANSFER_INLINE && transfer != CONCURRENCY_TRANSFER_OWNED) ||
-        (transfer ? size != sizeof(Obj *) || !context->schema || drop >= context->schema->count : drop != DROP_NONE))
-        return reject(error, "value requires a concrete inline or owned layout");
-    if (!transfer) return 0;
-    Graph g = {.fn = context, .ranges = array_new(sizeof(Range))};
-    if (!g.ranges) return reject(error, "out of memory validating owned value");
-    Obj *object;
-    memcpy(&object, value, sizeof object);
-    bool valid = graph(&g, object, drop, 0);
-    array_destroy(g.ranges);
-    return valid ? 0 : reject(error, g.reason);
 }
 static bool environment(Graph *g, Obj *callable) {
     if (callable->kind == OBJ_FUNC) {

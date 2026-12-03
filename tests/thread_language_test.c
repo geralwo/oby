@@ -80,6 +80,9 @@ int main(void) {
         "launch_bad := () -> int { t := Thread::spawn(1, bad_worker); return t.join() }\n"
         "launch_twice := () -> int { t := Thread::spawn(1, twice); first := t.join(); return t.join() }\n"
         "launch_unjoined := () { data := [1]; t := Thread::spawn(move data, owned) }\n")));
+    const char *removed[] = {"CancellationSource", "CancellationToken", "Channel", "Shared", "Atomic", "Mutex", "ConditionVariable"};
+    for (size_t i = 0; i < sizeof removed / sizeof *removed; i++)
+        assert(!scope_lookup_local(f.sema.global, removed[i]));
     BytecodeProgram *p = bytecode_generate(&f.sema, &f.arena);
     assert(p);
     size_t size;

@@ -25,11 +25,6 @@ uint32_t concurrency_callable_body_effects(const Sema *sema, ASTNode *callable);
    Native/dynamic calls and recursive proof cycles remain unknown. */
 uint32_t concurrency_parameter_effects(Sema *sema, ASTNode *callable, size_t index);
 bool concurrency_parameter_is_scoped(Sema *sema, ASTNode *callable, size_t index);
-/* A protected-borrow callback must account for ALL reference operations, not
-   only escapes of this parameter. Unrelated references fail closed. */
-uint32_t concurrency_scoped_parameter_effects(Sema *sema, ASTNode *callable, size_t index);
-/* Scoped region whose managed/reference parameters are all protected inputs. */
-uint32_t concurrency_scoped_borrows(Sema *sema, ASTNode *callable);
 const Type *concurrency_argument_storage(const Sema *sema, ASTNode *call, size_t index);
 bool concurrency_require_callable(Sema *sema, ASTNode *callable, uint32_t forbidden);
 uint32_t concurrency_transfer_requirements(const Type *type);

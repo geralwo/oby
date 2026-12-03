@@ -92,33 +92,6 @@ typedef enum {
     BUILTIN_THREAD_OUTCOME_ERROR,
     BUILTIN_THREAD_OUTCOME_TRACE,
     BUILTIN_THREAD_OUTCOME_VALUE,
-    BUILTIN_SHARED_NEW,
-    BUILTIN_SHARED_CLONE,
-    BUILTIN_SHARED_WITH_LOCK,
-    BUILTIN_SHARED_WITH_LOCKS,
-    BUILTIN_ATOMIC_NEW,
-    BUILTIN_ATOMIC_CLONE,
-    BUILTIN_ATOMIC_LOAD,
-    BUILTIN_ATOMIC_STORE,
-    BUILTIN_ATOMIC_EXCHANGE,
-    BUILTIN_ATOMIC_COMPARE_EXCHANGE,
-    BUILTIN_ATOMIC_FETCH_ADD,
-    BUILTIN_ATOMIC_FETCH_SUB,
-    BUILTIN_CANCELLATION_SOURCE,
-    BUILTIN_CANCELLATION_CLONE,
-    BUILTIN_CANCELLATION_TOKEN,
-    BUILTIN_CANCELLATION_REQUEST,
-    BUILTIN_CANCELLATION_QUERY,
-    BUILTIN_CHANNEL_NEW,
-    BUILTIN_CHANNEL_CLONE,
-    BUILTIN_CHANNEL_CLOSE,
-    BUILTIN_CHANNEL_SEND,
-    BUILTIN_CHANNEL_TRY_SEND,
-    BUILTIN_CHANNEL_RECEIVE,
-    BUILTIN_CHANNEL_TRY_RECEIVE,
-    BUILTIN_CHANNEL_STATUS,
-    BUILTIN_CHANNEL_VALUE,
-    BUILTIN_CHANNEL_UNSENT,
 } BuiltinId;
 
 /* What sema learned about a node, kept apart from the syntax: a freshly
@@ -136,11 +109,6 @@ typedef struct {
     uint64_t thread_epoch;
     uint64_t concurrency_parameter_epoch;
     uint32_t *concurrency_parameters; /* arena-owned, per concrete parameter */
-    uint32_t *concurrency_scoped_parameters; /* includes unrelated reference use */
-    uint64_t concurrency_borrow_epoch;
-    uint32_t concurrency_borrow_group; /* all protected parameters together */
-    bool resource_entry; /* private prelude primitive, not a checked public call */
-    bool resource_call_target;
     Symbol *implicit_receiver; /* function literal: lexical receiver for completion */
     struct ASTNode *reference_compound_source;
     bool reference_store; /* assignment writes once through a reference */
@@ -407,7 +375,7 @@ void ast_for_each_child(ASTNode *node, void *ctx, void (*visit)(ASTNode *, void 
 ASTNode *ast_table_field_value(ASTNode *table, const Symbol *field);
 bool ast_table_fields_independent(ASTNode *table);
 /* Resolved method sugar reuses its receiver as argument zero. Evaluating
-   analyses must visit that expression once, through the argument list. */
+   analyses visit that expression once, through the argument list. */
 bool ast_call_shares_receiver(const ASTNode *call);
 
 /* A deep copy of `node` (children included) in `arena`. Sema's annotations are

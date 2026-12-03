@@ -1,7 +1,6 @@
 #include <stdlib.h>
 #include <limits.h>
 #include "bytecode/opcode.h"
-#include "interface/atomic.h"
 bool bytecode_validate(const Instruction *code, size_t words) {
     if ((!code && words) || words == SIZE_MAX) return false;
     unsigned char *starts = calloc(words + 1, 1);
@@ -11,13 +10,6 @@ bool bytecode_validate(const Instruction *code, size_t words) {
         Instruction ins = code[pc]; OpCode op = OP_GET(ins);
         size_t width = opcode_words(op);
         if (op >= OP_COUNT || width > words - pc) { valid = false; break; }
-        if (op == OP_ATOMIC_NEW || op == OP_ATOMIC_VALUE) {
-            size_t bytes = OP_C(ins);
-            if ((bytes != 1 && bytes != 2 && bytes != 4 && bytes != 8) ||
-                (op == OP_ATOMIC_NEW ? OP_N(ins) != 0 : OP_N(ins) > VM_ATOMIC_FETCH_SUB)) { valid = false; break; }
-        } else if (op == OP_ATOMIC_CLONE && (OP_C(ins) || OP_N(ins))) { valid = false; break; }
-        if ((op == OP_CHANNEL_SEND || op == OP_CHANNEL_RECEIVE) && (OP_C(ins) > 1 || OP_N(ins))) { valid = false; break; }
-        if (op == OP_CHANNEL_TAKE && (!OP_C(ins) || OP_N(ins) > 1)) { valid = false; break; }
         starts[pc] = 1;
         if (width == 2) {
             Instruction payload = code[pc + 1];

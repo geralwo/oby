@@ -3,174 +3,40 @@
 Status: implementation in progress; inventory, typed parameter packs, and the
 runtime-context/callable-entry foundation, compiler concurrency summaries, and
 scoped helper/capture proofs, isolated host entry, owned tasks and initial
-language Thread spawn/join, recoverable outcomes and the initial checked Shared
-adoption/clone/scoped-callback profile, sorted multi-lock entry, integer atomics
-and bounded ownership-transferring channels with cancellation-aware waits are
-implemented.
+language Thread spawn/join and recoverable outcomes are implemented.
 
 Implementation started after checkpoint commit `4e35a25`. API inventory work is
-in `d7e7c91`; typed parameter packs are implemented as described below. Further threading,
-additional C ABI support, and full raylib generation remain pending.
+in `d7e7c91`; typed parameter packs are implemented as described below. Further
+C ABI support, callbacks/variadics, audio integration and full raylib generation
+remain pending.
 
-### Progress: bounded channels and cancellation-aware waits (step 5, partial gate)
+### Scope correction: keep the general-purpose Thread API
 
-- Added `Channel<T>(capacity)` with owning `clone`, idempotent `close`, blocking
-  `send`/`receive` and nonblocking `try_send`/`try_receive`. Structured results
-  distinguish successful null payloads from closed/cancelled/full/empty. Receive
-  `value()` and failed-send `unsent()` transfer their payload exactly once.
-- Successful sends publish owned graphs into a bounded FIFO. Unsuccessful
-  closed/cancelled/full sends place the unsent graph in the result for recovery
-  or cleanup. Infrastructure failures preserve the source owner. Closure wakes
-  waiters and drains queued values; final control release destroys leftovers.
-- General cancellation registrations and internal persistent wake events avoid
-  lost notifications and serialize cancellation with waiter removal. Channel
-  blocking operations accept ordinary explicit tokens; cancellation wakes both
-  blocked producers and consumers. No Thread-specific token API was added.
-- General ownership proofs now permit a fresh local created and transferred in
-  the same branch/loop body. Facts expire on control-region exit; outer owners,
-  reassigned outer bindings, for-initializer owners and outstanding aliases stay
-  rejected. Chained resolved method calls check their receiver once, matching
-  bytecode evaluation rather than erroneously consuming a moved argument twice.
-- Image format **32** adds Channel kinds/opcodes. Full suite: **392 passed,
-  0 failed**. Source, saved images, standalone runner, bundles and emitted source
-  agree; separate frontend and VM archives build. Tests include producer/consumer
-  backpressure, FIFO/draining, cancellation/close wakeups, null and owned messages,
-  recovery/retransfer, one-shot extraction, frontend/artifact disposal and
-  allocation, mutex/condition initialization and wait failures.
-  ASan/UBSan with leak detection and TSan pass the new Channel/cancellation-wait
-  tests and the prior concurrency/runtime regression set.
-- Step 5 remains incomplete: general Mutex/ConditionVariable, managed scoped
-  callback captures, broader graph mutation/native contracts and automatic
-  Thread-owner cancellation/teardown still need implementation. Thread cleanup
-  currently joins. Full C ABI, callbacks/variadics, audio and raylib generation
-  remain subsequent gates; channels do not mark raylib coverage complete.
+The user explicitly narrowed concurrency work to `Thread::spawn`, typed joining
+and result retrieval. The additional Shared, Atomic, Channel and cancellation
+APIs have been removed, including their compiler/bytecode/runtime support and
+dedicated tests. Mutex/ConditionVariable and automatic cancellation are outside
+this plan. They must not be reintroduced as raylib prerequisites.
 
-### Progress: explicit cooperative cancellation flags
+Thread owner cleanup waits for completion and disposes any untaken result. It
+does not request a stop or forcibly terminate a worker. Retain typed packs,
+exclusive argument/capture transfers, owned results, recoverable outcomes,
+independent VM contexts and the internal synchronization needed for correctness.
+Keep the general compiler fixes for fresh branch/loop transfers and evaluating
+resolved method receivers once. Format **33** rejects the removed resource
+formats, preventing old synchronization instructions from being reinterpreted.
 
-- Added the plan's explicit `CancellationSource()`/`CancellationToken` values.
-  Source `cancel()` sets one shared stop flag; `token()` creates a read-only
-  observer; both support owning `clone()` and `is_cancelled()` queries. Workers
-  receive tokens through ordinary arguments or moved captures. Cancellation is
-  explicit and monotonic; no separate thread-specific token API or changed spawn
-  signature was adopted.
-- Requests and queries allocate no heap memory and use sequentially consistent
-  atomic access. Tokens retain their state/artifact independently of source
-  wrappers. Requests are idempotent; observing a stop does not throw or terminate
-  an OS thread. Callers explicitly request cancellation before joining workers
-  that need it.
-- General opaque-resource contracts now also cover non-generic source/token
-  definitions. Owned graph leaves, immutable callable/effect facts, scoped
-  helpers, moved captures, results and Shared storage use the existing general
-  ownership machinery. Forged construction, inheritance and token-side requests
-  are rejected.
-- Image format **31** adds cancellation kinds/opcodes. Source, saved images,
-  standalone runner, bundles and source-emission round trips agree. Frontend and
-  VM archives build independently. Full suite: **387 passed, 0 failed**.
-  ASan/UBSan with leak detection and TSan pass cancellation and prior concurrency/
-  runtime regressions, including six concurrent readers, memory publication,
-  allocation failures, source/token authority and retained ownership/artifacts.
-- This is the explicit CPU-work profile. Cancellation-aware blocking waits,
-  automatic Thread-owner cancellation/teardown, Mutex/ConditionVariable and
-  channels remain pending in step 5. Thread cleanup still joins; no implicit
-  cancellation behavior is claimed. Structural graph mutation and managed
-  scoped-callback captures remain conservative. Later C ABI, callback/varargs,
-  audio and final raylib/FactionWars gates remain pending.
+Verification: **375 passed, 0 failed**. The Thread example agrees under source,
+saved-image, standalone-runner, bundle and emitted-source execution. Independent
+frontend/VM archives build. ASan/UBSan with leak detection and TSan pass the
+retained Thread/worker, ownership-proof, runtime-context, callback, I/O and native
+concurrency tests. Checks also cover fresh branch/loop inputs, chained results,
+the absence of removed prelude types and rejection of an old format-32 artifact.
 
-### Progress: sequentially consistent integer atomics
-
-- Added `Atomic<T>(value)`, `clone`, `load`, `store`, `exchange`, `fetch_add`,
-  `fetch_sub` and strong `compare_exchange`. T is an integer/byte scalar; every
-  operation uses sequential consistency. Arithmetic wraps to the stored width.
-  Value operations allocate no heap memory.
-- Agreed compare-exchange result with the user: return previous T; equality with
-  expected means success. Expected/desired are values, with no hidden reference
-  mutation, spurious failures or result sentinels. Exchange and arithmetic RMW
-  operations also return previous T; store returns void.
-- Distinct owning wrappers share an atomic control block and pin their artifact.
-  Source and runtime graph proofs admit these handles as protected leaves.
-  Worker parameters, moved closure captures, owned results/outcomes and Shared
-  storage work without blanket object reference counting or native exceptions.
-  Immutable prelude methods have checked lifetime/effect contracts; unrelated
-  factories, mutable methods and ordinary borrowed graphs stay conservative.
-- Image format **30** adds the Atomic resource/opcodes. The loader rejects invalid
-  operation/width encodings, and runtime checks handle/artifact/layout and block
-  bounds. Source, saved images, standalone runner, bundles and source-emission
-  round trips agree. Frontend and VM archives build independently.
-- Full suite: **384 passed, 0 failed**. ASan/UBSan with leak detection and TSan pass
-  atomic and prior concurrency/runtime regressions. Tests cover six-way unique
-  RMW/CAS tickets, cross-thread memory publication, byte/64-bit wraparound, failed
-  and successful CAS, allocation failures, handle/artifact retention and language
-  worker/owned-capture/result/protected-storage integration.
-- Remaining step 5 work includes synchronization APIs, channels, cancellation
-  and cancellation-aware teardown. Cancellation remains the planned explicit
-  source/token model; no separate thread-specific token API has been adopted.
-  Structural graph mutation and managed scoped callback captures remain open.
-  Later C ABI, callback/varargs, audio and final raylib/FactionWars gates remain
-  pending.
-
-### Progress: sorted Shared multi-lock callbacks
-
-- Agreed public syntax: `Shared::with_locks(handles..., operation)`. It accepts
-  heterogeneous Shared types and a named or inline callback with one `ref<T>` per
-  handle, returns R with escape checks, and preserves callback argument order.
-  Handles evaluate left to right, then the callback. Existing value packs expand
-  into the call without new pack syntax.
-- Distinct control blocks are retained and locked in a stable order. Repeated
-  handles and clones sharing a control lock that mutex once and pass ordinary
-  aliases. Reverse argument orders across workers cannot invert the lock order.
-- Added grouped scoped-borrow proofs and private callable entry. Helpers can use
-  all protected parameters together; escapes from any parameter and unrelated
-  references remain rejected. Single-parameter and ordinary summaries retain
-  their meanings. Image format **29** records group facts; older images require
-  recompilation.
-- Normal returns, callback errors, staging failures, mismatched layouts and
-  partial mutex acquisition release every acquired lock. Writes before callback
-  errors remain visible; lock scope does not promise rollback.
-- Full suite: **381 passed, 0 failed**. ASan/UBSan with leak detection and TSan
-  pass the multi-lock and existing concurrency/runtime failure regressions.
-  Six-way reversed-order contention, duplicate controls, error unwind, allocation
-  and partial acquisition failures are covered. Source, saved images, standalone
-  runner and bundles agree; frontend and VM archives build independently.
-- Step 5 still needs remaining synchronization APIs, atomics, channels,
-  cancellation and deterministic cancellation-aware teardown. Structural graph
-  mutation and managed callback captures remain conservative. Later C ABI,
-  callbacks/variadics, audio and final raylib/FactionWars gates remain pending.
-
-### Progress: Shared ownership and scoped callback results
-
-- Confirmed with the user that `with_lock(operation)` returns R. Independent
-  scalar/owned results are allowed; protected aliases must not escape.
-- Added `Shared<T>(move value)`, explicit owning `clone()` wrappers and
-  `with_lock` backed by atomic control refs and a pthread mutex. Plain assignment
-  keeps ordinary alias semantics. Final release destroys protected storage using
-  the retained artifact/schema. Existing protected handles are owned graph leaves.
-- Adoption uses the existing general source transfer proof and runtime owned
-  graph validator. Allocation/mutex failures leave source owners intact. Distinct
-  clone wrappers can move into workers; duplicate wrapper ownership is rejected.
-- Added strict scoped loan summaries, distinct from ordinary non-retaining
-  parameter summaries. Scalar/field copies and independent owned String/array
-  results work. Returning a protected projection, hiding it in a result graph,
-  retaining it, or using unrelated references through helpers is rejected.
-- Added a private scoped callable entry that validates the concrete borrow ABI
-  and preserves VM isolation. Callback errors unwind before unlocking. Worker
-  admission supports verified scoped callback/helper dependencies. Blocking
-  synchronization has a separate transitive effect and cannot hide inside a
-  single-lock callback helper. Source and runtime guards reject nested locks.
-- Image format **28** records strict loan facts and referent size/shape/drop/
-  representation. Old artifacts require recompilation. Source, compiler image
-  entry, standalone runner and bundled Shared examples agree. Separate frontend
-  and VM archives build. Full suite: **379 passed, 0 failed**.
-- Focused ASan/UBSan with leak detection and TSan pass for Shared host/language
-  worker execution, six-way contention, independent results, callback failure
-  unlocks, nested owner/artifact retention and allocation/mutex recovery. The
-  broader threading, handoff, parameter/effect, runtime/I/O and image failure
-  regressions pass both sanitizer modes as well.
-- Current limits remain explicit: reads and inline field/element writes; inline
-  callback captures; direct checked adoption; conservative arbitrary factories.
-  Structural graph mutation, protected-handle callback captures and the remaining
-  synchronization/cancellation APIs are still step 5 work. Sorted multi-lock
-  entry was added in the follow-up milestone above.
-  No later plan gate, full raylib generator or FactionWars completion is claimed.
+Raylib creates its own audio thread. Completing the binding requires safe C
+callback entry and lifetime management on that thread; it does not require an
+Oby cancellation or synchronization library. Any new public language/API design
+must be discussed with the user before implementation.
 
 ### Progress: runtime contexts and callable entry
 
@@ -207,7 +73,7 @@ additional C ABI support, and full raylib generation remain pending.
 - This foundation milestone does not establish language-level concurrency
   safety. The native audit continues in the milestones below; host resource
   lifetime and graphics/audio affinity still need checked boundary metadata.
-  Language Thread/Shared APIs, checked concurrency
+  Language Thread APIs, checked concurrency
   boundaries, libffi callbacks, C varargs/va_list, and full raylib generation are
   still pending.
 
@@ -252,7 +118,7 @@ additional C ABI support, and full raylib generation remain pending.
   lifetimes/aliases, raw host I/O, multi-call transactions,
   caller-owned buffers, and cancellation still need caller coordination or later
   language-level checks. Terminal and SDK/device contracts are addressed below;
-  language Thread/Shared APIs remain pending.
+  language Thread APIs remain pending.
 
 ### Progress: terminal and SDK ownership contracts
 
@@ -277,7 +143,7 @@ additional C ABI support, and full raylib generation remain pending.
 - Contracts are recorded in `docs/runtime-contexts.md`, `docs/native-sdk.md`,
   `docs/native-packages.md`, and the corresponding public headers. Next is
   checked transfer/borrow/effect metadata and language concurrency boundaries;
-  Thread/Shared, C callbacks/varargs, and full raylib generation remain pending.
+  Thread, C callbacks/varargs, and full raylib generation remain pending.
 
 ### Progress: removed deprecated Input
 
@@ -310,10 +176,10 @@ additional C ABI support, and full raylib generation remain pending.
 - Recursive type-shape queries distinguish inline, owning, callable, borrowed,
   and erased/unknown storage, including references inside aggregates. They do
   not infer exclusive ownership from an owning binding: outstanding-alias and
-  scoped-borrow escape proofs remain mandatory before exposing Thread/Shared.
+  scoped-borrow escape proofs remain mandatory before exposing Thread.
 - Guide: `docs/concurrency-analysis.md`. Next: integrate checked transfer/borrow
   proofs, artifact/runtime contract validation, immutable worker dependencies,
-  and the pthread-backed language APIs. Thread/Shared remain pending.
+  and the pthread-backed language APIs. Thread APIs remain pending.
 - Validation: **366 passed, 0 failed**. Focused ASan/UBSan with leak detection
   and TSan pass the new effect/transfer tests and runtime foundation tests.
   Frontend/VM archives build independently. Collection uses per-Sema generations
@@ -337,7 +203,7 @@ additional C ABI support, and full raylib generation remain pending.
   unverified helpers while silently retaining a fresh receiver or child graph.
 - Added positive/negative handoff cases and allocation-failure coverage for
   partial analysis state. Ordinary reference semantics are unchanged. The proof
-  does not emit a runtime transfer or expose Thread/Shared APIs.
+  does not emit a runtime transfer or expose Thread APIs.
 - Guide: `docs/concurrency-analysis.md`. Next: checked borrow/helper and callable
   environment contracts, then artifact/runtime integration and the pthread-backed
   APIs. Preserve evaluation order and implement every proved handoff exactly once.
@@ -363,7 +229,7 @@ additional C ABI support, and full raylib generation remain pending.
   captures need explicit moves from proven owners with no live parent aliases
   at publication. Body summaries retain transitive helper capture requirements.
   Native calls remain blocked pending native lifetime/runtime contracts.
-- Thread/Shared APIs remain pending. Next: artifact-owned contract metadata,
+- Thread APIs remain pending. Next: artifact-owned contract metadata,
   runtime validation and worker dependencies, then pthread-backed language entry
   with exact handoff/result cleanup and rollback on failure.
 - Validation: **369 passed, 0 failed**. Focused ASan/UBSan with leak detection
@@ -387,7 +253,7 @@ additional C ABI support, and full raylib generation remain pending.
   leaves VM program/globals untouched and permits retry. Contracts trust compiled
   artifacts and do not provide a sandbox for arbitrary bytecode.
 - Managed arguments/results, all published closure environments, native lifetime
-  contracts, Thread/Shared and the language spawn/join API remain pending. Next:
+  contracts, Thread and the language spawn/join API remain pending. Next:
   connect source transfer proofs to an explicit runtime publication transaction,
   rollback/cleanup and result ownership, then add pthread-backed language handles.
 - Validation: **371 passed, 0 failed**. Focused ASan/UBSan with leak detection
@@ -409,7 +275,7 @@ additional C ABI support, and full raylib generation remain pending.
   parent aliases that the runtime cannot discover.
 - Queued tasks own committed inputs, retain borrowed-mode parameters through
   execution, and hand move parameters to ordinary VM cleanup only after accepted
-  entry. Cancellation, entry rejection and execution failure clean up the correct
+  entry. Discarding an unstarted task, entry rejection and execution failure clean up the correct
   owners. Moved captures extracted into results are not destroyed twice.
 - Successful result handles pin artifact/schema storage independently of task,
   frontend and wrapper lifetimes. Task execution/result take are one-shot and
@@ -417,7 +283,7 @@ additional C ABI support, and full raylib generation remain pending.
 - Native/raw-reference effects, borrowed/unknown/callable value shapes and
   unverified helper captures remain blocked. Next: connect source proofs to
   emitted owner disarming, pthread launch/failure handling and result adoption
-  for language Thread spawn/join. Shared and native lifetime contracts remain pending.
+  for language Thread spawn/join. Native lifetime contracts remain pending.
 - Source proofs preserve concrete object destruction types even through borrowed
   worker parameters; an ordinary base-view conversion cannot erase a derived owner.
 - Validation: **372 passed, 0 failed**. Focused ASan/UBSan with leak detection
@@ -445,7 +311,7 @@ additional C ABI support, and full raylib generation remain pending.
   method values are covered. Source checks reject aliases, unsafe captures,
   globals, unreviewed calls, argument mismatches and access to private primitives.
 - Guide: `docs/threading.md`. Recoverable `join_result()`, native lifetime
-  contracts, Shared, synchronization, channels and cancellation remain pending.
+  contracts for foreign callbacks remain pending.
 - Validation: **374 passed, 0 failed**. Focused ASan/UBSan with leak detection
   and TSan pass language/runtime tests, allocation/launch failure injection and
   the runtime foundation suite. Independent frontend/VM archives build. The
@@ -453,7 +319,7 @@ additional C ABI support, and full raylib generation remain pending.
   the bundled runner. Runtime tests synchronize two pthread starts, exercise
   owned and void results, error traces, repeat joins and unjoined cleanup.
 
-### Progress: recoverable thread outcomes (step 5, partial gate)
+### Progress: recoverable thread outcomes (step 5)
 
 - Added `Thread<T>.join_result()` and opaque `ThreadOutcome<T>` with `ok()`,
   copied `error()`/`trace()` Strings, and checked one-shot `value()` extraction.
@@ -472,9 +338,8 @@ additional C ABI support, and full raylib generation remain pending.
 - Image format **27** adds outcome resource destruction and query/extraction
   instructions with concrete layout descriptors. Private primitives, opaque
   constructors/subclasses and cross-worker resource restrictions are enforced.
-- Step 5 remains incomplete. Next: Shared adoption, explicit clone and scoped
-  lock borrows; then the remaining synchronization/atomic/channel/cancellation
-  interfaces and the standalone producer/consumer acceptance application.
+- Step 5 is narrowed to the implemented spawn/join/result API and its
+  ownership and cleanup checks. Additional concurrency APIs are outside scope.
   Steps 6–9 (ordinary C ABI/generation, callbacks/variadics, audio/hooks, complete
   raylib package validation) remain the agreed route to full reusable coverage.
 - Validation: **375 passed, 0 failed**. Focused ASan/UBSan with leak detection
@@ -538,7 +403,7 @@ additional C ABI support, and full raylib generation remain pending.
 - Tree-sitter grammar regenerated; **20 corpus cases pass**. The committed Zed
   wasm grammar was rebuilt, and Neovim/tree-sitter/Zed highlight queries updated.
 - Language guide: `docs/parameter-packs.md`. Reproduction logs/scripts stay under
-  `build/parameter-packs-*`. This phase adds no Thread/Shared APIs, C varargs,
+  `build/parameter-packs-*`. This phase adds no Thread APIs, C varargs,
   callback support, or new bytecode opcodes/image format.
 
 This consolidates the December 2026 design discussion. Sections marked **agreed**
@@ -553,13 +418,13 @@ x86-64 Linux, including WSL. This includes types, aliases, constants, ordinary
 functions, C callbacks, variadic calls, and logging callbacks receiving `va_list`.
 Build reusable language/runtime facilities rather than a game-specific workaround.
 
-The current FactionWars package contains 28 functions, three structs, a Linux
+At the inventory baseline, the FactionWars package contained 28 functions, three structs, a Linux
 shared library, and custom Color/Rectangle constructors. The cached 6.2 header
 contains 619 `RLAPI` declarations; establish the authoritative preprocessed count
 and actual exported-symbol inventory before treating that number as a coverage
 target. The existing raylib demo deliberately generates a small subset.
 
-Existing foundations:
+Foundations at the inventory baseline (progress is recorded above):
 
 - Named `extern "C"` scopes, libffi calls, source bindings, raw bytecode, and
   executable bundling already exist.
@@ -583,10 +448,8 @@ their separation of frontend, bytecode, VM, and native host.
 - Target the complete pinned raylib 6.2 public header, with limitations reported
   explicitly. Native Windows packaging is outside this project.
 - Include real general-purpose OS threads, not only an audio callback workaround.
-- Support synchronized shared Oby objects. Ordinary unrestricted shared mutable
-  memory is not the selected model.
 - Each thread has independent execution state. Mutable globals are not silently
-  copied or shared; worker access requires explicit shared handles.
+  copied or shared; workers receive their explicit transferred inputs.
 - Enforce safety at concurrency boundaries first. Build reusable lifetime/alias
   analysis without imposing a general reference-safety migration on existing
   single-threaded programs.
@@ -660,7 +523,7 @@ answer := invoke(21, double_number)
 Typed packs and C varargs are distinct: packs provide static specialization;
 calling a C variadic function additionally needs C promotions and ABI handling.
 
-## 4. Threading, synchronization, and ownership
+## 4. Thread API and ownership
 
 ### Public API defaults
 
@@ -673,18 +536,9 @@ access contracts where necessary.
 | `Thread::spawn(inputs..., worker)` | Starts a joinable OS thread and transfers its argument storage and owned callable environment. |
 | `Thread<T>.join()` | Joins once and returns T; reports worker failure through the existing VM error path. |
 | `Thread<T>.join_result()` | Joins once and returns a recoverable `ThreadOutcome<T>` with success/failure status and error text. |
-| `Shared<T>(value)` | Transfers exclusively owned data into protected shared storage. |
-| `Shared<T>.clone()` | Produces a new owning handle to the same storage. |
-| `Shared<T>.with_lock(operation)` | Grants a scoped mutable borrow, returns the callback's R with escape checks, and unlocks on return or VM error. |
-| `Shared::with_locks(handles..., operation)` | Locks distinct controls in stable order, passes refs in argument order (including aliases), returns R with escape checks, and unlocks on return or VM error. |
-| `Mutex`, `ConditionVariable` | Provide scoped locking and predicate-based waiting for synchronization beyond a single Shared value. |
-| `Atomic<T>` | Supports integer/byte scalar load, store, exchange, compare-exchange, and integer fetch-add/subtract. |
-| `Channel<T>(capacity)` | Creates a bounded ownership-transferring queue; capacity must be positive. |
-| Channel send/receive | Blocking operations, nonblocking try variants, close, and recoverable closed/cancelled statuses. |
-| `CancellationSource`, `CancellationToken` | Cloneable cooperative cancellation state; cancellation-aware waits wake promptly. |
 
-Use structured result types for recoverable joins and channel operations. Value
-extraction requires success; do not encode failure as a null T or an ambiguous
+Use structured result types for recoverable joins. Value extraction requires
+success; do not encode failure as a null T or an ambiguous
 sentinel. Thread failures include a copied error message and worker trace.
 `join()` is the convenience operation that propagates the recorded error.
 
@@ -698,42 +552,23 @@ sentinel. Thread failures include a copied error message and worker trace.
 - Workers cannot read or write ordinary mutable program globals. Immutable
   constants and verified functions are accessible. Enforce this transitively
   through called functions, bound receivers, closures, and native-call effects.
-- Spawn accepts inline transferable values, exclusively owned object graphs,
-  immutable program data, and explicit thread-safe handles. Reject borrowed stack
-  references, unprotected mutable heap captures, and unknown transfer effects.
-- Use atomic reference counts on shared control blocks, channels, cancellation
-  state, and thread handles. Do not add blanket reference counting to all Oby
-  objects or change ordinary alias cleanup semantics.
-- Ordinary assignment remains an alias under existing rules; `.clone()` creates
-  another owning shared handle. Shared constructors and ownership transfers must
-  reject values with outstanding or unproven aliases.
-- Lock borrows cannot escape through returns, fields, globals, nested containers,
-  retained callbacks, or unverified native calls. Track nested projections and
-  effects across helper functions. Use conservative rejection for unproved cases.
+- Spawn accepts inline transferable values, exclusively owned object graphs
+  and immutable program data. Reject borrowed stack references, unprotected
+  mutable heap captures and unknown transfer effects. Prove exclusive ownership
+  before handing off stored arguments and moved callable environments.
+- Ordinary assignment remains an alias under existing rules. Transferring an
+  owner with outstanding or unproven aliases is rejected. Do not add blanket
+  reference counting or change ordinary alias cleanup semantics.
 - Existing raw refs remain programmer-managed outside checked boundaries.
   Arbitrary foreign C code cannot be proved safe: checked threading APIs accept
-  native calls only with reviewed thread, borrowing, retention, and lifetime
+  native calls only with reviewed thread, borrowing, retention and lifetime
   contracts. Raw FFI is explicitly outside that guarantee.
-- Shared storage cannot contain arbitrary external borrowed references. Admit
-  owned graphs, protected handles, and explicitly managed foreign-buffer owners
-  with verified lifetime contracts. Reject untracked cross-thread pointers.
-- A scoped lock uses a nonrecursive mutex. Diagnose statically visible recursive
-  acquisition and use debug owner checks. Support acquiring multiple Shared
-  values in a stable control-block order through a dedicated multi-lock helper.
-  Condition-variable waits release and reacquire their associated mutex and
-  always recheck a predicate.
-- Default atomic operations use sequential consistency. Initial API exposes no
-  weaker memory-order knobs. Atomics are not a substitute for protecting an
-  object's compound invariants.
-- Cancellation is cooperative. Never terminate an OS thread asynchronously.
-  Users must check tokens during CPU work; blocking thread APIs accept tokens.
-- No detached threads initially. An unjoined handle requests cancellation and
-  joins at cleanup; document that noncooperative workers can delay shutdown.
-  Reject self-join and repeated joins. Never implicitly join while holding a
-  lock needed by that worker; diagnose visible cases and report the restriction.
-- Worker errors unwind worker-owned values and locks. They do not unwind another
-  thread's stack. Queue closure wakes waiters; pending messages are destroyed
-  exactly once when no receiver can consume them.
+- No detached threads initially. An unjoined handle joins at cleanup and
+  discards its untaken result. A worker that never returns can delay shutdown;
+  cleanup does not request cancellation. Reject self-join and repeated joins.
+- Worker errors unwind worker-owned values. They do not unwind another
+  thread's stack. Join propagates a recorded worker error; join_result exposes
+  it as recoverable outcome data. Destroy each transferred graph exactly once.
 
 ### Runtime preparation
 
@@ -790,7 +625,7 @@ native declarations without concurrency contracts are not implicitly thread-safe
   VM stack growth must not invalidate an in-flight ffi call or borrowed addresses.
 - Foreign-thread callbacks attach explicit execution contexts. They cannot enter
   a VM already executing on another thread or access unprotected main-thread
-  globals. Transfer/shared-state checks apply to callback environments.
+  globals. Explicit ownership/lifetime checks apply to callback environments.
 - Maintain stable pointer identity for registration and removal. Replacing or
   unregistering a callback prevents new entry and waits for active calls to finish
   before freeing its trampoline. Reject self-destruction from inside the callback;
@@ -836,16 +671,13 @@ native declarations without concurrency contracts are not implicitly thread-safe
   raylib's audio thread. Do not marshal a synchronous audio callback onto the main
   thread or wait for main-thread VM ownership.
 - Introduce a verified real-time callback effect profile: bounded stack and work,
-  no allocation/destruction requiring allocation, blocking locks, channel waits,
+  no allocation/destruction requiring allocation or blocking waits,
   file I/O, formatting, logging, joins, or unsafe native calls. Reject unknown
   transitive effects and recursion without an established bound. Report callback
   budget overruns; do not claim hard real-time guarantees from an interpreter.
 - Preallocate callback frames, aligned ffi scratch, error slots, and typed audio
   views. Support integer and float sample storage with stream format/channel
   counts; processor views use the pinned raylib processor format.
-- Supply reusable fixed-capacity SPSC buffers for worker-generated audio/control
-  data. Producers and consumers have explicit ownership. Underflow supplies
-  silence; overflow reports a counter and never blocks the audio thread.
 - A source callback failure fills its requested output with silence. A processor
   failure preserves the input where feasible; errors disable that registration
   and are reported later without allocating on the audio thread.
@@ -906,10 +738,10 @@ native declarations without concurrency contracts are not implicitly thread-safe
 4. **Concurrency safety analysis.** Implement transferability, exclusive adoption,
    scoped borrows, callable/global effects, and reviewed native contracts.
    Gate: positive examples pass and alias/capture/escape counterexamples fail.
-5. **General-purpose threads.** Implement typed spawn/join, shared handles,
-   synchronization, atomics, channels, cancellation, recoverable outcomes, and
-   deterministic teardown. Gate: a non-raylib producer/consumer application runs
-   concurrently, propagates failures, and shuts down without leaks or races.
+5. **General-purpose Thread API.** Implement typed spawn/join, transferred
+   inputs/captures, typed owned results, recoverable outcomes and joining cleanup.
+   Gate: independent jobs overlap on OS threads, return values, propagate errors
+   and release resources without leaks or races. No extra concurrency APIs.
 6. **Complete ordinary C ABI and generation.** Add scalars, arrays, aliases,
    constants, views, metadata, and coverage reports. Gate: all ordinary raylib
    signatures/layouts pass C-oracle tests and subsystem smoke tests.
@@ -917,8 +749,8 @@ native declarations without concurrency contracts are not implicitly thread-safe
    reentrancy, foreign-thread entry, C promotions, and CVaList formatting.
    Gate: native C fixtures exercise every boundary independently of raylib.
 8. **Audio and all raylib hooks.** Add real-time effect validation, preallocation,
-   SPSC buffers, logging/file hooks, audio registration lifetimes, and fault paths.
-   Gate: direct audio and buffered generation work with deterministic sample
+   logging/file hooks, audio registration lifetimes and fault paths.
+   Gate: direct audio callbacks work with deterministic sample
    fixtures and actual raylib audio integration.
 9. **Package, game, and release validation.** Generate the full package, preserve
    imports/constructors, integrate FactionWars, update documentation, and validate
@@ -935,12 +767,12 @@ label the package complete solely because compilation or a window demo succeeds.
   forwarding; void results; single evaluation; overload diagnostics; lexer range
   regressions; malformed/multiple packs; source-emission round trips; editor/LSP.
 - **Ownership:** attempted use after transfer, hidden aliases, nested ref escapes,
-  borrowed receivers, global access through helper calls, unknown native effects,
-  Shared adoption failures, safe cloned handles, guard cleanup after errors.
+  borrowed receivers, global access through helper calls, unknown native effects
+  and transferred input/result cleanup after errors.
 - **Threads:** prove OS-thread overlap without relying only on speedup; typed and
-  void results; worker failures; join misuse; cancellation during waits; channel
-  backpressure/closure; condition-variable predicates; atomic increments; shared
-  lifetime stress; repeated startup/shutdown; partial allocation failures.
+  void results; worker failures; join misuse; moved inputs/captures; result
+  forwarding; unjoined cleanup; repeated startup/shutdown; partial allocation
+  and OS launch/join failures.
 - **C ABI:** C-derived sizeof/alignment/offsetof; bool normalization; narrow signed
   values and uint16 indices; aliases; nested inline arrays; mixed/large aggregate
   calls and returns; pointers-to-pointers; null/empty views; main-thread identity.
@@ -956,7 +788,7 @@ label the package complete solely because compilation or a window demo succeeds.
   audio/music/streams/processors, and VR configuration layout. Use deterministic
   CPU tests where possible and display/audio tests where hardware is required.
 - **Audio:** exact sample-buffer fixtures; mono/stereo and integer/float formats;
-  SPSC wraparound/underflow/overflow; concurrent detach/close; callback failures;
+  concurrent detach/close; callback failures;
   no allocations/blocking in the real-time path; callback budget measurements.
 - **Distribution:** source, raw bytecode, and executable bundles from another
   directory without source/header/generator files. Verify retained callback and
@@ -987,35 +819,19 @@ Passing `double_number` passes a callable. `double_number(21)` calls it immediat
 on the current thread. Inline function literals are optional, not part of what
 makes threading or packs work.
 
-### Shared state with a named function type and worker
+### Named function type and worker
 
 ```oby
-Counter := type {
-    value := 0
+type Worker = (int) -> int
+double_number := (int number) -> int { return number * 2 }
+
+run := () {
+    Worker operation = double_number
+    worker := Thread::spawn(21, operation)
+    answer := worker.join()
 }
-
-type CounterAccess = (ref<Counter>) -> void
-
-increment := (ref<Counter> item) {
-    item.value += 1
-}
-
-count_work := (Shared<Counter> state) -> int {
-    for i := 0; i < 1000; i += 1 {
-        state.with_lock(increment)
-    }
-    return 1000
-}
-
-counter := Shared<Counter>(Counter())
-worker := Thread::spawn(counter.clone(), count_work)
-counter.with_lock(increment)
-completed := worker.join()
+run()
 ```
-
-The final protected count is 1001. Access to it still requires with_lock. A copied
-Shared handle points to the same data; it does not duplicate Counter. The worker
-owns its transferred handle for its execution lifetime.
 
 ### Named type for a reusable parameter-pack wrapper
 
@@ -1054,9 +870,9 @@ do not silently introduce general void variables.
 - Introduce a new image format version when callable, variadic, scalar, or thread
   metadata changes serialization. Reject incompatible images clearly; rebuild
   the embedded runner and bundles together. Never serialize OS handles, stacks,
-  live callback trampolines, or runtime Shared identities.
-- Linux x86-64 ABI support, graphics/audio affinity, C ownership, cooperative
-  cancellation, raw-pointer safety limits, and interpreter audio timing remain
+  or live callback trampolines.
+- Linux x86-64 ABI support, graphics/audio affinity, C ownership,
+  raw-pointer safety limits and interpreter audio timing remain
   explicit constraints even after API coverage is complete.
 - Broader reference lifetime checking is a possible future use of the analysis,
   not a prerequisite or an implicit commitment to redesign all references now.

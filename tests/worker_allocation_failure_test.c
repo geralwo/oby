@@ -40,8 +40,8 @@ int main(void) {
     owned->param_count = 1; owned->parameter_bytes = owned->frame_size = sizeof(void *);
     owned->concurrency.parameters = calloc(1, sizeof(FunctionParameter));
     assert(owned->concurrency.parameters);
-    owned->concurrency.parameters[0] = (FunctionParameter){.size = sizeof(void *), .transfer = CONCURRENCY_TRANSFER_OWNED,
-        .loans = CONCURRENCY_PARAMETER_READ, .drop = array_drop, .borrow_drop = DROP_NONE};
+    owned->concurrency.parameters[0] = (FunctionParameter){0, sizeof(void *), CONCURRENCY_TRANSFER_OWNED,
+        CONCURRENCY_PARAMETER_READ, array_drop, false};
     function_emit(owned, INSTR_ABC(OP_HALT, 0, 0, 0));
     Function *functions[] = {entry, worker, helper, owned};
     BytecodeStorage *storage = bytecode_storage_create(functions, 4, sizeof(void *), schema, NULL);

@@ -25,14 +25,7 @@ typedef struct BytecodeStorage BytecodeStorage;
 typedef struct {
     uint32_t offset, size, transfer, loans, drop;
     bool moves;
-    uint32_t scoped_loans, borrow_size, borrow_transfer, borrow_drop;
-    bool borrow_indirect;
 } FunctionParameter;
-
-/* Protected borrows, inline captures, and an independent result. The
-   caller still checks the concrete borrow layout and live storage ownership. */
-bool function_scoped_borrow_valid(const Function *function);
-bool function_scoped_borrows_valid(const Function *function, size_t count);
 typedef struct { uint32_t transfer, drop; bool moves; } FunctionCapture;
 typedef struct { size_t offset; Function *function; } FunctionDependency;
 /* Artifact-owned compiler facts. These describe behavior and layouts, never a
@@ -40,7 +33,6 @@ typedef struct { size_t offset; Function *function; } FunctionDependency;
 typedef struct {
     bool checked, calls_native;
     uint32_t effects, body_effects, capture_effects, result_transfer;
-    uint32_t scoped_borrows; /* loan effects for all managed/reference inputs together */
     FunctionParameter *parameters;
     FunctionCapture *captures;
     FunctionDependency *globals;

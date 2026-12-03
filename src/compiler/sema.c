@@ -1806,11 +1806,6 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
                 t->src_source = s->diag->source;
                 t->thread_handle = s->loading_prelude && !strcmp(name, "Thread");
                 t->thread_outcome = s->loading_prelude && !strcmp(name, "ThreadOutcome");
-                t->shared_handle = s->loading_prelude && !strcmp(name, "Shared");
-                t->atomic_handle = s->loading_prelude && !strcmp(name, "Atomic");
-                t->channel_handle = s->loading_prelude && !strcmp(name, "Channel");
-                t->channel_send_result = s->loading_prelude && !strcmp(name, "ChannelSendResult");
-                t->channel_receive_result = s->loading_prelude && !strcmp(name, "ChannelReceiveResult");
                 stmt->type = t;
                 t->decl_tok = target->token;
                 Symbol *sym = scope_define(s->arena, s->global, name, t, SYM_TYPE, false);
@@ -1824,8 +1819,6 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
                 /* fall through, so `Box` stays usable as a plain type */
             }
             Type *t = type_obj(&s->types, name);
-            t->cancellation_source = s->loading_prelude && !strcmp(name, "CancellationSource");
-            t->cancellation_token = s->loading_prelude && !strcmp(name, "CancellationToken");
             t->definition = stmt;
             t->super_node = stmt->as.type_def.super_type;
             t->src_file = s->diag->file;
@@ -4964,7 +4957,6 @@ static Symbol *instantiate_func(Sema *s, Symbol *tmpl, Array *args, Type *owner_
     sym->decl = clone;
     sym->init = clone;
     sym->is_method = tmpl->is_method;
-    sym->declaring_type = owner_inst ? owner_inst : tmpl->declaring_type;
     clone->sym = sym;
     array_push(decl->sema.insts, &clone);
 
@@ -5981,53 +5973,11 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
         case AST_CALL: {
             expand_value_arguments(s, node, scope);
             if (node->sema.builtin >= BUILTIN_THREAD_SPAWN && node->sema.builtin <= BUILTIN_THREAD_OUTCOME_VALUE) return node->type;
-            if (node->sema.builtin >= BUILTIN_SHARED_NEW && node->sema.builtin <= BUILTIN_SHARED_WITH_LOCKS) return node->type;
-            if (node->sema.builtin >= BUILTIN_ATOMIC_NEW && node->sema.builtin <= BUILTIN_ATOMIC_FETCH_SUB) return node->type;
-            if (node->sema.builtin >= BUILTIN_CANCELLATION_SOURCE && node->sema.builtin <= BUILTIN_CANCELLATION_QUERY) return node->type;
-            if (node->sema.builtin >= BUILTIN_CHANNEL_NEW && node->sema.builtin <= BUILTIN_CHANNEL_UNSENT) return node->type;
             ASTNode *thread_core = node->as.call.callee;
             Array *thread_parts = thread_core->kind == AST_PATH ? thread_core->as.path.parts : NULL;
             size_t thread_argc = array_length(node->as.call.args);
             Symbol *thread_name = array_length(thread_parts) == 2 ?
                 scope_lookup(thread_core->as.path.is_global ? s->global : scope, ((PathSegment *)array_get(thread_parts, 0))->name) : NULL;
-            if (thread_name && thread_name->kind == SYM_TYPE && thread_name->type->shared_handle &&
-                !strcmp(((PathSegment *)array_get(thread_parts, 1))->name, "with_locks") &&
-                ((PathSegment *)array_get(thread_parts, 1))->is_static) {
-                if (thread_argc < 2) {
-                    sema_error(s, node->token, "Shared::with_locks needs Shared handles and a final callback");
-                    return node->type = s->types.unknown;
-                }
-                if (((PathSegment *)array_get(thread_parts, 0))->type_args || ((PathSegment *)array_get(thread_parts, 1))->type_args)
-                    sema_error(s, node->token, "Shared::with_locks infers its types from the handles and callback");
-                ASTNode *callback = *(ASTNode **)array_get(node->as.call.args, thread_argc - 1);
-                Type *operation = check_expr(s, callback, scope);
-                if (!operation || operation->kind != TYPE_FUNC || operation->param_count + 1 != thread_argc) {
-                    sema_error(s, callback->token, "Shared::with_locks callback needs one ref<T> per handle");
-                    return node->type = s->types.unknown;
-                }
-                Type **signature = arena_alloc(s->arena, thread_argc * sizeof *signature);
-                if (!signature) {
-                    sema_error(s, node->token, "out of memory specializing Shared::with_locks");
-                    return node->type = s->types.unknown;
-                }
-                for (size_t i = 0; i + 1 < thread_argc; i++) {
-                    ASTNode *argument = *(ASTNode **)array_get(node->as.call.args, i);
-                    Type *handle = check_expr(s, argument, scope);
-                    if (!type_is_shared(handle)) {
-                        sema_error(s, argument->token, "Shared::with_locks input %zu must be a Shared<T> handle", i + 1);
-                        signature[i] = s->types.unknown;
-                        continue;
-                    }
-                    signature[i] = handle;
-                    Type *value = *(Type **)array_get(handle->type_args, 0);
-                    if (operation->params[i] != type_reference(&s->types, value) || type_param_moves(operation, i))
-                        sema_error(s, callback->token, "Shared::with_locks callback parameter %zu must be a non-moving ref<T> matching its handle", i + 1);
-                }
-                signature[thread_argc - 1] = operation;
-                node->sema.builtin = BUILTIN_SHARED_WITH_LOCKS;
-                thread_core->type = type_func(&s->types, signature, thread_argc, operation->ret);
-                return node->type = operation->ret;
-            }
             if (thread_name && thread_name->kind == SYM_TYPE && thread_name->type->thread_handle &&
                 !strcmp(((PathSegment *)array_get(thread_parts, 1))->name, "spawn") &&
                 ((PathSegment *)array_get(thread_parts, 1))->is_static) {
@@ -6066,151 +6016,6 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
                 entry && !strcmp(entry, "__thread_outcome_error") ? BUILTIN_THREAD_OUTCOME_ERROR :
                 entry && !strcmp(entry, "__thread_outcome_trace") ? BUILTIN_THREAD_OUTCOME_TRACE :
                 entry && !strcmp(entry, "__thread_outcome_value") ? BUILTIN_THREAD_OUTCOME_VALUE : 0;
-            int shared_builtin = entry && !strcmp(entry, "__shared_new") ? BUILTIN_SHARED_NEW :
-                entry && !strcmp(entry, "__shared_clone") ? BUILTIN_SHARED_CLONE :
-                entry && !strcmp(entry, "__shared_with_lock") ? BUILTIN_SHARED_WITH_LOCK : 0;
-            int atomic_builtin = entry && !strcmp(entry, "__atomic_new") ? BUILTIN_ATOMIC_NEW :
-                entry && !strcmp(entry, "__atomic_clone") ? BUILTIN_ATOMIC_CLONE :
-                entry && !strcmp(entry, "__atomic_load") ? BUILTIN_ATOMIC_LOAD :
-                entry && !strcmp(entry, "__atomic_store") ? BUILTIN_ATOMIC_STORE :
-                entry && !strcmp(entry, "__atomic_exchange") ? BUILTIN_ATOMIC_EXCHANGE :
-                entry && !strcmp(entry, "__atomic_compare_exchange") ? BUILTIN_ATOMIC_COMPARE_EXCHANGE :
-                entry && !strcmp(entry, "__atomic_fetch_add") ? BUILTIN_ATOMIC_FETCH_ADD :
-                entry && !strcmp(entry, "__atomic_fetch_sub") ? BUILTIN_ATOMIC_FETCH_SUB : 0;
-            int cancellation_builtin = entry && !strcmp(entry, "__cancellation_source") ? BUILTIN_CANCELLATION_SOURCE :
-                entry && !strcmp(entry, "__cancellation_clone") ? BUILTIN_CANCELLATION_CLONE :
-                entry && !strcmp(entry, "__cancellation_token") ? BUILTIN_CANCELLATION_TOKEN :
-                entry && !strcmp(entry, "__cancellation_request") ? BUILTIN_CANCELLATION_REQUEST :
-                entry && !strcmp(entry, "__cancellation_query") ? BUILTIN_CANCELLATION_QUERY : 0;
-            int channel_builtin = entry && !strcmp(entry, "__channel_new") ? BUILTIN_CHANNEL_NEW :
-                entry && !strcmp(entry, "__channel_clone") ? BUILTIN_CHANNEL_CLONE :
-                entry && !strcmp(entry, "__channel_close") ? BUILTIN_CHANNEL_CLOSE :
-                entry && !strcmp(entry, "__channel_send") ? BUILTIN_CHANNEL_SEND :
-                entry && !strcmp(entry, "__channel_try_send") ? BUILTIN_CHANNEL_TRY_SEND :
-                entry && !strcmp(entry, "__channel_receive") ? BUILTIN_CHANNEL_RECEIVE :
-                entry && !strcmp(entry, "__channel_try_receive") ? BUILTIN_CHANNEL_TRY_RECEIVE :
-                entry && !strcmp(entry, "__channel_status") ? BUILTIN_CHANNEL_STATUS :
-                entry && !strcmp(entry, "__channel_value") ? BUILTIN_CHANNEL_VALUE :
-                entry && !strcmp(entry, "__channel_unsent") ? BUILTIN_CHANNEL_UNSENT : 0;
-            if (channel_builtin) {
-                ProgramUnit *unit = unit_for_file(s, s->diag->file);
-                bool result = channel_builtin >= BUILTIN_CHANNEL_STATUS;
-                bool send = channel_builtin == BUILTIN_CHANNEL_SEND || channel_builtin == BUILTIN_CHANNEL_TRY_SEND;
-                bool receive = channel_builtin == BUILTIN_CHANNEL_RECEIVE || channel_builtin == BUILTIN_CHANNEL_TRY_RECEIVE;
-                size_t count = send ? 3 : receive ? 2 : 1;
-                if (!unit || !unit->is_prelude || (result ? !type_is_channel_result(s->cur_owner) : !type_is_channel(s->cur_owner)) ||
-                    thread_argc != count || (channel_builtin == BUILTIN_CHANNEL_VALUE && !type_is_channel_receive_result(s->cur_owner)) ||
-                    (channel_builtin == BUILTIN_CHANNEL_UNSENT && !type_is_channel_send_result(s->cur_owner))) {
-                    sema_error(s, node->token, "Channel primitive is private to its prelude type");
-                    return node->type = s->types.unknown;
-                }
-                Type *element = *(Type **)array_get(s->cur_owner->type_args, 0);
-                if (channel_builtin == BUILTIN_CHANNEL_NEW) {
-                    uint32_t shape = concurrency_transfer_requirements(element);
-                    if (!type_size(element) || (shape != CONCURRENCY_TRANSFER_INLINE && shape != CONCURRENCY_TRANSFER_OWNED) ||
-                        (shape && !type_is_tagged(element)))
-                        sema_error(s, node->token, "Channel<T> requires a concrete inline or owned-pointer element without borrowed references");
-                }
-                for (size_t i = 0; i < count; i++) {
-                    Type *expected = i == 0 ? (channel_builtin == BUILTIN_CHANNEL_NEW ? s->types.int_type : s->cur_owner) :
-                        send && i == 1 ? element : NULL;
-                    if (!expected) {
-                        Symbol *token = scope_lookup_local(s->global, "CancellationToken");
-                        expected = token ? token->type : s->types.unknown;
-                    }
-                    Type *actual = check_expr_as(s, *(ASTNode **)array_get(node->as.call.args, i), scope, expected);
-                    if (actual != expected && actual->kind != TYPE_NULL)
-                        sema_error(s, node->token, "Channel primitive requires its exact concrete argument types");
-                }
-                node->sema.builtin = channel_builtin;
-                node->sema.resource_entry = true;
-                node->type = s->cur_owner;
-                if (send || receive) {
-                    Symbol *outcome = scope_lookup_local(s->global, send ? "ChannelSendResult" : "ChannelReceiveResult");
-                    Array *arguments = arena_array_new(s->arena, sizeof(Type *));
-                    if (!outcome || !arguments || array_push(arguments, &element) != 0) {
-                        sema_error(s, node->token, "cannot specialize Channel result"); return node->type = s->types.unknown;
-                    }
-                    node->type = instantiate_template(s, outcome->type, arguments, node->token);
-                } else if (channel_builtin == BUILTIN_CHANNEL_CLOSE) node->type = s->types.void_type;
-                else if (channel_builtin == BUILTIN_CHANNEL_STATUS) node->type = s->types.int_type;
-                else if (channel_builtin == BUILTIN_CHANNEL_VALUE || channel_builtin == BUILTIN_CHANNEL_UNSENT) node->type = element;
-                return node->type;
-            }
-            if (cancellation_builtin) {
-                ProgramUnit *unit = unit_for_file(s, s->diag->file);
-                bool needs_source = cancellation_builtin == BUILTIN_CANCELLATION_SOURCE ||
-                    cancellation_builtin == BUILTIN_CANCELLATION_TOKEN || cancellation_builtin == BUILTIN_CANCELLATION_REQUEST;
-                if (!unit || !unit->is_prelude || !type_is_cancellation(s->cur_owner) ||
-                    (needs_source && !type_is_cancellation_source(s->cur_owner)) ||
-                    thread_argc != (cancellation_builtin == BUILTIN_CANCELLATION_SOURCE ? 0u : 1u)) {
-                    sema_error(s, node->token, "cancellation primitive is private to its prelude type");
-                    return node->type = s->types.unknown;
-                }
-                if (thread_argc && check_expr_as(s, *(ASTNode **)array_get(node->as.call.args, 0), scope, s->cur_owner) != s->cur_owner)
-                    sema_error(s, node->token, "cancellation primitive requires its exact receiver type");
-                node->sema.builtin = cancellation_builtin;
-                node->sema.resource_entry = true;
-                node->type = s->cur_owner;
-                if (cancellation_builtin == BUILTIN_CANCELLATION_TOKEN) {
-                    Symbol *token = scope_lookup_local(s->global, "CancellationToken");
-                    if (!token || !type_is_cancellation_token(token->type)) {
-                        sema_error(s, node->token, "cannot resolve CancellationToken"); return node->type = s->types.unknown;
-                    }
-                    node->type = token->type;
-                } else if (cancellation_builtin == BUILTIN_CANCELLATION_REQUEST) node->type = s->types.void_type;
-                else if (cancellation_builtin == BUILTIN_CANCELLATION_QUERY) node->type = s->types.int_type;
-                return node->type;
-            }
-            if (atomic_builtin) {
-                ProgramUnit *unit = unit_for_file(s, s->diag->file);
-                size_t count = atomic_builtin == BUILTIN_ATOMIC_COMPARE_EXCHANGE ? 3 :
-                    atomic_builtin >= BUILTIN_ATOMIC_STORE ? 2 : 1;
-                if (!unit || !unit->is_prelude || !type_is_atomic(s->cur_owner) || thread_argc != count) {
-                    sema_error(s, node->token, "Atomic entry primitive is private to its prelude type");
-                    return node->type = s->types.unknown;
-                }
-                Type *value = *(Type **)array_get(s->cur_owner->type_args, 0);
-                size_t width = type_size(value);
-                if (value->referent || value->kind != TYPE_PACKED || value->count || value->is_float ||
-                    (width != 1 && width != 2 && width != 4 && width != 8))
-                    sema_error(s, node->token, "Atomic<T> requires an integer or byte scalar type");
-                for (size_t i = 0; i < count; i++) {
-                    Type *expected = i == 0 && atomic_builtin != BUILTIN_ATOMIC_NEW ? s->cur_owner : value;
-                    Type *actual = check_expr_as(s, *(ASTNode **)array_get(node->as.call.args, i), scope, expected);
-                    if (actual != expected) sema_error(s, node->token, "Atomic primitive requires its exact concrete data/handle type");
-                }
-                node->sema.builtin = atomic_builtin;
-                node->sema.resource_entry = true;
-                return node->type = atomic_builtin == BUILTIN_ATOMIC_NEW || atomic_builtin == BUILTIN_ATOMIC_CLONE ? s->cur_owner :
-                    atomic_builtin == BUILTIN_ATOMIC_STORE ? s->types.void_type : value;
-            }
-            if (shared_builtin) {
-                ProgramUnit *unit = unit_for_file(s, s->diag->file);
-                if (!unit || !unit->is_prelude || !type_is_shared(s->cur_owner) ||
-                    thread_argc != (shared_builtin == BUILTIN_SHARED_WITH_LOCK ? 2u : 1u)) {
-                    sema_error(s, node->token, "Shared entry primitive is private to its prelude type");
-                    return node->type = s->types.unknown;
-                }
-                Type *value = *(Type **)array_get(s->cur_owner->type_args, 0);
-                Type *actual = check_expr_as(s, *(ASTNode **)array_get(node->as.call.args, 0), scope,
-                    shared_builtin == BUILTIN_SHARED_NEW ? value : s->cur_owner);
-                if (actual != (shared_builtin == BUILTIN_SHARED_NEW ? value : s->cur_owner))
-                    sema_error(s, node->token, "Shared primitive requires its exact concrete data/handle type");
-                node->sema.builtin = shared_builtin;
-                node->sema.resource_entry = true;
-                node->type = s->cur_owner;
-                if (shared_builtin == BUILTIN_SHARED_WITH_LOCK) {
-                    Type *operation = check_expr(s, *(ASTNode **)array_get(node->as.call.args, 1), scope);
-                    if (!operation || operation->kind != TYPE_FUNC || operation->param_count != 1 ||
-                        operation->params[0] != type_reference(&s->types, value) || type_param_moves(operation, 0)) {
-                        sema_error(s, node->token, "with_lock operation must accept one non-moving ref<T>");
-                        return node->type = s->types.unknown;
-                    }
-                    node->type = operation->ret;
-                }
-                return node->type;
-            }
             if (thread_builtin) {
                 ProgramUnit *unit = unit_for_file(s, s->diag->file);
                 if (!unit || !unit->is_prelude || thread_argc != 1) {
@@ -6485,19 +6290,6 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
                 if (called && !called->is_method && !called->is_static)
                     check_access(s, called, node->as.call.callee->token);
                 node->type = callee->ret;
-                if (target && (type_is_shared(target->declaring_type) || type_is_channel(target->declaring_type)) && target->init &&
-                    target->init->kind == AST_FUNC_LITERAL) {
-                    ASTNode *body = target->init->as.func.body;
-                    ASTNode *ret = body && body->kind == AST_BLOCK && array_length(body->as.block.stmts) == 1 ?
-                        *(ASTNode **)array_get(body->as.block.stmts, 0) : NULL;
-                    ASTNode *primitive = ret && ret->kind == AST_RETURN ? ret->as.ret.value : NULL;
-                    if (primitive && primitive->kind == AST_CALL && primitive->sema.resource_entry &&
-                        (type_is_shared(target->declaring_type) || primitive->sema.builtin == BUILTIN_CHANNEL_SEND ||
-                         primitive->sema.builtin == BUILTIN_CHANNEL_TRY_SEND)) {
-                        node->sema.builtin = primitive->sema.builtin;
-                        node->as.call.callee->sema.resource_call_target = true;
-                    }
-                }
             }
             else if (callee && callee->kind == TYPE_PACKED) {
                 if (is_packed_agg(callee) && argc) {

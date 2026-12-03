@@ -4,7 +4,6 @@
 #include "backend/bytecode.h"
 #include "compiler/static_ownership.h"
 #include "compiler/concurrency.h"
-#include "interface/atomic.h"
 #include "bytecode/opcode.h"
 #include "core/string.h"
 #include "util.h"
@@ -941,7 +940,7 @@ static Function *bound_thunk(Codegen *cg, Symbol *method) {
     }
 
     bool dynamic_method = method->virtual_slot || (method->is_method && !method->is_global && method->declaring_type &&
-        method->declaring_type->kind == TYPE_OBJ && !type_is_runtime_resource(method->declaring_type));
+        method->declaring_type->kind == TYPE_OBJ && !type_is_thread_resource(method->declaring_type));
     if (method->native_id >= 0 && !dynamic_method) {
         size_t off = receiver_size, input = 0;
         size_t max_align = type_align(mt->params[0]);
@@ -1187,121 +1186,6 @@ static void gen_index_borrow(Codegen *cg, ASTNode *value, size_t dest, size_t ar
 }
 
 static void gen_call_to(Codegen *cg, ASTNode *node, size_t dest, CallResultContents contents) {
-    if (node->sema.builtin >= BUILTIN_CHANNEL_NEW && node->sema.builtin <= BUILTIN_CHANNEL_UNSENT) {
-        Array *args = node->as.call.args;
-        size_t saved = cg->next_off;
-        ASTNode *first = *(ASTNode **)array_get(args, 0);
-        bool send = node->sema.builtin == BUILTIN_CHANNEL_SEND || node->sema.builtin == BUILTIN_CHANNEL_TRY_SEND;
-        bool receive = node->sema.builtin == BUILTIN_CHANNEL_RECEIVE || node->sema.builtin == BUILTIN_CHANNEL_TRY_RECEIVE;
-        if (send || receive) {
-            Type *element = *(Type **)array_get(first->type->type_args, 0);
-            size_t block = reg_alloc(cg, 2 * VSLOT + (send ? type_size(element) : 0));
-            gen_expr_as_owned(cg, first, block, first->type, true);
-            size_t payload = block + VSLOT;
-            if (send) {
-                ASTNode *value = *(ASTNode **)array_get(args, 1);
-                gen_expr_as_owned(cg, value, payload, element, false);
-                handoff(cg, value, payload); track_owner(cg, payload, element);
-            }
-            ASTNode *token = *(ASTNode **)array_get(args, send ? 2 : 1);
-            gen_expr_as_owned(cg, token, payload + (send ? type_size(element) : 0), token->type, true);
-            emit_abc(cg, send ? OP_CHANNEL_SEND : OP_CHANNEL_RECEIVE, dest, block,
-                node->sema.builtin == BUILTIN_CHANNEL_TRY_SEND || node->sema.builtin == BUILTIN_CHANNEL_TRY_RECEIVE);
-            if (send) disarm_owner(cg, owner_at(cg, payload));
-        } else {
-            size_t receiver = reg_alloc(cg, node_size(first));
-            gen_expr_as_owned(cg, first, receiver, first->type, true);
-            switch (node->sema.builtin) {
-            case BUILTIN_CHANNEL_NEW: emit_abc(cg, OP_CHANNEL_NEW, dest, receiver, 0); break;
-            case BUILTIN_CHANNEL_CLONE: emit_abc(cg, OP_CHANNEL_CLONE, dest, receiver, 0); break;
-            case BUILTIN_CHANNEL_CLOSE: emit_abc(cg, OP_CHANNEL_CLOSE, dest, receiver, 0); break;
-            case BUILTIN_CHANNEL_STATUS: emit_abc(cg, OP_CHANNEL_STATUS, dest, receiver, 0); break;
-            case BUILTIN_CHANNEL_VALUE: case BUILTIN_CHANNEL_UNSENT:
-                emit_n(cg, OP_CHANNEL_TAKE, dest, receiver, type_size(node->type), node->sema.builtin == BUILTIN_CHANNEL_UNSENT); break;
-            default: break;
-            }
-        }
-        release_regs(cg, saved, cg->next_off); cg->next_off = saved;
-        return;
-    }
-    if (node->sema.builtin >= BUILTIN_CANCELLATION_SOURCE && node->sema.builtin <= BUILTIN_CANCELLATION_QUERY) {
-        if (node->sema.builtin == BUILTIN_CANCELLATION_SOURCE) emit_abc(cg, OP_CANCELLATION_SOURCE, dest, 0, 0);
-        else {
-            size_t saved = cg->next_off, receiver = reg_alloc(cg, VSLOT);
-            ASTNode *value = *(ASTNode **)array_get(node->as.call.args, 0);
-            gen_expr_as_owned(cg, value, receiver, value->type, true);
-            OpCode operation = node->sema.builtin == BUILTIN_CANCELLATION_CLONE ? OP_CANCELLATION_CLONE :
-                node->sema.builtin == BUILTIN_CANCELLATION_TOKEN ? OP_CANCELLATION_TOKEN :
-                node->sema.builtin == BUILTIN_CANCELLATION_REQUEST ? OP_CANCELLATION_REQUEST : OP_CANCELLATION_QUERY;
-            emit_abc(cg, operation, dest, receiver, 0);
-            release_regs(cg, saved, cg->next_off); cg->next_off = saved;
-        }
-        return;
-    }
-    if (node->sema.builtin >= BUILTIN_ATOMIC_NEW && node->sema.builtin <= BUILTIN_ATOMIC_FETCH_SUB) {
-        Array *args = node->as.call.args;
-        size_t saved = cg->next_off;
-        ASTNode *first = *(ASTNode **)array_get(args, 0);
-        bool create = node->sema.builtin == BUILTIN_ATOMIC_NEW;
-        Type *owner = create ? node->type : first->type;
-        Type *element = *(Type **)array_get(owner->type_args, 0);
-        size_t width = type_size(element), block = reg_alloc(cg, create ? width : VSLOT + (array_length(args) - 1) * width);
-        gen_expr_as_owned(cg, first, block, create ? element : owner, true);
-        for (size_t i = 1; i < array_length(args); i++)
-            gen_expr_as_owned(cg, *(ASTNode **)array_get(args, i), block + VSLOT + (i - 1) * width, element, true);
-        if (create) emit_abc(cg, OP_ATOMIC_NEW, dest, block, width);
-        else if (node->sema.builtin == BUILTIN_ATOMIC_CLONE) emit_abc(cg, OP_ATOMIC_CLONE, dest, block, 0);
-        else {
-            VMAtomicOperation operation = node->sema.builtin == BUILTIN_ATOMIC_LOAD ? VM_ATOMIC_LOAD :
-                node->sema.builtin == BUILTIN_ATOMIC_STORE ? VM_ATOMIC_STORE :
-                node->sema.builtin == BUILTIN_ATOMIC_EXCHANGE ? VM_ATOMIC_EXCHANGE :
-                node->sema.builtin == BUILTIN_ATOMIC_COMPARE_EXCHANGE ? VM_ATOMIC_COMPARE_EXCHANGE :
-                node->sema.builtin == BUILTIN_ATOMIC_FETCH_ADD ? VM_ATOMIC_FETCH_ADD : VM_ATOMIC_FETCH_SUB;
-            emit_n(cg, OP_ATOMIC_VALUE, dest, block, width, operation);
-        }
-        release_regs(cg, saved, cg->next_off); cg->next_off = saved;
-        return;
-    }
-    if (node->sema.builtin == BUILTIN_SHARED_WITH_LOCKS) {
-        Array *args = node->as.call.args;
-        size_t count = array_length(args) - 1, saved = cg->next_off;
-        size_t block = reg_alloc(cg, (count + 1) * VSLOT);
-        for (size_t i = 0; i <= count; i++) {
-            ASTNode *value = *(ASTNode **)array_get(args, i);
-            size_t slot = i == count ? block : block + (i + 1) * VSLOT;
-            gen_expr_as_owned(cg, value, slot, node->as.call.callee->type->params[i], true);
-        }
-        emit_abc(cg, OP_SHARED_WITH_LOCKS, dest, block, count);
-        release_regs(cg, saved, cg->next_off); cg->next_off = saved;
-        return;
-    }
-    if (node->sema.builtin >= BUILTIN_SHARED_NEW && node->sema.builtin <= BUILTIN_SHARED_WITH_LOCK) {
-        size_t saved = cg->next_off;
-        ASTNode *value = *(ASTNode **)array_get(node->as.call.args, 0);
-        if (node->sema.builtin == BUILTIN_SHARED_NEW) {
-            Type *type = *(Type **)array_get(node->type->type_args, 0);
-            size_t source = reg_alloc(cg, type_size(type));
-            gen_expr_as_owned(cg, value, source, type, false);
-            handoff(cg, value, source); track_owner(cg, source, type);
-            uint64_t descriptor = ((uint64_t)drop_type(cg, type) << 32) | (uint32_t)type_size(type);
-            size_t layout = reg_alloc(cg, sizeof descriptor);
-            int constant = function_add_const(cg->fn, const_int((int64_t)descriptor));
-            emit_bxn(cg, OP_LOADK, layout, constant, KIND_INT64);
-            emit_abc(cg, OP_SHARED_NEW, dest, source, layout);
-            disarm_owner(cg, owner_at(cg, source));
-        } else {
-            size_t receiver = reg_alloc(cg, VSLOT);
-            size_t operation = node->sema.builtin == BUILTIN_SHARED_WITH_LOCK ? reg_alloc(cg, VSLOT) : 0;
-            gen_expr_as_owned(cg, value, receiver, value->type, true);
-            if (node->sema.builtin == BUILTIN_SHARED_WITH_LOCK) {
-                ASTNode *callback = *(ASTNode **)array_get(node->as.call.args, 1);
-                gen_expr_as_owned(cg, callback, operation, callback->type, true);
-                emit_abc(cg, OP_SHARED_WITH_LOCK, dest, receiver, type_size(node->type));
-            } else emit_abc(cg, OP_SHARED_CLONE, dest, receiver, 0);
-        }
-        release_regs(cg, saved, cg->next_off); cg->next_off = saved;
-        return;
-    }
     if (node->sema.builtin == BUILTIN_THREAD_SPAWN) {
         Array *args = node->as.call.args;
         size_t count = array_length(args) - 1, saved = cg->next_off;
@@ -1470,7 +1354,7 @@ static void gen_call_to(Codegen *cg, ASTNode *node, size_t dest, CallResultConte
        once and read the member from that slot. */
     /* A non-static member has no local/global slot of its own, so load it from
        the object it belongs to (e.g. a function stored in a `{}` member). */
-    if (callee->sema.super_call || (target && target->is_method && type_is_runtime_resource(target->declaring_type))) {
+    if (callee->sema.super_call || (target && target->is_method && type_is_thread_resource(target->declaring_type))) {
         ASTNode *body = target->init ? target->init : target->decl;
         Function *implementation = target->native_id >= 0 ? native_thunk(cg, target)
             : gen_function(cg, body, target->name);
@@ -2293,7 +2177,6 @@ static Function *gen_function(Codegen *cg, ASTNode *func, const char *name) {
         contract->capture_effects = func->sema.concurrency_capture_effects;
         contract->calls_native = func->sema.concurrency_calls_native;
         contract->result_transfer = concurrency_transfer_requirements(func->type->ret);
-        contract->scoped_borrows = concurrency_scoped_borrows(cg->sema, func);
         size_t count = func->type->param_count;
         contract->parameters = count ? calloc(count, sizeof *contract->parameters) : NULL;
         size_t captures = array_length(func->sema.upvalues);
@@ -2307,17 +2190,9 @@ static Function *gen_function(Codegen *cg, ASTNode *func, const char *name) {
             size_t offset = 0;
             for (size_t i = 0; i < count; i++) {
                 size_t size = type_size(func->type->params[i]);
-                Type *parameter_type = func->type->params[i];
-                Type *referent = parameter_type->referent;
-                contract->parameters[i] = (FunctionParameter){.offset = (uint32_t)offset, .size = (uint32_t)size,
-                    .transfer = concurrency_transfer_requirements(parameter_type),
-                    .loans = concurrency_parameter_effects(cg->sema, func, i),
-                    .drop = drop_type(cg, parameter_type), .moves = type_param_moves(func->type, i),
-                    .scoped_loans = concurrency_scoped_parameter_effects(cg->sema, func, i),
-                    .borrow_size = referent ? (uint32_t)type_size(referent) : 0,
-                    .borrow_transfer = referent ? concurrency_transfer_requirements(referent) : 0,
-                    .borrow_drop = referent ? drop_type(cg, referent) : DROP_NONE,
-                    .borrow_indirect = type_is_storage_reference(parameter_type)};
+                contract->parameters[i] = (FunctionParameter){(uint32_t)offset, (uint32_t)size,
+                    concurrency_transfer_requirements(func->type->params[i]),
+                    concurrency_parameter_effects(cg->sema, func, i), drop_type(cg, func->type->params[i]), type_param_moves(func->type, i)};
                 offset += size;
             }
             for (size_t i = 0; i < captures; i++) {

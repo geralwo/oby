@@ -2,8 +2,8 @@
 
 The compiler computes conservative capabilities for concrete functions after
 type and ownership checking. This supplies the behavior analysis needed by
-future Thread/Shared and callback boundaries. It does not expose a language
-threading API or change ordinary single-threaded
+Thread spawn and future C callback boundaries. The public Thread API is described
+in [threads](threading.md). These checks preserve ordinary single-threaded
 reference rules.
 
 ## Function effects
@@ -67,8 +67,8 @@ hidden inside aggregates; erased `object` storage remains unknown.
 This query does not prove that a value graph is exclusively owned. In particular,
 the existing binding ownership checker does not track outstanding aliases.
 The scoped transfer checker below proves a conservative subset at explicit
-boundaries. Thread spawn and Shared construction still need to connect these
-proofs to runtime handoff and worker/capture contracts. Marking a capture `move`
+boundaries. Thread spawn connects these proofs to runtime handoff and
+worker/capture contracts. Marking a capture `move`
 records a requirement for proof; it does not waive it.
 
 ## Scoped ownership handoffs
@@ -163,7 +163,7 @@ return rules still apply to managed results.
 
 ## Artifact contracts and isolated worker entry
 
-Image format **27** owns copies of concrete function effects, separate body and
+Image format **33** owns copies of concrete function effects, separate body and
 capture requirements, native-call reachability, parameter offsets/sizes, move
 modes, transfer shapes, destruction indices and inferred loan summaries. Capture
 records preserve their transfer shapes, move modes and destruction indices.
@@ -231,9 +231,9 @@ every input; after accepted entry, move-mode parameters belong to the VM's
 ordinary cleanup/unwind machinery. The task retains borrowed-mode parameters
 for the call and destroys them afterwards. Moved closure fields are cleaned up
 from their current slots, so captures extracted into an owned return are not
-destroyed twice. Entry rejection, cancellation before running and execution
+destroyed twice. Entry rejection, discarding a task before running and execution
 errors release the appropriate owners. `vm_worker_task_close` rejects active
-execution; closing a ready task cancels its committed work and destroys inputs.
+execution; closing a ready task discards its unstarted work and destroys inputs.
 
 A successful run exposes a `VMWorkerResult` through
 `vm_worker_task_take_result` exactly once. `vm_worker_result_data` borrows the
@@ -268,87 +268,9 @@ reviving old moved bindings. The proof requires the checked concrete method and
 rejects mutation/address exposure, indirect/bound aliases and ordinary factories;
 live aliases to the returned graph still block publication.
 
-Cancellation-aware waits and native lifetime/affinity reviews remain
-later steps. The private handoff VM entry in `worker_internal.h` is for
+Native lifetime/affinity reviews remain later work for foreign callbacks.
+The private handoff VM entry in `worker_internal.h` is for
 the committed task implementation, not a bypass for host/source proof obligations.
-
-## Scoped Shared callbacks
-
-Shared adoption reuses the source handoff proof and runtime graph validation.
-Distinct Shared wrappers are owned graph leaves: they may reference the same
-control, while reusing one wrapper twice in a published graph remains invalid.
-Clones and checked callback results establish independent ownership roots.
-
-`concurrency_scoped_parameter_effects` supplements the ordinary parameter loan
-summary. It checks every reference operation, including transitive helper calls,
-against the protected parameter's origin. Ordinary handoff summaries still only
-describe the selected parameter; unrelated references must not be discharged by
-those weaker facts. Both caches are per-analysis-generation and fail closed on
-allocation/recursion failures. Scoped callbacks reject retaining/returning the
-loan, consuming it, structural graph mutation and unrelated reference operations.
-Result type shapes also reject embedded references or unverified callable graphs.
-
-Format 31 stores scoped summaries and each explicit reference parameter's
-referent size, transfer shape, destructor and direct/indirect representation.
-The loader checks these records before use. `vm_call_scoped` is private to the
-resource implementation: it validates the callback and exact protected layout,
-preserves worker isolation, enters synchronously on the owning VM, and unwinds
-before returning to the lock owner. Workers may retain verified reference-using
-callback/helper code as dependencies; their entry function still must prove all
-reference accesses are discharged by a scoped boundary. Blocking synchronization
-is a separate transitive effect, admitted for workers and rejected in this
-scoped callback profile. Inline captures are copied; managed captures remain
-unverified for scoped callbacks.
-
-`concurrency_scoped_borrows` checks all managed/reference parameters together as
-protected loan origins. This supports callbacks and helpers using several
-protected inputs without treating the second input as an unrelated reference.
-It has a separate generation cache; single-parameter and ordinary loan facts
-retain their original meanings. Group summaries reject escapes from any input,
-including references hidden in returned containers or retained closures. Helper
-return loans may be copied into scalar results, but cannot leave the callback.
-Group facts survive format 29 images and guide worker dependency admission.
-
-`vm_call_scoped_many` validates each concrete borrow layout and stages callback
-arguments in their original order. Shared multi-lock entry retains, sorts and
-deduplicates control blocks before locking, then releases acquired locks in
-reverse order on every exit. The same control can supply several callback
-arguments; ownership publication still requires distinct owning wrappers.
-
-Atomic handles are owned graph leaves, like Shared wrappers. Their immutable
-prelude method implementations have reviewed inline/handle result contracts;
-source mutation/address exposure cannot change a checked method. Integer value
-operations do not retain argument storage or expose the control block. Clone and
-constructor results establish owner roots, while ordinary factories and bound
-result aliases remain conservative. Scoped parameter analysis follows Atomic
-methods without mistaking their scalar results or cloned handles for escaped
-loans. This permits Atomic handles inside protected owned graphs without allowing
-unprotected object references across worker boundaries.
-
-Format 30 adds Atomic resource kinds and operations. Image validation rejects
-unknown operations and invalid widths; runtime entry checks artifact, handle kind,
-width and argument/result bounds. Cloned controls pin the artifact independently
-of frontend, image wrappers and worker lifetimes. Sequential consistency applies
-to all scalar operations; reference counts use their separate lifetime ordering.
-
-CancellationSource and CancellationToken are non-generic opaque resource types
-with the same owned-leaf and immutable-method contracts. The source can request
-the stop; token handles can only query/clone. Their shared atomic flag and artifact
-remain valid after source wrappers or frontend/image wrappers are disposed.
-Trusted resource definition bodies are distinguished from attempted user table
-construction, so non-generic resources retain the same construction/inheritance
-checks as generic handles. Format 31 adds their resource kinds and operations.
-Worker parameters, moved captures, outcomes and protected owned graphs can carry
-these explicit values. No thread-local cancellation accessor or automatic
-worker-signature change is introduced.
-
-Format 32 adds bounded Channel handles and structured send/receive results.
-Direct public send calls are ownership boundaries: the compiler proves the
-message graph and rejects outstanding aliases, borrowed/callable payloads and
-indirect adoption. Result extraction has a checked independent-owner contract;
-the result wrapper itself remains non-transferable. Scoped summaries distinguish
-the borrowed queue/token from the consumed message. Blocking operations cannot
-run while a Shared callback holds a protected borrow.
 
 Transfer proofs allow a fresh owner created and handed off inside the same
 dynamic branch or loop body. Each control child has a distinct region, and its
@@ -356,11 +278,3 @@ facts expire on exit. An outer owner, for-loop initializer owner, or outer bindi
 reassigned inside a branch still needs a path-sensitive proof and is rejected.
 Resolved method receivers reused as argument zero are evaluated once by the
 ownership, loan and boundary checks, matching bytecode evaluation.
-
-Cancellation registration retains the shared state and serializes notification
-with removal. Internal wake events preserve signals received before waiting.
-Channel operations register while holding the queue mutex, release it to wait,
-then reacquire and recheck queue/cancellation predicates. Notifications never
-acquire that application mutex, avoiding reversed lock acquisition. Wait failure
-removes both registrations before destroying stack-owned event storage; no
-message changes owner until the queue operation commits.

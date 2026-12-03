@@ -65,6 +65,19 @@ direct_stage := Thread::spawn(produce)
 direct_data := direct_stage.join()
 last_stage := Thread::spawn(move direct_data, consume)
 assert(last_stage.join() == 42)
+
+for (i := 0; i < 3; i += 1) {
+    items := [i]
+    iteration := Thread::spawn(move items, consume)
+    assert(iteration.join() == i)
+}
+condition := 1
+if condition {
+    items := [42]
+    branch := Thread::spawn(move items, consume)
+    assert(branch.join() == 42)
+}
+assert(Thread::spawn(produce).join_result().value().length == 1)
 }
 run()
 print("threads ok\n")

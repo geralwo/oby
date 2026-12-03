@@ -175,25 +175,6 @@ typedef enum {
     OP_THREAD_OUTCOME_ERROR,
     OP_THREAD_OUTCOME_TRACE,
     OP_THREAD_OUTCOME_VALUE, /* A destination, B outcome, C result bytes */
-    OP_SHARED_NEW, /* A handle, B source owner slot, C size/drop descriptor register */
-    OP_SHARED_CLONE, /* A new owning wrapper, B handle */
-    OP_SHARED_WITH_LOCK, /* A result, B handle/callback block, C result bytes */
-    OP_SHARED_WITH_LOCKS, /* A result, B callback/handles block, C handle count */
-    OP_ATOMIC_NEW, /* A handle, B initial value slot, C width */
-    OP_ATOMIC_CLONE, /* A new owning wrapper, B handle */
-    OP_ATOMIC_VALUE, /* A result, B handle/operand block, C width, N operation */
-    OP_CANCELLATION_SOURCE,
-    OP_CANCELLATION_CLONE,
-    OP_CANCELLATION_TOKEN,
-    OP_CANCELLATION_REQUEST,
-    OP_CANCELLATION_QUERY,
-    OP_CHANNEL_NEW,
-    OP_CHANNEL_CLONE,
-    OP_CHANNEL_CLOSE,
-    OP_CHANNEL_SEND, /* A result, B receiver/payload/token block, C try-only */
-    OP_CHANNEL_RECEIVE, /* A result, B receiver/token block, C try-only */
-    OP_CHANNEL_STATUS,
-    OP_CHANNEL_TAKE, /* A value, B result, C value bytes, N unsent */
     OP_COUNT
 } OpCode;
 

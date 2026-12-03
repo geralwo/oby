@@ -100,10 +100,6 @@ use "Set.oby"
 use "Json.oby"
 use "Regex.oby"
 use "Thread.oby"
-use "Shared.oby"
-use "Atomic.oby"
-use "Cancellation.oby"
-use "Channel.oby"
 
 // The buffered write to stdout, the one `io` owns; `io::flush` makes it
 // visible immediately. `Terminal::print` is an alias.
