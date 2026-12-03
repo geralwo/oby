@@ -37,6 +37,8 @@ static void collect(ASTNode *node, void *context) {
     if (node->kind == AST_FUNC_LITERAL) {
         node->sema.concurrency_checked = false;
         node->sema.concurrency_effects = 0;
+        node->sema.concurrency_body_effects = node->sema.concurrency_capture_effects = 0;
+        node->sema.concurrency_calls_native = false;
         node->sema.concurrency_origin = NULL;
         node->sema.concurrency_origin_effects = 0;
         if (concrete_function(node)) push(analysis, analysis->functions, &node);
@@ -120,6 +122,7 @@ static void global_access(Analysis *analysis, ASTNode *node, bool write) {
 static void call(Analysis *analysis, ASTNode *callee, ASTNode *site) {
     Symbol *symbol = callee ? callee->sym : NULL;
     if (symbol && symbol->native_id >= 0) {
+        analysis->function->sema.concurrency_calls_native = true;
         effect(analysis, native_effects(analysis, symbol), site);
         return;
     }
@@ -172,6 +175,7 @@ static bool moved_capture(ASTNode *function, Symbol *symbol) {
 
 bool concurrency_analyze(Sema *sema, const ConcurrencyNativeContract *contracts, size_t count) {
     sema->concurrency_valid = false;
+    sema->concurrency_parameter_depth = 0;
     if (sema->concurrency_epoch == UINT64_MAX) {
         sema->had_error = true;
         diag_error(sema->diag, (Token){0}, "concurrency analysis generation exhausted");
@@ -216,7 +220,11 @@ bool concurrency_analyze(Sema *sema, const ConcurrencyNativeContract *contracts,
             if (requirements) effect(&analysis, moved_capture(function, symbol) ?
                 CONCURRENCY_OWNERSHIP_REVIEW : CONCURRENCY_BORROWED_CAPTURE, function);
         }
+        function->sema.concurrency_capture_effects = function->sema.concurrency_effects;
+        function->sema.concurrency_effects = 0;
         scan(function->as.func.body, &analysis);
+        function->sema.concurrency_body_effects = function->sema.concurrency_effects;
+        function->sema.concurrency_effects |= function->sema.concurrency_capture_effects;
     }
     bool changed = true;
     while (changed && !analysis.failed) {
@@ -224,8 +232,11 @@ bool concurrency_analyze(Sema *sema, const ConcurrencyNativeContract *contracts,
         for (size_t i = 0; i < array_length(analysis.edges); i++) {
             CallEdge *edge = array_get(analysis.edges, i);
             uint32_t before = edge->caller->sema.concurrency_effects;
+            bool before_native = edge->caller->sema.concurrency_calls_native;
+            edge->caller->sema.concurrency_calls_native |= edge->target->sema.concurrency_calls_native;
+            edge->caller->sema.concurrency_body_effects |= edge->target->sema.concurrency_effects;
             edge->caller->sema.concurrency_effects |= edge->target->sema.concurrency_effects;
-            if (before != edge->caller->sema.concurrency_effects) {
+            if (before != edge->caller->sema.concurrency_effects || before_native != edge->caller->sema.concurrency_calls_native) {
                 changed = true;
                 if (!edge->caller->sema.concurrency_origin) {
                     edge->caller->sema.concurrency_origin = edge->target->sema.concurrency_origin ?
@@ -250,10 +261,17 @@ bool concurrency_analyze(Sema *sema, const ConcurrencyNativeContract *contracts,
 }
 
 uint32_t concurrency_callable_effects(const Sema *sema, ASTNode *callable) {
-    if (!sema || !sema->concurrency_valid) return CONCURRENCY_UNKNOWN;
+    ASTNode *function = concurrency_callable_implementation(sema, callable);
+    return function ? function->sema.concurrency_effects : CONCURRENCY_UNKNOWN;
+}
+ASTNode *concurrency_callable_implementation(const Sema *sema, ASTNode *callable) {
+    if (!sema || !sema->concurrency_valid) return NULL;
     ASTNode *function = implementation(callable, 0);
-    return function && function->sema.concurrency_checked && function->sema.concurrency_epoch == sema->concurrency_epoch ?
-        function->sema.concurrency_effects : CONCURRENCY_UNKNOWN;
+    return function && function->sema.concurrency_checked && function->sema.concurrency_epoch == sema->concurrency_epoch ? function : NULL;
+}
+uint32_t concurrency_callable_body_effects(const Sema *sema, ASTNode *callable) {
+    ASTNode *function = concurrency_callable_implementation(sema, callable);
+    return function ? function->sema.concurrency_body_effects : CONCURRENCY_UNKNOWN;
 }
 bool concurrency_require_callable(Sema *sema, ASTNode *callable, uint32_t forbidden) {
     uint32_t blocked = concurrency_callable_effects(sema, callable) & forbidden;

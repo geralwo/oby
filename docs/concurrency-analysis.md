@@ -3,7 +3,7 @@
 The compiler computes conservative capabilities for concrete functions after
 type and ownership checking. This supplies the behavior analysis needed by
 future Thread/Shared and callback boundaries. It does not expose a language
-threading API, approve alias exclusivity, or change ordinary single-threaded
+threading API or change ordinary single-threaded
 reference rules.
 
 ## Function effects
@@ -24,6 +24,12 @@ propagate to a fixed point, including recursive cycles and generic/typed-pack
 specializations. Reassignment and address exposure prevent stable target proof.
 Constructing a nested function does not execute its body; that function receives
 its own summary and capture requirements.
+
+Body effects and direct capture requirements are also recorded separately.
+`concurrency_callable_body_effects` includes the full requirements of called
+helpers: proving a worker's own environment does not discharge another
+function's captured dependencies. Native-call reachability is preserved even
+when a host review supplies a zero behavior mask.
 
 Ordinary code may have any of these effects. Only an explicit checked consumer
 calls `concurrency_require_callable`; rejection reports the capability and, when
@@ -93,8 +99,8 @@ consumer must retain the owning artifact for their full lifetime.
 
 Current proof limits are intentional: runtime-dependent branches/loops involving
 heap transfers, arbitrary helper/constructor results, unverified retaining calls,
-container/capture escapes, ownership extraction from projections, manual owners,
-erased values, callable environments and owning parameters with unproved caller
+container escapes, ownership extraction from projections, manual owners,
+erased values, callable-valued aggregates and owning parameters with unproved caller
 preconditions are rejected. Literal `if 0`/`if 1` can establish ordinary lexical
 scopes without a branch merge. Object defaults and String construction use a
 restricted expression set: helpers can otherwise expose a partially constructed
@@ -102,14 +108,58 @@ receiver or one of its children. The checker does not infer a borrow contract
 from an owning function parameter or a zero effect bitmask.
 
 This operation is opt-in and does not change ordinary reference behavior. It
-does not rewrite the AST, emit transfers, start a thread, or approve a worker's
-effects. The consuming boundary must preserve evaluation order, implement each
+does not rewrite the AST, emit transfers or start a thread. Callable transfers
+also check the body and environment described below. The consuming boundary
+must preserve evaluation order, implement each
 proved handoff exactly once, retain artifacts, and separately validate callable
 behavior/captures and runtime contracts. A consuming boundary must not return an
 unprotected alias to a transferred input. These proof requests are trusted
 compiler integration points, not user annotations that make arbitrary helpers
 into transfer endpoints. Failed/partial proofs return an error
 and release their analysis state; allocation failures cannot leave cached approval.
+
+## Scoped helper contracts
+
+`concurrency_parameter_effects` reports reads, inline writes, graph writes,
+retention, returned aliases, consumption, and unknown behavior for one concrete
+parameter. `concurrency_parameter_is_scoped` accepts only reads and inline
+writes. The transfer checker permits these verified helpers before handoff:
+
+```oby
+length := (int[] values) -> int { return values.length }
+edit := (int[] values) { values[0] = 42 }
+```
+
+Managed/reference arguments follow their lender through local aliases,
+projections, helper results and implicit conversions. Scalar argument/result
+copies carry no loan. Summaries propagate through stable helper calls and use
+a monotone alias union to include loop-back retention. Move parameters consume
+their storage. Native/dynamic calls, recursive loan-proof cycles, unknown
+declarations, graph mutations and captured/stored loans cannot establish a
+scoped contract. These facts are inferred; an effect-free body alone does not
+prove that a parameter cannot escape. Results are cached per analysis generation;
+failed allocations produce unknown facts rather than approval.
+
+## Callable environment handoffs
+
+Direct function values can cross a proposed boundary when their body has no
+unverified effects and their environment graph passes the ownership proof.
+Capture-free code and inline captures are independent; immutable program
+constants require retained artifact lifetime. Managed captures must be explicitly
+moved from proven local owners. The checker records environment-to-capture edges
+and verifies the whole graph at publication, including outstanding parent loans.
+A temporary loan may end before publication. Borrowed heap captures, reference
+captures and nested callable captures remain unproved. Parent use of a captured
+graph after publication is rejected, including use through an old moved binding.
+
+For example, the environment of `() [move values] -> int { return values.length }`
+can be proved when `values` is a fresh local array with no live aliases. A closure
+that captures the array without `move`, or calls an unverified captured helper,
+cannot pass. Calling a closure before publication remains conservative because
+its environment may escape. Native calls still require parameter lifetime
+contracts and runtime validation, even after a zero-effect host review. Borrowed,
+unknown and callable results require additional return proofs. Ordinary owning
+return rules still apply to managed results.
 
 No image version or serialized layout changes in this milestone. The summaries
 belong to the frontend arena and disappear when it is freed; later integration

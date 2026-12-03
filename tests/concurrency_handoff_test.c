@@ -79,7 +79,7 @@ int main(void) {
     check(array, "int condition", "values := [1]\nif condition { accept(move values) }", "control-flow transfer");
     check(array, "", "for (i := 0; i < 1; i += 1) { values := [1]; accept(move values) }", "control-flow transfer");
     check("read := (int[] values) -> int { return values.length }\naccept := (move int[] values) {}", "",
-        "values := [1]\nsize := read(values)\naccept(move values)", "unproven construction");
+        "values := [1]\nsize := read(values)\naccept(move values)", NULL);
     check(array, "", "values := [1]\nreader := () -> int { return values.length }\naccept(move values)", "unproven construction");
     check("make := () -> int[] { return [1] }\naccept := (move int[] values) {}", "",
         "values := make()\naccept(move values)", "unproven construction");
@@ -104,7 +104,7 @@ int main(void) {
         "Box box = {}\naccept(move box)", "unproven construction");
     check(array, "", "values := [1]\nitem := ref values[0]\naccept(move values)", "live scoped alias");
     check("keep := (ref<int> value) {}\naccept := (move int[] values) {}", "",
-        "values := [1]\nkeep(values[0])\naccept(move values)", "unproven construction");
+        "values := [1]\nkeep(values[0])\naccept(move values)", NULL);
     check("Holder := type { ref<int> item = null }\naccept := (move int[] values) {}", "",
         "values := [1]\nHolder holder = { item = values[0] }\naccept(move values)", "unproven construction");
     check("type Loan = ref<int>\naccept := (move int[] values) {}", "",
@@ -114,6 +114,36 @@ int main(void) {
     check(array, "int condition", "values := [1]\nview := condition ? values : values\naccept(move values)", "unproven construction");
     check("read := (int[] values) -> int { return 1 }\nBox := type { values := [1]; unused := [read(values); 0] }\naccept := (move Box box) {}", "",
         "Box box = {}\naccept(move box)", "unproven construction");
-    puts("checked handoffs prove fresh local graphs, scoped loans and parent invalidation; unproven effects fail closed");
+    check("edit := (int[] values) { values[0] = 4 }\naccept := (move int[] values) {}", "",
+        "values := [1]\nedit(values)\naccept(move values)", NULL);
+    check("grow := (int[] values) { values.push(4) }\naccept := (move int[] values) {}", "",
+        "values := [1]\ngrow(values)\naccept(move values)", "unproven construction");
+    check("first := (int[] values) -> ref<int> { return values[0] }\naccept := (move int[] values) {}", "",
+        "values := [1]\nitem := first(values)\naccept(move values)", "unproven construction");
+    check("type Row = int[]\ntype Loan = ref<Row>\naccept := (move int[] values) {}", "",
+        "Loan[] loans = []\nvalues := [1]\nloans.push(values)\naccept(move values)", "unproven construction");
+    const char *job = "type Job = () -> int\naccept := (move Job worker) {}";
+    check(job, "", "worker := () -> int { return 1 }\naccept(worker)", NULL);
+    check(job, "", "number := 4\nworker := () -> int { return number }\naccept(move worker)", NULL);
+    check(job, "", "values := [1]\nworker := () [move values] -> int { return values.length }\naccept(move worker)", NULL);
+    check(job, "", "values := [1]\naccept(() [move values] -> int { return values.length })", NULL);
+    check("length := (int[] values) -> int { return values.length }\ntype Job = () -> int\naccept := (move Job worker) {}", "",
+        "values := [1]\nworker := () [move values] -> int { return length(values) }\naccept(move worker)", NULL);
+    check("State := type { count := 0 }\ntype Job = () -> int\naccept := (move Job worker) {}", "",
+        "State state = {}\nworker := () [move state] -> int { return state.count }\naccept(move worker)", NULL);
+    check(job, "", "values := [1]\nhelper := () [move values] -> int { return values.length }\nworker := () -> int { return helper() }\naccept(move worker)", "unverified concurrency effects");
+    check(job, "", "values := [1]\nalias := values\nworker := () [move values] -> int { return values.length }\naccept(move worker)", "live scoped alias");
+    check(job, "", "values := [1]\nworker := () [move values] -> int { return values.length }\nif 1 { alias := values }\naccept(move worker)", NULL);
+    check(job, "", "values := [1]\nworker := () -> int { return values.length }\naccept(move worker)", "unproven construction");
+    check(job, "", "values := [1]\nworker := () [move values] -> int { return values.length }\naccept(move worker)\nassert(values.length == 1)", "parent uses");
+    check(job, "", "values := [1]\nworker := () [move values] -> int { return values.length }\nalias := worker\naccept(move worker)", "live scoped alias");
+    check(job, "", "text := \"literal\"\nworker := () -> int { return text.length }\naccept(move worker)", NULL);
+    check(job, "", "text := \"value ${1}\"\nworker := () -> int { return text.length }\naccept(move worker)", "unproven construction");
+    check("int state = 0\ntype Job = () -> int\naccept := (move Job worker) {}", "",
+        "worker := () -> int { return $state }\naccept(worker)", "unverified concurrency effects");
+    check(job, "", "worker := () -> int { print(\"worker\"); return 1 }\naccept(worker)", "unverified concurrency effects");
+    check("type Job = () -> ref<int>\naccept := (move Job worker) {}", "",
+        "values := [1]\nworker := () [move values] -> ref<int> { return values[0] }\naccept(move worker)", "unverified concurrency effects");
+    puts("checked handoffs prove scoped helpers and moved closure graphs; unproven effects fail closed");
     return 0;
 }

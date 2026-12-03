@@ -5,9 +5,10 @@ enum { CAP_BORROW, CAP_OWNER, CAP_MOVED };
 typedef struct { ASTNode *creation; bool proven, immortal, escaped, crossed; } Root;
 typedef struct { Symbol *symbol; size_t root; unsigned capability; } TransferBinding;
 typedef struct { ASTNode *node; const Type *storage_type; bool seen; } Handoff;
+typedef struct { size_t environment, value; } CaptureEdge;
 typedef struct {
     Sema *sema;
-    Array *roots, *bindings, *handoffs;
+    Array *roots, *bindings, *handoffs, *captures;
     unsigned control_depth;
     ASTNode *failure;
     const char *reason;
@@ -136,6 +137,64 @@ static void escape(Proof *proof, size_t id) {
     if (id && root(proof, id)->crossed) fail(proof, root(proof, id)->creation, "parent retains a value after its checked transfer");
     if (id && !root(proof, id)->immortal) root(proof, id)->escaped = true;
 }
+static bool moved_capture(ASTNode *function, Symbol *symbol) {
+    for (size_t i = 0; i < array_length(function->as.func.move_captures); i++)
+        if ((*(ASTNode **)array_get(function->as.func.move_captures, i))->sym == symbol) return true;
+    return false;
+}
+static size_t environment(Proof *proof, ASTNode *function) {
+    bool constant = !array_length(function->sema.upvalues) && !array_length(function->as.func.move_captures);
+    size_t id = new_root(proof, function, true, constant);
+    if (!id) return 0;
+    for (size_t i = 0; i < array_length(function->sema.upvalues); i++) {
+        Symbol *symbol = *(Symbol **)array_get(function->sema.upvalues, i);
+        uint32_t shape = concurrency_transfer_requirements(symbol->type);
+        if (!shape) continue; /* captured inline bytes are independent copies */
+        TransferBinding *entry = binding(proof, symbol);
+        size_t child = entry ? entry->root : 0;
+        use(proof, function, child);
+        bool move = moved_capture(function, symbol);
+        bool safe = child && !(shape & (CONCURRENCY_TRANSFER_BORROWED | CONCURRENCY_TRANSFER_CALLABLE | CONCURRENCY_TRANSFER_UNKNOWN)) &&
+            (root(proof, child)->immortal || (move && entry->capability == CAP_OWNER && root(proof, child)->proven && !root(proof, child)->escaped));
+        if (!safe) { root(proof, id)->proven = false; escape(proof, child); }
+        if (child) { CaptureEdge edge = {id, child}; push(proof, proof->captures, &edge); }
+        if (move && entry) entry->capability = CAP_MOVED;
+    }
+    for (size_t i = 0; i < array_length(function->as.func.move_captures); i++) {
+        Symbol *symbol = (*(ASTNode **)array_get(function->as.func.move_captures, i))->sym;
+        bool captured = false;
+        for (size_t j = 0; j < array_length(function->sema.upvalues); j++)
+            if (*(Symbol **)array_get(function->sema.upvalues, j) == symbol) captured = true;
+        if (!captured) {
+            root(proof, id)->proven = false;
+            TransferBinding *entry = binding(proof, symbol);
+            if (entry) { escape(proof, entry->root); entry->capability = CAP_MOVED; }
+        }
+    }
+    return id;
+}
+static bool cross_graph(Proof *proof, ASTNode *node, size_t id, TransferBinding *owner, unsigned depth) {
+    if (depth >= 128 || !id) { fail(proof, node, "capture graph requires a bounded ownership proof"); return false; }
+    Root *value = root(proof, id);
+    if (value->immortal) return true;
+    if (value->crossed) { fail(proof, node, "value was already transferred"); return false; }
+    if (!value->proven || value->escaped) {
+        fail(proof, node, "owner has unproven construction, call, capture or container aliases"); return false;
+    }
+    for (size_t i = 0; i < proof->bindings->length; i++) {
+        TransferBinding *alias = array_get(proof->bindings, i);
+        if (alias != owner && alias->root == id && alias->capability != CAP_MOVED) {
+            fail(proof, node, "owner has a live scoped alias or borrow at transfer"); return false;
+        }
+    }
+    value->crossed = true;
+    if (owner) owner->capability = CAP_MOVED;
+    for (size_t i = 0; i < proof->captures->length; i++) {
+        CaptureEdge edge = *(CaptureEdge *)array_get(proof->captures, i);
+        if (edge.environment == id && !cross_graph(proof, node, edge.value, NULL, depth + 1)) return false;
+    }
+    return true;
+}
 static void handoff(Proof *proof, ASTNode *node, size_t id) {
     const Type *storage_type = NULL;
     for (size_t i = 0; i < proof->handoffs->length; i++) {
@@ -146,10 +205,26 @@ static void handoff(Proof *proof, ASTNode *node, size_t id) {
     if (!shape) return; /* copies carry no aliases into the worker */
     shape |= concurrency_transfer_requirements(node->type);
     if (shape & CONCURRENCY_TRANSFER_BORROWED) { fail(proof, node, "borrowed references cannot cross this transfer boundary"); return; }
-    if (shape & (CONCURRENCY_TRANSFER_UNKNOWN | CONCURRENCY_TRANSFER_CALLABLE)) {
+    bool callable = storage_type->kind == TYPE_FUNC && node->type && node->type->kind == TYPE_FUNC;
+    if ((shape & CONCURRENCY_TRANSFER_UNKNOWN) || ((shape & CONCURRENCY_TRANSFER_CALLABLE) && !callable)) {
         fail(proof, node, "value requires a concrete graph/callable transfer proof"); return;
     }
     Root *value = root(proof, id);
+    if (callable) {
+        ASTNode *function = value && value->creation->kind == AST_FUNC_LITERAL ? value->creation :
+            concurrency_callable_implementation(proof->sema, node);
+        if (!function || concurrency_callable_body_effects(proof->sema, function)) {
+            fail(proof, node, "callable body has unverified concurrency effects"); return;
+        }
+        if (function->sema.concurrency_calls_native) {
+            fail(proof, node, "callable needs reviewed native parameter lifetime contracts"); return;
+        }
+        uint32_t result_shape = concurrency_transfer_requirements(function->type->ret);
+        if (result_shape & (CONCURRENCY_TRANSFER_BORROWED | CONCURRENCY_TRANSFER_UNKNOWN | CONCURRENCY_TRANSFER_CALLABLE)) {
+            fail(proof, node, "callable result requires a scoped return/transfer proof"); return;
+        }
+        if (!value && !array_length(function->sema.upvalues)) return; /* immutable program code */
+    }
     if (!value) { fail(proof, node, "transfer source is not a proven local owner"); return; }
     if (value->immortal) return; /* immutable program constants retain artifact lifetime */
     if (proof->control_depth) { fail(proof, node, "control-flow transfer requires a path-sensitive proof"); return; }
@@ -162,17 +237,7 @@ static void handoff(Proof *proof, ASTNode *node, size_t id) {
         (source(node)->kind == AST_PATH && array_length(source(node)->as.path.parts) != 1)) {
         fail(proof, node, "projected ownership extraction requires a graph transfer proof"); return;
     }
-    if (!value->proven || value->escaped) {
-        fail(proof, node, "owner has unproven construction, call, capture or container aliases"); return;
-    }
-    for (size_t i = 0; i < proof->bindings->length; i++) {
-        TransferBinding *alias = array_get(proof->bindings, i);
-        if (alias != owner && alias->root == id && alias->capability != CAP_MOVED) {
-            fail(proof, node, "owner has a live scoped alias or borrow at transfer"); return;
-        }
-    }
-    value->crossed = true;
-    if (owner) owner->capability = CAP_MOVED;
+    cross_graph(proof, node, id, owner, 0);
 }
 
 static size_t expression(Proof *, ASTNode *);
@@ -210,10 +275,7 @@ static size_t expression(Proof *proof, ASTNode *node) {
         else result = 0;
         break;
     case AST_FUNC_LITERAL:
-        for (size_t i = 0; i < array_length(node->sema.upvalues); i++) {
-            TransferBinding *entry = binding(proof, *(Symbol **)array_get(node->sema.upvalues, i));
-            if (entry) { use(proof, node, entry->root); escape(proof, entry->root); }
-        }
+        result = environment(proof, node);
         break;
     case AST_CONDITIONAL_EXPR:
         for (size_t i = 0; i < proof->roots->length; i++) ((Root *)array_get(proof->roots, i))->proven = false;
@@ -224,18 +286,20 @@ static size_t expression(Proof *proof, ASTNode *node) {
         break;
     case AST_CALL: {
         size_t receiver = expression(proof, node->as.call.callee);
-        if (node->sema.builtin == BUILTIN_NONE) escape(proof, receiver);
+        ASTNode *target = concurrency_callable_implementation(proof->sema, node->as.call.callee);
+        if (node->sema.builtin == BUILTIN_NONE && (!target || array_length(target->sema.upvalues))) escape(proof, receiver);
+        bool array_operation = node->sema.builtin >= BUILTIN_ARRAY_PUSH && node->sema.builtin <= BUILTIN_ARRAY_SWAP;
+        Type *receiver_type = node->as.call.callee->type;
+        if (array_operation && (!receiver_type || receiver_type->kind != TYPE_ARRAY || concurrency_transfer_requirements(receiver_type->base)))
+            escape(proof, receiver);
         for (size_t i = 0; i < array_length(node->as.call.args); i++) {
             ASTNode *argument = *(ASTNode **)array_get(node->as.call.args, i);
-            Type *signature = node->as.call.callee->type;
-            const Type *storage = signature && signature->kind == TYPE_FUNC && i < signature->param_count ? signature->params[i] : NULL;
+            const Type *storage = concurrency_argument_storage(proof->sema, node, i);
             size_t argument_root = stored_root(proof, argument, storage);
             if (is_handoff(proof, argument)) continue;
             if (node->sema.builtin == BUILTIN_REFERENCE) { result = lender(proof, argument); continue; }
-            bool inline_array_operation = node->sema.builtin >= BUILTIN_ARRAY_PUSH && node->sema.builtin <= BUILTIN_ARRAY_SWAP &&
-                i == 0 && argument->type && argument->type->kind == TYPE_ARRAY &&
-                !concurrency_transfer_requirements(argument->type->base);
-            if (!inline_array_operation) escape(proof, argument_root);
+            bool scoped = argument_root && target && concurrency_parameter_is_scoped(proof->sema, node->as.call.callee, i);
+            if (!scoped) escape(proof, argument_root);
             if (argument_root && argument->sema.transfers) {
                 TransferBinding *entry = direct_binding(proof, argument);
                 if (entry) entry->capability = CAP_MOVED;
@@ -385,9 +449,9 @@ static void statement(Proof *proof, ASTNode *node) {
 
 bool concurrency_require_transfers(Sema *sema, ASTNode *region, const ConcurrencyTransfer *values, size_t count) {
     Proof proof = {.sema = sema, .roots = array_new(sizeof(Root)), .bindings = array_new(sizeof(TransferBinding)),
-        .handoffs = array_new(sizeof(Handoff))};
+        .handoffs = array_new(sizeof(Handoff)), .captures = array_new(sizeof(CaptureEdge))};
     if (!sema->concurrency_valid || !region || (count && !values)) fail(&proof, region, "transfer needs a checked concrete region");
-    if (!proof.roots || !proof.bindings || !proof.handoffs) fail(&proof, region, "out of memory proving transfer");
+    if (!proof.roots || !proof.bindings || !proof.handoffs || !proof.captures) fail(&proof, region, "out of memory proving transfer");
     for (size_t i = 0; i < count && !proof.reason; i++) {
         for (size_t j = 0; j < i; j++) if (values[i].value == values[j].value) fail(&proof, values[i].value, "duplicate transfer expression");
         if (!values[i].value || !values[i].storage_type) { fail(&proof, region, "missing transfer expression or storage type"); break; }
@@ -408,7 +472,7 @@ bool concurrency_require_transfers(Sema *sema, ASTNode *region, const Concurrenc
     else if (!proof.reason) fail(&proof, region, "transfer region must be a concrete function or program");
     for (size_t i = 0; i < array_length(proof.handoffs) && !proof.reason; i++)
         if (!((Handoff *)array_get(proof.handoffs, i))->seen) fail(&proof, region, "transfer expression is outside the checked region");
-    array_destroy(proof.roots); array_destroy(proof.bindings); array_destroy(proof.handoffs);
+    array_destroy(proof.roots); array_destroy(proof.bindings); array_destroy(proof.handoffs); array_destroy(proof.captures);
     if (!proof.reason) return true;
     const char *old_file = sema->diag->file, *old_source = sema->diag->source;
     for (size_t i = 0; i < array_length(sema->programs); i++) {

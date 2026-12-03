@@ -15,6 +15,7 @@ src/compiler/sema.c
 src/compiler/static_ownership.c
 src/compiler/concurrency.c
 src/compiler/concurrency_transfer.c
+src/compiler/concurrency_parameters.c
 src/compiler/diag.c
 src/compiler/frontend.c
 src/interface/native.c

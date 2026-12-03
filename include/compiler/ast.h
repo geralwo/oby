@@ -93,10 +93,14 @@ typedef enum {
 typedef struct {
     Type *access_owner; /* lexical privacy context for editor queries */
     uint32_t concurrency_effects; /* concrete function: transitive capabilities */
+    uint32_t concurrency_body_effects, concurrency_capture_effects;
+    bool concurrency_calls_native;
     bool concurrency_checked;
     struct ASTNode *concurrency_origin; /* first transitive capability witness */
     uint32_t concurrency_origin_effects;
     uint64_t concurrency_epoch; /* per-Sema collection, avoiding repeated AST/instance walks */
+    uint64_t concurrency_parameter_epoch;
+    uint32_t *concurrency_parameters; /* arena-owned, per concrete parameter */
     Symbol *implicit_receiver; /* function literal: lexical receiver for completion */
     struct ASTNode *reference_compound_source;
     bool reference_store; /* assignment writes once through a reference */

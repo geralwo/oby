@@ -18,6 +18,13 @@ bool concurrency_analyze(Sema *sema, const ConcurrencyNativeContract *contracts,
 /* Resolved callable effects; unknown/dynamic targets fail closed. These check
    callable behavior, not argument/capture exclusivity or a spawn transaction. */
 uint32_t concurrency_callable_effects(const Sema *sema, ASTNode *callable);
+ASTNode *concurrency_callable_implementation(const Sema *sema, ASTNode *callable);
+uint32_t concurrency_callable_body_effects(const Sema *sema, ASTNode *callable);
+/* Parameter-specific loan facts. Move-mode parameters always consume storage.
+   Native/dynamic calls and recursive proof cycles remain unknown. */
+uint32_t concurrency_parameter_effects(Sema *sema, ASTNode *callable, size_t index);
+bool concurrency_parameter_is_scoped(Sema *sema, ASTNode *callable, size_t index);
+const Type *concurrency_argument_storage(const Sema *sema, ASTNode *call, size_t index);
 bool concurrency_require_callable(Sema *sema, ASTNode *callable, uint32_t forbidden);
 uint32_t concurrency_transfer_requirements(const Type *type);
 typedef struct {

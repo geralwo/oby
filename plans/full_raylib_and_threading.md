@@ -184,6 +184,29 @@ additional C ABI support, and full raylib generation remain pending.
   partially constructed graphs, zero-count repetition initializers, multiple
   handoffs, repeated-transfer rejection, and safe scalar copying from a borrow.
 
+### Progress: scoped helpers and callable environments
+
+- Added per-parameter loan summaries for reads, inline/graph writes, retention,
+  returned aliases, consumption and unknown behavior. Stable helper calls are
+  checked transitively; scalar copies carry no lender. Recursive loan cycles,
+  native/dynamic calls and allocation failures fail closed. Alias unions include
+  loop-back retention; each analysis generation invalidates cached facts.
+- Transfer proofs now admit verified scoped reads/inline writes before handoff.
+  Array intrinsic arguments use their actual element storage types, including
+  implicit reference conversions into borrowed-element containers.
+- Added direct callable publication proofs over moved capture graphs. Inline
+  captures copy, immutable constants retain artifact lifetime, and managed
+  captures need explicit moves from proven owners with no live parent aliases
+  at publication. Body summaries retain transitive helper capture requirements.
+  Native calls remain blocked pending native lifetime/runtime contracts.
+- Thread/Shared APIs remain pending. Next: artifact-owned contract metadata,
+  runtime validation and worker dependencies, then pthread-backed language entry
+  with exact handoff/result cleanup and rollback on failure.
+- Validation: **369 passed, 0 failed**. Focused ASan/UBSan with leak detection
+  and TSan pass helper, closure, allocation-failure and runtime foundation tests.
+  Frontend and VM archives build independently. Allocation injection covers
+  capture edges and lazy helper summaries without leaving cached approval.
+
 ### Progress: baseline and API inventory
 
 - Checkpoint `4e35a25` preserves the starting compiler/runtime, FactionWars, and

@@ -41,6 +41,7 @@ typedef struct {
     bool had_error;
     uint64_t concurrency_epoch;
     bool concurrency_valid;
+    unsigned concurrency_parameter_depth;
     Diagnostics *diag;
     Array *programs;        /* Array of ProgramUnit* (incl. imports) */
     bool loading_prelude;
