@@ -40,7 +40,7 @@ additional C ABI support, and full raylib generation remain pending.
 - API/lifetime rules: `docs/runtime-contexts.md`. Reproduction scripts and logs
   remain under `build/runtime-context-*` and `build/runtime-foundation-*`.
 - This is a foundation milestone, not completion of the native thread-safety
-  audit: shared input read-ahead buffers, terminal/input decoder state, mutable
+  audit: terminal/input decoder state, mutable
   SDK/package state, host resource lifetime, and graphics/audio affinity still
   need explicit contracts. Language Thread/Shared APIs, checked concurrency
   boundaries, libffi callbacks, C varargs/va_list, and full raylib generation are
@@ -58,9 +58,36 @@ additional C ABI support, and full raylib generation remain pending.
   tests pass ASan/UBSan with leak detection and TSan. Direct-call coverage uses
   overlapping native arguments/results, matching VM dispatch. Separate frontend
   and VM archives build successfully.
-- Input read-ahead state still requires separate resource-aware handling; moving
-  it blindly into per-thread/per-callback contexts would lose buffered bytes
-  when a descriptor or idle VM migrates. Terminal and SDK contracts remain open.
+- Input read-ahead requires separate resource-aware handling, implemented in
+  the next milestone. Terminal and SDK contracts remain open.
+
+### Progress: descriptor input buffering
+
+- Replaced the unsynchronized fixed sixteen-slot read-ahead table with pinned
+  per-descriptor state and per-descriptor operation locks. A short registry lock
+  protects lookup/lifetime; blocking I/O and descriptor-lock waits never hold it.
+  Reads, seek/tell, and native close serialize on the same descriptor. Raw writes
+  remain independent so blocked socket reads permit duplex writes.
+- Unread bytes survive native context disposal, OS thread exit, idle VM
+  migration, and originating VM disposal. Empty unused state is reclaimed;
+  close clears unread data before descriptor reuse. More than sixteen buffered
+  descriptors retain full read-ahead behavior.
+- Fixed failed seek discarding buffered bytes, and character-read errors now
+  record errno consistently. Descriptor-state allocation failures preserve ownership
+  and position and return the correct scalar/pointer failure representation.
+- Added concurrent line-consumption coverage, mixed read methods, VM migration
+  and disposal, relative offsets, failed pipe seeks, fd reuse, forty buffered
+  descriptors, and injected allocation failures. A blocked-pipe test observes
+  prefix consumption before verifying independent-descriptor progress; a socket
+  variant verifies same-descriptor duplex writes can also progress.
+- Validation: **364 passed, 0 failed** in the full suite. Focused ASan/UBSan
+  with leak detection and TSan pass the new concurrency/allocation tests and
+  existing runtime foundation tests. Separate frontend and VM archives build.
+- Host contracts and limits are in `docs/runtime-contexts.md`: descriptor
+  lifetimes/aliases, raw host I/O, terminal decoding, multi-call transactions,
+  caller-owned buffers, and cancellation still need caller coordination or later
+  language-level checks. Terminal/input decoder and SDK/device contracts remain
+  the next audit steps; language Thread/Shared APIs remain pending.
 
 ### Progress: baseline and API inventory
 

@@ -524,7 +524,7 @@ function _build_c_test()
         gcc $CFLAGS -fPIC -shared tests/fixtures/native_sdk/fixture.c tests/fixtures/native_ffi/large_scratch.c -o "$BUILD_DIR/native-ffi-test/libfixture.so" >>"$log" 2>&1 || return 1
         link_flags+=("-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc")
     fi
-    if [ "$name" = "native_package_allocation_failure_test" ]; then
+    if [ "$name" = "native_package_allocation_failure_test" ] || [ "$name" = "io_input_allocation_failure_test" ]; then
         link_flags+=("-Wl,--wrap=calloc")
     fi
     if [ "$name" = "native_package_test" ] || [ "$name" = "native_package_allocation_failure_test" ] || [ "$name" = "native_foreign_test" ]; then

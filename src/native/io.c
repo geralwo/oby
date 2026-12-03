@@ -63,49 +63,59 @@
 /* ------------------------------------------------------------------ */
 
 #define IO_READ_BUF   4096
-#define IO_READ_SLOTS 16
 
-typedef struct {
-    int fd;            /* -1 when the slot is free */
+typedef struct ReadBuf {
+    struct ReadBuf *next;
+    pthread_mutex_t mutex;
+    size_t users;      /* active and waiting calls; guarded by reads_mutex */
+    int fd;
     size_t len, pos;   /* buffered bytes are [pos, len) */
-    uint8_t *buf;
+    uint8_t buf[IO_READ_BUF];
 } ReadBuf;
 
-static ReadBuf g_reads[IO_READ_SLOTS];
-static uint8_t g_read_buffers[IO_READ_SLOTS][IO_READ_BUF];
-static int g_reads_ready = 0;
+static pthread_mutex_t reads_mutex = PTHREAD_MUTEX_INITIALIZER;
+static ReadBuf *g_reads;
 
-static void reads_init(void) {
-    if (g_reads_ready) return;
-    for (int i = 0; i < IO_READ_SLOTS; i++) {
-        g_reads[i].fd = -1;
-        g_reads[i].len = g_reads[i].pos = 0;
-        g_reads[i].buf = g_read_buffers[i];
-    }
-    g_reads_ready = 1;
-}
-
-static ReadBuf *readbuf_find(int fd) {
-    if (fd < 0) return NULL;
-    reads_init();
-    for (int i = 0; i < IO_READ_SLOTS; i++)
-        if (g_reads[i].fd == fd) return &g_reads[i];
-    return NULL;
-}
-
-static ReadBuf *readbuf_get(int fd) {
-    ReadBuf *rb = readbuf_find(fd);
-    if (rb) return rb;
-    if (fd < 0) return NULL;
-    reads_init();
-    for (int i = 0; i < IO_READ_SLOTS; i++) {
-        if (g_reads[i].fd == -1) {
-            g_reads[i].fd = fd;
-            g_reads[i].len = g_reads[i].pos = 0;
-            return &g_reads[i];
+/* Pin before waiting for this descriptor. Never hold the table mutex over an
+   operation or a descriptor-lock wait: unrelated descriptors must progress. */
+static ReadBuf *readbuf_acquire(int fd) {
+    pthread_mutex_lock(&reads_mutex);
+    ReadBuf *rb = g_reads;
+    while (rb && rb->fd != fd) rb = rb->next;
+    if (!rb) {
+        rb = calloc(1, sizeof *rb);
+        if (rb) {
+            int error = pthread_mutex_init(&rb->mutex, NULL);
+            if (error) { free(rb); rb = NULL; errno = error; }
+            else { rb->fd = fd; rb->next = g_reads; g_reads = rb; }
         }
     }
-    return NULL;
+    if (rb) rb->users++;
+    pthread_mutex_unlock(&reads_mutex);
+    if (rb) pthread_mutex_lock(&rb->mutex);
+    return rb;
+}
+
+/* Calls using these helpers already own a pin and the descriptor mutex. */
+static ReadBuf *readbuf_find(int fd) {
+    pthread_mutex_lock(&reads_mutex);
+    ReadBuf *rb = g_reads;
+    while (rb && rb->fd != fd) rb = rb->next;
+    pthread_mutex_unlock(&reads_mutex);
+    return rb;
+}
+
+static void readbuf_release(ReadBuf *rb) {
+    pthread_mutex_unlock(&rb->mutex);
+    pthread_mutex_lock(&reads_mutex);
+    if (--rb->users == 0 && rb->pos == rb->len) {
+        ReadBuf **link = &g_reads;
+        while (*link != rb) link = &(*link)->next;
+        *link = rb->next;
+        pthread_mutex_destroy(&rb->mutex);
+        free(rb);
+    }
+    pthread_mutex_unlock(&reads_mutex);
 }
 
 static size_t readbuf_avail(const ReadBuf *rb) {
@@ -123,7 +133,6 @@ static ssize_t readbuf_fill(ReadBuf *rb) {
 static void readbuf_drop(int fd) {
     ReadBuf *rb = readbuf_find(fd);
     if (rb) {
-        rb->fd = -1;
         rb->len = rb->pos = 0;
     }
 }
@@ -403,8 +412,7 @@ static void nat_read_bytes(void *args, void *result) {
    `String::lines` splits text, `String::chomp` strips one ending. */
 static void nat_read_line(void *args, void *result) {
     fd_args *a = args;
-    int fd = a->fd;
-    ReadBuf *rb = readbuf_get(fd);
+    ReadBuf *rb = readbuf_find(a->fd);
 
     /* Most lines are short: scan into a stack buffer, and only a longer line
        moves to the heap. */
@@ -415,34 +423,8 @@ static void nat_read_line(void *args, void *result) {
 
     int eof = 0;
     for (;;) {
-        if (rb) {
-            if (readbuf_avail(rb) == 0) {
-                ssize_t n = readbuf_fill(rb);
-                if (n < 0) {
-                    if (heap) free(line);
-                    *(String **)result = io_fail_null();
-                    return;
-                }
-                if (n == 0) {
-                    eof = 1;
-                    break;
-                }
-            }
-            size_t i = rb->pos;
-            while (i < rb->len && rb->buf[i] != '\n') i++;
-            size_t take = i - rb->pos;
-            if (i < rb->len) take++;   /* the newline is part of the line */
-            if (line_append(&line, &len, &cap, &heap, rb->buf + rb->pos, take) != 0) {
-                if (heap) free(line);
-                *(String **)result = NULL;
-                return;
-            }
-            rb->pos = (i < rb->len) ? i + 1 : i;
-            if (i < rb->len) break;   /* found the newline */
-        } else {
-            /* No buffer slot: fall back to one byte at a time. */
-            char c;
-            ssize_t n = read(fd, &c, 1);
+        if (readbuf_avail(rb) == 0) {
+            ssize_t n = readbuf_fill(rb);
             if (n < 0) {
                 if (heap) free(line);
                 *(String **)result = io_fail_null();
@@ -452,13 +434,18 @@ static void nat_read_line(void *args, void *result) {
                 eof = 1;
                 break;
             }
-            if (line_append(&line, &len, &cap, &heap, &c, 1) != 0) {
-                if (heap) free(line);
-                *(String **)result = NULL;
-                return;
-            }
-            if (c == '\n') break;
         }
+        size_t i = rb->pos;
+        while (i < rb->len && rb->buf[i] != '\n') i++;
+        size_t take = i - rb->pos;
+        if (i < rb->len) take++;   /* the newline is part of the line */
+        if (line_append(&line, &len, &cap, &heap, rb->buf + rb->pos, take) != 0) {
+            if (heap) free(line);
+            *(String **)result = NULL;
+            return;
+        }
+        rb->pos = (i < rb->len) ? i + 1 : i;
+        if (i < rb->len) break;   /* found the newline */
     }
     if (len == 0 && eof) {
         if (heap) free(line);
@@ -473,18 +460,15 @@ static void nat_read_line(void *args, void *result) {
 /* io_read_char(int fd) -> int : one byte, or -1 at end of file/error. */
 static void nat_read_char(void *args, void *result) {
     fd_args *a = args;
-    ReadBuf *rb = readbuf_get(a->fd);
-    if (rb) {
-        if (readbuf_avail(rb) == 0 && readbuf_fill(rb) <= 0) {
-            *(int32_t *)result = -1;
+    ReadBuf *rb = readbuf_find(a->fd);
+    if (readbuf_avail(rb) == 0) {
+        ssize_t n = readbuf_fill(rb);
+        if (n <= 0) {
+            *(int32_t *)result = n < 0 ? io_fail_i32() : -1;
             return;
         }
-        *(int32_t *)result = (int32_t)rb->buf[rb->pos++];
-        return;
     }
-    unsigned char c;
-    ssize_t n = read(a->fd, &c, 1);
-    *(int32_t *)result = n <= 0 ? -1 : (int32_t)c;
+    *(int32_t *)result = (int32_t)rb->buf[rb->pos++];
 }
 
 /* io_read_all(int fd) -> String : the buffered bytes plus everything to the
@@ -595,8 +579,8 @@ static void nat_seek(void *args, void *result) {
     ReadBuf *rb = readbuf_find(a->fd);
     if (rb && readbuf_avail(rb) > 0 && whence == SEEK_CUR)
         off -= (off_t)readbuf_avail(rb);
-    readbuf_drop(a->fd);
     off_t r = lseek(a->fd, off, whence);
+    if (r >= 0) readbuf_drop(a->fd);
     *(int64_t *)result = r < 0 ? (int64_t)io_fail_i32() : (int64_t)r;
 }
 
@@ -785,20 +769,44 @@ static void nat_last_error(void *args, void *result) {
     *(int32_t *)result = (int32_t)g_last_error;
 }
 
+/* All these argument blocks start with the descriptor. Copy it before dispatch:
+   the VM aliases arguments and results. Whole-call exclusion also protects the
+   logical offset when reads, seeks, tell, and close are mixed. Raw writes stay
+   outside this lock so a blocked socket read cannot prevent a duplex write. */
+#define FD_NATIVE(name, result_type, failure) \
+    static void locked_##name(void *args, void *result) { \
+        int32_t fd; memcpy(&fd, args, sizeof fd); \
+        ReadBuf *rb = readbuf_acquire(fd); \
+        if (!rb) { result_type value = (failure); memcpy(result, &value, sizeof value); return; } \
+        name(args, result); \
+        readbuf_release(rb); \
+    }
+FD_NATIVE(nat_read, int32_t, io_fail_i32())
+FD_NATIVE(nat_read_full, int32_t, io_fail_i32())
+FD_NATIVE(nat_read_string, void *, io_fail_null())
+FD_NATIVE(nat_read_bytes, void *, io_fail_null())
+FD_NATIVE(nat_read_line, void *, io_fail_null())
+FD_NATIVE(nat_read_char, int32_t, io_fail_i32())
+FD_NATIVE(nat_read_all, void *, io_fail_null())
+FD_NATIVE(nat_close, int32_t, io_fail_i32())
+FD_NATIVE(nat_seek, int64_t, io_fail_i32())
+FD_NATIVE(nat_tell, int64_t, io_fail_i32())
+#undef FD_NATIVE
+
 void io_register_natives(void) {
-    native_add("read", nat_read, "(int, byte[], int) -> int");
-    native_add("io_read_full", nat_read_full, "(int, byte[], int) -> int");
-    native_add("io_read_string", nat_read_string, "(int, int) -> String");
-    native_add("io_read_bytes", nat_read_bytes, "(int, int) -> byte[]");
-    native_add("io_read_line", nat_read_line, "(int) -> String");
-    native_add("io_read_char", nat_read_char, "(int) -> int");
+    native_add("read", locked_nat_read, "(int, byte[], int) -> int");
+    native_add("io_read_full", locked_nat_read_full, "(int, byte[], int) -> int");
+    native_add("io_read_string", locked_nat_read_string, "(int, int) -> String");
+    native_add("io_read_bytes", locked_nat_read_bytes, "(int, int) -> byte[]");
+    native_add("io_read_line", locked_nat_read_line, "(int) -> String");
+    native_add("io_read_char", locked_nat_read_char, "(int) -> int");
     /* write(2) reads the buffer for the call; nothing is retained. */
     native_add_borrowing("write", nat_write, "(int, byte[], int) -> int", false);
-    native_add("io_read_all", nat_read_all, "(int) -> String");
+    native_add("io_read_all", locked_nat_read_all, "(int) -> String");
     native_add("io_open", nat_open, "(String, io::Open) -> int");
-    native_add("io_close", nat_close, "(int) -> int");
-    native_add("io_seek", nat_seek, "(int, int64, io::Seek) -> int64");
-    native_add("io_tell", nat_tell, "(int) -> int64");
+    native_add("io_close", locked_nat_close, "(int) -> int");
+    native_add("io_seek", locked_nat_seek, "(int, int64, io::Seek) -> int64");
+    native_add("io_tell", locked_nat_tell, "(int) -> int64");
     native_add("io_is_tty", nat_is_tty, "(int) -> int");
     native_add("io_size", nat_size, "(String) -> int64");
     native_add("io_fd_size", nat_fd_size, "(int) -> int64");

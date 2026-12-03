@@ -3,7 +3,10 @@
 
 #include <stdint.h>
 
-/* Register the I/O natives (read, write, ...) with the native registry. */
+/* Register the I/O natives (read, write, ...) with the native registry.
+   Reads/seek/tell/close serialize per fd; read-ahead survives VM/thread migration.
+   Hosts must coordinate fd lifetime and close through io_close before reuse.
+   External descriptor aliases/raw reads require host synchronization. */
 void io_register_natives(void);
 
 /* Record `errno` for `io::last_error` and return the failure value: -1 for a

@@ -79,8 +79,36 @@ direct `io::write` to stdout, and explicit flush takes the same mutex, preservin
 whole-call ordering across VMs. Blocking stdout can block other stdout writers;
 it does not hold a VM admission or native registry lock for another VM.
 
+Input read-ahead belongs to the descriptor number, independently of VM and thread
+lifetime. Descriptor calls serialize complete reads, seeks, tell, and
+close operations. A short table lock pins each descriptor's state before waiting
+for its own mutex; it is released before blocking I/O. Unrelated descriptors can
+make progress while one reader waits for input. Empty unused entries are freed;
+entries with unread bytes remain until consumed, successfully sought, or closed.
+There is no fixed sixteen-descriptor buffer limit.
+
+Mixed character/line/raw/fresh-buffer reads consume the same buffered bytes.
+Tell and relative seek account for read-ahead; failed seeks preserve it. Native
+close discards it before the descriptor number can be reused. Descriptor-state
+allocation failure
+returns the native's typed failure value and records the error without consuming
+input, changing position, or closing the descriptor. Calls can block behind
+another operation on the same descriptor; cancellation of a blocked OS read is
+not implemented.
+
+Hosts must coordinate descriptor lifetime: finish its users and close through
+`io::close` before reuse. External `close`/`dup2`, duplicated descriptors sharing
+one OS file position, raw host reads, and terminal input decoding bypass this
+table and require host coordination. Locking individual native calls does not
+make a sequence of calls an atomic transaction or protect caller-owned byte
+arrays from unrelated mutation. Raw writes remain outside the input lock so
+socket writes can progress during a blocked read on the same socket. Existing
+kernel-position semantics of raw writes
+are unchanged; callers mixing buffered reads and writes should explicitly seek
+to the intended position.
+
 This foundation does not make every native operation safe across threads. Shared
-input read-ahead buffers, terminal/input decoder state, mutable SDK/native-package
+terminal/input decoder state, mutable SDK/native-package
 state, and device affinity still require an explicit audit and contracts. Process
 arguments are startup configuration. Hosts must serialize or restrict operations
 that share external resources; graphics/audio callbacks and language-level
