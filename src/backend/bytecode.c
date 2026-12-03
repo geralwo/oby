@@ -1187,6 +1187,20 @@ static void gen_index_borrow(Codegen *cg, ASTNode *value, size_t dest, size_t ar
 }
 
 static void gen_call_to(Codegen *cg, ASTNode *node, size_t dest, CallResultContents contents) {
+    if (node->sema.builtin >= BUILTIN_CANCELLATION_SOURCE && node->sema.builtin <= BUILTIN_CANCELLATION_QUERY) {
+        if (node->sema.builtin == BUILTIN_CANCELLATION_SOURCE) emit_abc(cg, OP_CANCELLATION_SOURCE, dest, 0, 0);
+        else {
+            size_t saved = cg->next_off, receiver = reg_alloc(cg, VSLOT);
+            ASTNode *value = *(ASTNode **)array_get(node->as.call.args, 0);
+            gen_expr_as_owned(cg, value, receiver, value->type, true);
+            OpCode operation = node->sema.builtin == BUILTIN_CANCELLATION_CLONE ? OP_CANCELLATION_CLONE :
+                node->sema.builtin == BUILTIN_CANCELLATION_TOKEN ? OP_CANCELLATION_TOKEN :
+                node->sema.builtin == BUILTIN_CANCELLATION_REQUEST ? OP_CANCELLATION_REQUEST : OP_CANCELLATION_QUERY;
+            emit_abc(cg, operation, dest, receiver, 0);
+            release_regs(cg, saved, cg->next_off); cg->next_off = saved;
+        }
+        return;
+    }
     if (node->sema.builtin >= BUILTIN_ATOMIC_NEW && node->sema.builtin <= BUILTIN_ATOMIC_FETCH_SUB) {
         Array *args = node->as.call.args;
         size_t saved = cg->next_off;

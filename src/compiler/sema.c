@@ -1821,6 +1821,8 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
                 /* fall through, so `Box` stays usable as a plain type */
             }
             Type *t = type_obj(&s->types, name);
+            t->cancellation_source = s->loading_prelude && !strcmp(name, "CancellationSource");
+            t->cancellation_token = s->loading_prelude && !strcmp(name, "CancellationToken");
             t->definition = stmt;
             t->super_node = stmt->as.type_def.super_type;
             t->src_file = s->diag->file;
@@ -5978,6 +5980,7 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
             if (node->sema.builtin >= BUILTIN_THREAD_SPAWN && node->sema.builtin <= BUILTIN_THREAD_OUTCOME_VALUE) return node->type;
             if (node->sema.builtin >= BUILTIN_SHARED_NEW && node->sema.builtin <= BUILTIN_SHARED_WITH_LOCKS) return node->type;
             if (node->sema.builtin >= BUILTIN_ATOMIC_NEW && node->sema.builtin <= BUILTIN_ATOMIC_FETCH_SUB) return node->type;
+            if (node->sema.builtin >= BUILTIN_CANCELLATION_SOURCE && node->sema.builtin <= BUILTIN_CANCELLATION_QUERY) return node->type;
             ASTNode *thread_core = node->as.call.callee;
             Array *thread_parts = thread_core->kind == AST_PATH ? thread_core->as.path.parts : NULL;
             size_t thread_argc = array_length(node->as.call.args);
@@ -6070,6 +6073,36 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
                 entry && !strcmp(entry, "__atomic_compare_exchange") ? BUILTIN_ATOMIC_COMPARE_EXCHANGE :
                 entry && !strcmp(entry, "__atomic_fetch_add") ? BUILTIN_ATOMIC_FETCH_ADD :
                 entry && !strcmp(entry, "__atomic_fetch_sub") ? BUILTIN_ATOMIC_FETCH_SUB : 0;
+            int cancellation_builtin = entry && !strcmp(entry, "__cancellation_source") ? BUILTIN_CANCELLATION_SOURCE :
+                entry && !strcmp(entry, "__cancellation_clone") ? BUILTIN_CANCELLATION_CLONE :
+                entry && !strcmp(entry, "__cancellation_token") ? BUILTIN_CANCELLATION_TOKEN :
+                entry && !strcmp(entry, "__cancellation_request") ? BUILTIN_CANCELLATION_REQUEST :
+                entry && !strcmp(entry, "__cancellation_query") ? BUILTIN_CANCELLATION_QUERY : 0;
+            if (cancellation_builtin) {
+                ProgramUnit *unit = unit_for_file(s, s->diag->file);
+                bool needs_source = cancellation_builtin == BUILTIN_CANCELLATION_SOURCE ||
+                    cancellation_builtin == BUILTIN_CANCELLATION_TOKEN || cancellation_builtin == BUILTIN_CANCELLATION_REQUEST;
+                if (!unit || !unit->is_prelude || !type_is_cancellation(s->cur_owner) ||
+                    (needs_source && !type_is_cancellation_source(s->cur_owner)) ||
+                    thread_argc != (cancellation_builtin == BUILTIN_CANCELLATION_SOURCE ? 0u : 1u)) {
+                    sema_error(s, node->token, "cancellation primitive is private to its prelude type");
+                    return node->type = s->types.unknown;
+                }
+                if (thread_argc && check_expr_as(s, *(ASTNode **)array_get(node->as.call.args, 0), scope, s->cur_owner) != s->cur_owner)
+                    sema_error(s, node->token, "cancellation primitive requires its exact receiver type");
+                node->sema.builtin = cancellation_builtin;
+                node->sema.resource_entry = true;
+                node->type = s->cur_owner;
+                if (cancellation_builtin == BUILTIN_CANCELLATION_TOKEN) {
+                    Symbol *token = scope_lookup_local(s->global, "CancellationToken");
+                    if (!token || !type_is_cancellation_token(token->type)) {
+                        sema_error(s, node->token, "cannot resolve CancellationToken"); return node->type = s->types.unknown;
+                    }
+                    node->type = token->type;
+                } else if (cancellation_builtin == BUILTIN_CANCELLATION_REQUEST) node->type = s->types.void_type;
+                else if (cancellation_builtin == BUILTIN_CANCELLATION_QUERY) node->type = s->types.int_type;
+                return node->type;
+            }
             if (atomic_builtin) {
                 ProgramUnit *unit = unit_for_file(s, s->diag->file);
                 size_t count = atomic_builtin == BUILTIN_ATOMIC_COMPARE_EXCHANGE ? 3 :

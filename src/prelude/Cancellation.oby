@@ -1,0 +1,15 @@
+// Explicit cooperative stop state. Tokens observe; sources can request a stop.
+CancellationToken := type {
+    private opaque := 0
+    clone := () -> CancellationToken { return __cancellation_clone(self) }
+    is_cancelled := () -> int { return __cancellation_query(self) }
+}
+
+CancellationSource := type {
+    private opaque := 0
+    ::new := () -> CancellationSource { return __cancellation_source() }
+    clone := () -> CancellationSource { return __cancellation_clone(self) }
+    token := () -> CancellationToken { return __cancellation_token(self) }
+    cancel := () { return __cancellation_request(self) }
+    is_cancelled := () -> int { return __cancellation_query(self) }
+}

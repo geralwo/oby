@@ -108,9 +108,9 @@ lowered native helpers are rejected by runtime admission. Nested spawn/join and
 passing thread handles across worker boundaries remain unverified. Keep graphics
 and audio operations on their required threads.
 
-The initial target is Linux x86-64/WSL. Source execution, format **30** images,
+The initial target is Linux x86-64/WSL. Source execution, format **31** images,
 `oby-run` and bundles use the same runtime; rebuild older artifacts.
-Channels and cancellation tokens remain planned
+Channels, cancellation-aware blocking waits and automatic cancellation at Thread cleanup remain planned
 extensions. See [concurrency analysis](concurrency-analysis.md)
 for source proofs and runtime ownership transactions.
 
@@ -238,3 +238,40 @@ protected callback returns an independent handle. Final wrapper release destroys
 the control and releases its artifact. Atomics protect individual scalar
 operations; use Shared locking for compound invariants involving other data.
 See [the runnable Atomic example](../tests/atomic_test.oby).
+
+## Explicit cooperative cancellation
+
+Cancellation is a shared stop flag. `CancellationSource()` owns permission to set
+it with `cancel()`. `source.token()` creates an owning read-only handle that can
+query `is_cancelled()` (int 0/1). Both types support explicit `clone()`; ordinary
+assignment keeps alias semantics. Source clones can request the same stop, and
+cancel is idempotent. There is no separate Thread-specific token type or accessor.
+
+```oby
+do_work := (CancellationToken stop) -> int {
+    completed := 0
+    while not stop.is_cancelled() { completed += 1 }
+    return completed
+}
+main := () {
+    stop := CancellationSource()
+    worker := Thread::spawn(stop.token(), do_work)
+    stop.cancel()
+    completed := worker.join()
+}
+main()
+```
+
+Workers receive tokens as ordinary arguments or explicitly moved captures.
+Setting the flag does not terminate an OS thread or raise an error in the worker;
+the worker checks it and returns normally. The flag is monotonic, with no reset.
+Queries and requests allocate no heap storage and use sequentially consistent
+atomic access. Tokens keep the state/artifact alive independently of source
+handles. Dropping a handle releases its ownership; request the stop explicitly
+before joining workers that depend on it. Source/Token factories and methods are
+opaque checked resource operations, and tokens cannot call `cancel()`.
+
+This profile covers explicit CPU-work cancellation. Connecting cancellation to
+blocking thread APIs and automatic Thread-owner cleanup remains pending; a token
+alone does not interrupt an unrelated blocking native call.
+See [the runnable example](../tests/cancellation_test.oby).

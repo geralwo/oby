@@ -7,6 +7,7 @@
 #include "vm/worker_internal.h"
 #include "vm/shared.h"
 #include "vm/atomic.h"
+#include "vm/cancellation.h"
 #include "vm/thread.h"
 #include "bytecode/program.h"
 #include "bytecode/opcode.h"
@@ -691,6 +692,36 @@ static int vm_execute(VM *vm, const ExecutionBoundary *boundary) {
         }
         Instruction ins = f->fn->code[f->ip++];
         switch (OP_GET(ins)) {
+            case OP_CANCELLATION_SOURCE: {
+                if (OP_A(ins) > f->fn->frame_size || sizeof(Obj *) > f->fn->frame_size - OP_A(ins)) return 1;
+                VMError error;
+                Obj *value = vm_cancellation_source(f->fn, &error);
+                if (!value) { vm_error(vm, "%s", error.message); return 1; }
+                SET_R(OP_A(ins), value);
+                break;
+            }
+            case OP_CANCELLATION_CLONE: case OP_CANCELLATION_TOKEN:
+            case OP_CANCELLATION_REQUEST: case OP_CANCELLATION_QUERY: {
+                size_t result_size = OP_GET(ins) == OP_CANCELLATION_QUERY ? sizeof(int32_t) :
+                    OP_GET(ins) == OP_CANCELLATION_REQUEST ? 0 : sizeof(Obj *);
+                if (OP_B(ins) > f->fn->frame_size || sizeof(Obj *) > f->fn->frame_size - OP_B(ins) ||
+                    OP_A(ins) > f->fn->frame_size || result_size > f->fn->frame_size - OP_A(ins)) return 1;
+                VMError error;
+                if (OP_GET(ins) == OP_CANCELLATION_REQUEST) {
+                    if (vm_cancellation_request(R(OP_B(ins)), vm->storage, &error)) { vm_error(vm, "%s", error.message); return 1; }
+                } else if (OP_GET(ins) == OP_CANCELLATION_QUERY) {
+                    bool cancelled;
+                    if (vm_cancellation_query(R(OP_B(ins)), vm->storage, &cancelled, &error)) { vm_error(vm, "%s", error.message); return 1; }
+                    int32_t answer = cancelled ? 1 : 0;
+                    memcpy(vm->stack + f->base + OP_A(ins), &answer, sizeof answer);
+                } else {
+                    Obj *value = OP_GET(ins) == OP_CANCELLATION_CLONE ? vm_cancellation_clone(R(OP_B(ins)), vm->storage, &error) :
+                        vm_cancellation_token(R(OP_B(ins)), vm->storage, &error);
+                    if (!value) { vm_error(vm, "%s", error.message); return 1; }
+                    SET_R(OP_A(ins), value);
+                }
+                break;
+            }
             case OP_ATOMIC_NEW: {
                 size_t width = OP_C(ins), slot = OP_B(ins);
                 if ((width != 1 && width != 2 && width != 4 && width != 8) || slot > f->fn->frame_size ||

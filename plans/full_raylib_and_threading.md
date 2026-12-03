@@ -4,12 +4,43 @@ Status: implementation in progress; inventory, typed parameter packs, and the
 runtime-context/callable-entry foundation, compiler concurrency summaries, and
 scoped helper/capture proofs, isolated host entry, owned tasks and initial
 language Thread spawn/join, recoverable outcomes and the initial checked Shared
-adoption/clone/scoped-callback profile, sorted multi-lock entry and integer atomics
-are implemented.
+adoption/clone/scoped-callback profile, sorted multi-lock entry, integer atomics
+and the explicit cancellation flag profile are implemented.
 
 Implementation started after checkpoint commit `4e35a25`. API inventory work is
 in `d7e7c91`; typed parameter packs are implemented as described below. Further threading,
 additional C ABI support, and full raylib generation remain pending.
+
+### Progress: explicit cooperative cancellation flags
+
+- Added the plan's explicit `CancellationSource()`/`CancellationToken` values.
+  Source `cancel()` sets one shared stop flag; `token()` creates a read-only
+  observer; both support owning `clone()` and `is_cancelled()` queries. Workers
+  receive tokens through ordinary arguments or moved captures. Cancellation is
+  explicit and monotonic; no separate thread-specific token API or changed spawn
+  signature was adopted.
+- Requests and queries allocate no heap memory and use sequentially consistent
+  atomic access. Tokens retain their state/artifact independently of source
+  wrappers. Requests are idempotent; observing a stop does not throw or terminate
+  an OS thread. Callers explicitly request cancellation before joining workers
+  that need it.
+- General opaque-resource contracts now also cover non-generic source/token
+  definitions. Owned graph leaves, immutable callable/effect facts, scoped
+  helpers, moved captures, results and Shared storage use the existing general
+  ownership machinery. Forged construction, inheritance and token-side requests
+  are rejected.
+- Image format **31** adds cancellation kinds/opcodes. Source, saved images,
+  standalone runner, bundles and source-emission round trips agree. Frontend and
+  VM archives build independently. Full suite: **387 passed, 0 failed**.
+  ASan/UBSan with leak detection and TSan pass cancellation and prior concurrency/
+  runtime regressions, including six concurrent readers, memory publication,
+  allocation failures, source/token authority and retained ownership/artifacts.
+- This is the explicit CPU-work profile. Cancellation-aware blocking waits,
+  automatic Thread-owner cancellation/teardown, Mutex/ConditionVariable and
+  channels remain pending in step 5. Thread cleanup still joins; no implicit
+  cancellation behavior is claimed. Structural graph mutation and managed
+  scoped-callback captures remain conservative. Later C ABI, callback/varargs,
+  audio and final raylib/FactionWars gates remain pending.
 
 ### Progress: sequentially consistent integer atomics
 

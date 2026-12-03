@@ -268,7 +268,7 @@ reviving old moved bindings. The proof requires the checked concrete method and
 rejects mutation/address exposure, indirect/bound aliases and ordinary factories;
 live aliases to the returned graph still block publication.
 
-Cancellation tokens and native lifetime/affinity reviews remain
+Cancellation-aware waits and native lifetime/affinity reviews remain
 later steps. The private handoff VM entry in `worker_internal.h` is for
 the committed task implementation, not a bypass for host/source proof obligations.
 
@@ -288,7 +288,7 @@ allocation/recursion failures. Scoped callbacks reject retaining/returning the
 loan, consuming it, structural graph mutation and unrelated reference operations.
 Result type shapes also reject embedded references or unverified callable graphs.
 
-Format 30 stores scoped summaries and each explicit reference parameter's
+Format 31 stores scoped summaries and each explicit reference parameter's
 referent size, transfer shape, destructor and direct/indirect representation.
 The loader checks these records before use. `vm_call_scoped` is private to the
 resource implementation: it validates the callback and exact protected layout,
@@ -330,3 +330,14 @@ unknown operations and invalid widths; runtime entry checks artifact, handle kin
 width and argument/result bounds. Cloned controls pin the artifact independently
 of frontend, image wrappers and worker lifetimes. Sequential consistency applies
 to all scalar operations; reference counts use their separate lifetime ordering.
+
+CancellationSource and CancellationToken are non-generic opaque resource types
+with the same owned-leaf and immutable-method contracts. The source can request
+the stop; token handles can only query/clone. Their shared atomic flag and artifact
+remain valid after source wrappers or frontend/image wrappers are disposed.
+Trusted resource definition bodies are distinguished from attempted user table
+construction, so non-generic resources retain the same construction/inheritance
+checks as generic handles. Format 31 adds their resource kinds and operations.
+Worker parameters, moved captures, outcomes and protected owned graphs can carry
+these explicit values. No thread-local cancellation accessor or automatic
+worker-signature change is introduced.

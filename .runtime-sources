@@ -28,6 +28,7 @@ src/vm/worker.c
 src/vm/thread.c
 src/vm/shared.c
 src/vm/atomic.c
+src/vm/cancellation.c
 src/interface/native.c
 src/bytecode/program.c
 src/vm/image_run.c

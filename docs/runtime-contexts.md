@@ -71,11 +71,11 @@ require exclusive ownership or host synchronization.
 The built-in native registry serializes registration and publishes stable catalog
 snapshots; native invocation holds no registry lock. Registered declaration names
 and signatures are copied. Native C argument blocks and frame bases honor natural
-alignment, while ordinary Oby parameters remain packed. Image format 30 preserves
+alignment, while ordinary Oby parameters remain packed. Image format 31 preserves
 the result-size/destruction metadata introduced in format 23 and adds artifact
 concurrency contracts, worker parameter/capture destruction indices, and scoped
 borrow summaries with concrete referent layouts, grouped loan effects and Atomic
-resource operations; older
+and explicit cancellation resource operations; older
 images must be rebuilt.
 
 Buffered stdout is process-wide and synchronized. Each buffered output call,

@@ -182,6 +182,11 @@ typedef enum {
     OP_ATOMIC_NEW, /* A handle, B initial value slot, C width */
     OP_ATOMIC_CLONE, /* A new owning wrapper, B handle */
     OP_ATOMIC_VALUE, /* A result, B handle/operand block, C width, N operation */
+    OP_CANCELLATION_SOURCE,
+    OP_CANCELLATION_CLONE,
+    OP_CANCELLATION_TOKEN,
+    OP_CANCELLATION_REQUEST,
+    OP_CANCELLATION_QUERY,
     OP_COUNT
 } OpCode;
 

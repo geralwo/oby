@@ -25,6 +25,8 @@ typedef enum {
     OBJ_THREAD_OUTCOME,
     OBJ_SHARED,
     OBJ_ATOMIC,
+    OBJ_CANCELLATION_SOURCE,
+    OBJ_CANCELLATION_TOKEN,
 } ObjKind;
 
 /* Flags */

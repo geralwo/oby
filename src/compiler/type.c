@@ -404,7 +404,16 @@ bool type_is_shared(const Type *type) {
 bool type_is_atomic(const Type *type) {
     return type && !type->referent && type->kind == TYPE_OBJ && type->origin && type->origin->atomic_handle;
 }
-bool type_is_runtime_resource(const Type *type) { return type_is_thread_resource(type) || type_is_shared(type) || type_is_atomic(type); }
+bool type_is_cancellation_source(const Type *type) {
+    return type && !type->referent && type->kind == TYPE_OBJ && type->cancellation_source;
+}
+bool type_is_cancellation_token(const Type *type) {
+    return type && !type->referent && type->kind == TYPE_OBJ && type->cancellation_token;
+}
+bool type_is_cancellation(const Type *type) { return type_is_cancellation_source(type) || type_is_cancellation_token(type); }
+bool type_is_runtime_resource(const Type *type) {
+    return type_is_thread_resource(type) || type_is_shared(type) || type_is_atomic(type) || type_is_cancellation(type);
+}
 
 /* ------------------------------------------------------------------ */
 /* Scopes                                                             */

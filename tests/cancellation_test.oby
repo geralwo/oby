@@ -1,0 +1,42 @@
+type StopWork = (CancellationToken, Atomic<int>) -> int
+wait_for_stop := (CancellationToken stop, Atomic<int> ready) -> int {
+    ready.store(1)
+    while not stop.is_cancelled() {}
+    return 42
+}
+return_token := (move CancellationToken token) -> CancellationToken { return move token }
+check_protected := (ref<CancellationToken> token) -> int { return token.is_cancelled() }
+clone_protected := (ref<CancellationToken> token) -> CancellationToken { return token.clone() }
+run := () {
+    source := CancellationSource()
+    assert(not source.is_cancelled())
+    controller := source.clone()
+    token := source.token()
+    copy := token.clone()
+    ready := Atomic<int>(0)
+    StopWork operation = wait_for_stop
+    task := Thread::spawn(move token, ready.clone(), operation)
+    while ready.load() == 0 {}
+    controller.cancel()
+    source.cancel()
+    assert(task.join() == 42)
+    assert(source.is_cancelled() and copy.is_cancelled())
+    query := copy.is_cancelled
+    assert(query())
+    returned_worker := Thread::spawn(source.token(), return_token)
+    outcome := returned_worker.join_result()
+    assert(outcome.ok())
+    returned := outcome.value()
+    assert(returned.is_cancelled())
+    captured := source.token()
+    work := () [move captured] -> int { return captured.is_cancelled() }
+    worker := Thread::spawn(move work)
+    assert(worker.join() == 1)
+    stored := copy.clone()
+    protected := Shared<CancellationToken>(move stored)
+    assert(protected.with_lock(check_protected) == 1)
+    duplicate := protected.with_lock(clone_protected)
+    assert(duplicate.is_cancelled())
+}
+run()
+print("explicit cancellation ok\n")
