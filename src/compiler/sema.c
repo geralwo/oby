@@ -1806,6 +1806,7 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
                 t->src_source = s->diag->source;
                 t->thread_handle = s->loading_prelude && !strcmp(name, "Thread");
                 t->thread_outcome = s->loading_prelude && !strcmp(name, "ThreadOutcome");
+                t->shared_handle = s->loading_prelude && !strcmp(name, "Shared");
                 stmt->type = t;
                 t->decl_tok = target->token;
                 Symbol *sym = scope_define(s->arena, s->global, name, t, SYM_TYPE, false);
@@ -4957,6 +4958,7 @@ static Symbol *instantiate_func(Sema *s, Symbol *tmpl, Array *args, Type *owner_
     sym->decl = clone;
     sym->init = clone;
     sym->is_method = tmpl->is_method;
+    sym->declaring_type = owner_inst ? owner_inst : tmpl->declaring_type;
     clone->sym = sym;
     array_push(decl->sema.insts, &clone);
 
@@ -5973,6 +5975,7 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
         case AST_CALL: {
             expand_value_arguments(s, node, scope);
             if (node->sema.builtin >= BUILTIN_THREAD_SPAWN && node->sema.builtin <= BUILTIN_THREAD_OUTCOME_VALUE) return node->type;
+            if (node->sema.builtin >= BUILTIN_SHARED_NEW && node->sema.builtin <= BUILTIN_SHARED_WITH_LOCK) return node->type;
             ASTNode *thread_core = node->as.call.callee;
             Array *thread_parts = thread_core->kind == AST_PATH ? thread_core->as.path.parts : NULL;
             size_t thread_argc = array_length(node->as.call.args);
@@ -6016,6 +6019,35 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
                 entry && !strcmp(entry, "__thread_outcome_error") ? BUILTIN_THREAD_OUTCOME_ERROR :
                 entry && !strcmp(entry, "__thread_outcome_trace") ? BUILTIN_THREAD_OUTCOME_TRACE :
                 entry && !strcmp(entry, "__thread_outcome_value") ? BUILTIN_THREAD_OUTCOME_VALUE : 0;
+            int shared_builtin = entry && !strcmp(entry, "__shared_new") ? BUILTIN_SHARED_NEW :
+                entry && !strcmp(entry, "__shared_clone") ? BUILTIN_SHARED_CLONE :
+                entry && !strcmp(entry, "__shared_with_lock") ? BUILTIN_SHARED_WITH_LOCK : 0;
+            if (shared_builtin) {
+                ProgramUnit *unit = unit_for_file(s, s->diag->file);
+                if (!unit || !unit->is_prelude || !type_is_shared(s->cur_owner) ||
+                    thread_argc != (shared_builtin == BUILTIN_SHARED_WITH_LOCK ? 2u : 1u)) {
+                    sema_error(s, node->token, "Shared entry primitive is private to its prelude type");
+                    return node->type = s->types.unknown;
+                }
+                Type *value = *(Type **)array_get(s->cur_owner->type_args, 0);
+                Type *actual = check_expr_as(s, *(ASTNode **)array_get(node->as.call.args, 0), scope,
+                    shared_builtin == BUILTIN_SHARED_NEW ? value : s->cur_owner);
+                if (actual != (shared_builtin == BUILTIN_SHARED_NEW ? value : s->cur_owner))
+                    sema_error(s, node->token, "Shared primitive requires its exact concrete data/handle type");
+                node->sema.builtin = shared_builtin;
+                node->sema.resource_entry = true;
+                node->type = s->cur_owner;
+                if (shared_builtin == BUILTIN_SHARED_WITH_LOCK) {
+                    Type *operation = check_expr(s, *(ASTNode **)array_get(node->as.call.args, 1), scope);
+                    if (!operation || operation->kind != TYPE_FUNC || operation->param_count != 1 ||
+                        operation->params[0] != type_reference(&s->types, value) || type_param_moves(operation, 0)) {
+                        sema_error(s, node->token, "with_lock operation must accept one non-moving ref<T>");
+                        return node->type = s->types.unknown;
+                    }
+                    node->type = operation->ret;
+                }
+                return node->type;
+            }
             if (thread_builtin) {
                 ProgramUnit *unit = unit_for_file(s, s->diag->file);
                 if (!unit || !unit->is_prelude || thread_argc != 1) {
@@ -6290,6 +6322,17 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
                 if (called && !called->is_method && !called->is_static)
                     check_access(s, called, node->as.call.callee->token);
                 node->type = callee->ret;
+                if (target && type_is_shared(target->declaring_type) && target->init &&
+                    target->init->kind == AST_FUNC_LITERAL) {
+                    ASTNode *body = target->init->as.func.body;
+                    ASTNode *ret = body && body->kind == AST_BLOCK && array_length(body->as.block.stmts) == 1 ?
+                        *(ASTNode **)array_get(body->as.block.stmts, 0) : NULL;
+                    ASTNode *primitive = ret && ret->kind == AST_RETURN ? ret->as.ret.value : NULL;
+                    if (primitive && primitive->kind == AST_CALL && primitive->sema.resource_entry) {
+                        node->sema.builtin = primitive->sema.builtin;
+                        node->as.call.callee->sema.resource_call_target = true;
+                    }
+                }
             }
             else if (callee && callee->kind == TYPE_PACKED) {
                 if (is_packed_agg(callee) && argc) {

@@ -542,6 +542,7 @@ function _build_c_test()
 	fi
     if [ "$name" = "thread_language_test" ]; then link_flags+=("-Wl,--wrap=pthread_create,--wrap=calloc"); fi
     if [ "$name" = "thread_outcome_test" ]; then link_flags+=("-Wl,--wrap=malloc,--wrap=calloc,--wrap=pthread_mutex_init,--wrap=pthread_join"); fi
+    if [ "$name" = "shared_allocation_failure_test" ]; then link_flags+=("-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=pthread_mutex_init"); fi
     local -a test_objects=("${LIB_OBJS[@]}")
     if [ "$name" = "frontend_independence_test" ] || [ "$name" = "vm_independence_test" ] || [ "$name" = "image_allocation_failure_test" ] || [ "$name" = "worker_allocation_failure_test" ]; then
         local manifest=.frontend-sources

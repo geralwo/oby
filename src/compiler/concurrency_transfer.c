@@ -219,7 +219,7 @@ static void handoff(Proof *proof, ASTNode *node, size_t id) {
     if (callable) {
         ASTNode *function = value && value->creation->kind == AST_FUNC_LITERAL ? value->creation :
             concurrency_callable_implementation(proof->sema, node);
-        if (!function || concurrency_callable_body_effects(proof->sema, function)) {
+        if (!function || (concurrency_callable_body_effects(proof->sema, function) & ~CONCURRENCY_BLOCKING)) {
             fail(proof, node, "callable body has unverified concurrency effects"); return;
         }
         if (function->sema.concurrency_calls_native) {
@@ -258,6 +258,8 @@ static size_t stored_root(Proof *proof, ASTNode *node, const Type *storage_type)
    primitive has a concrete ownership-result contract. Mutation, bound aliases,
    extra arguments/statements and ordinary similarly named factories do not. */
 static bool runtime_owned_result(Proof *proof, ASTNode *call) {
+    if (!call->sema.resource_entry && call->sema.builtin >= BUILTIN_SHARED_NEW && call->sema.builtin <= BUILTIN_SHARED_WITH_LOCK)
+        return true; /* the public boundary is checked before this region proof */
     ASTNode *callee = call->as.call.callee;
     Symbol *target = callee->sym;
     if (!target || !target->is_method || target->concurrency_mutated || target->address_taken ||
@@ -323,7 +325,9 @@ static size_t expression(Proof *proof, ASTNode *node) {
             size_t argument_root = stored_root(proof, argument, storage);
             if (is_handoff(proof, argument)) continue;
             if (node->sema.builtin == BUILTIN_REFERENCE) { result = lender(proof, argument); continue; }
-            bool scoped = argument_root && target && concurrency_parameter_is_scoped(proof->sema, node->as.call.callee, i);
+            bool shared_borrow = !node->sema.resource_entry &&
+                (node->sema.builtin == BUILTIN_SHARED_CLONE || node->sema.builtin == BUILTIN_SHARED_WITH_LOCK);
+            bool scoped = shared_borrow || (argument_root && target && concurrency_parameter_is_scoped(proof->sema, node->as.call.callee, i));
             if (!scoped) escape(proof, argument_root);
             if (argument_root && argument->sema.transfers) {
                 TransferBinding *entry = direct_binding(proof, argument);

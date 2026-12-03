@@ -5,6 +5,7 @@
 #include <stdarg.h>
 #include "vm/vm.h"
 #include "vm/worker_internal.h"
+#include "vm/shared.h"
 #include "vm/thread.h"
 #include "bytecode/program.h"
 #include "bytecode/opcode.h"
@@ -689,6 +690,43 @@ static int vm_execute(VM *vm, const ExecutionBoundary *boundary) {
         }
         Instruction ins = f->fn->code[f->ip++];
         switch (OP_GET(ins)) {
+            case OP_SHARED_NEW: {
+                uint64_t layout;
+                memcpy(&layout, vm->stack + f->base + OP_C(ins), sizeof layout);
+                size_t size = (uint32_t)layout;
+                uint32_t drop = (uint32_t)(layout >> 32);
+                if (OP_B(ins) > f->fn->frame_size || size > f->fn->frame_size - OP_B(ins)) return 1;
+                VMError error;
+                Obj *shared = vm_shared_create(f->fn, vm->stack + f->base + OP_B(ins), size,
+                    drop == DROP_NONE ? CONCURRENCY_TRANSFER_INLINE : CONCURRENCY_TRANSFER_OWNED, drop, &error);
+                if (!shared) { vm_error(vm, "%s", error.message); return 1; }
+                SET_R(OP_A(ins), shared);
+                break;
+            }
+            case OP_SHARED_CLONE: {
+                VMError error;
+                Obj *shared = vm_shared_clone(R(OP_B(ins)), vm->storage, &error);
+                if (!shared) { vm_error(vm, "%s", error.message); return 1; }
+                SET_R(OP_A(ins), shared);
+                break;
+            }
+            case OP_SHARED_WITH_LOCK: {
+                size_t block = OP_B(ins), size = OP_C(ins);
+                if (block > f->fn->frame_size || 2 * sizeof(Obj *) > f->fn->frame_size - block ||
+                    OP_A(ins) > f->fn->frame_size || size > f->fn->frame_size - OP_A(ins)) return 1;
+                Obj *operation;
+                memcpy(&operation, vm->stack + f->base + block + sizeof(Obj *), sizeof operation);
+                VMError error;
+                if (vm_shared_with_lock(vm, R(block), operation, vm->stack + f->base + OP_A(ins), size, &error)) {
+                    vm_error(vm, "%s", error.message);
+                    if (vm->active_error && error.trace[0]) {
+                        size_t length = strlen(vm->active_error->trace);
+                        snprintf(vm->active_error->trace + length, sizeof vm->active_error->trace - length, "\ncallback: %s", error.trace);
+                    }
+                    return 1;
+                }
+                break;
+            }
             case OP_THREAD_SPAWN: {
                 size_t block = OP_B(ins), count = OP_C(ins);
                 if (block > f->fn->frame_size || sizeof(Obj *) > f->fn->frame_size - block) return 1;
@@ -1814,6 +1852,16 @@ static bool handoff_layout(const Function *fn, uint32_t transfer, size_t size, u
     return !transfer ? drop == DROP_NONE : transfer == CONCURRENCY_TRANSFER_OWNED &&
         size == sizeof(void *) && fn->schema && drop < fn->schema->count;
 }
+static bool scoped_dependency(const Function *fn) {
+    if (fn->concurrency.capture_effects || (fn->concurrency.body_effects & ~CONCURRENCY_REFERENCE_MEMORY)) return false;
+    for (int i = 0; i < fn->param_count; i++) {
+        FunctionParameter p = fn->concurrency.parameters[i];
+        if (p.transfer && !p.moves && !(p.scoped_loans &
+            ~(CONCURRENCY_PARAMETER_READ | CONCURRENCY_PARAMETER_WRITE_INLINE | CONCURRENCY_PARAMETER_RETURN_ALIAS)))
+            return true;
+    }
+    return false;
+}
 static const char *worker_plan(Function *program, Function *worker, Array *functions, Array *globals, bool handoff) {
     if (!program || !program->storage || !worker || worker == program ||
         !bytecode_storage_contains(program->storage, worker)) return "worker requires a retained matching artifact";
@@ -1846,9 +1894,9 @@ static const char *worker_plan(Function *program, Function *worker, Array *funct
             fn->parameter_bytes > fn->frame_size || fn->result_bytes > fn->frame_size ||
             !function_concurrency_valid(fn, bytecode_storage_global_size(program->storage)) ||
             !fn->concurrency.checked ||
-            (handoff && fn == worker ? fn->concurrency.body_effects |
+            (handoff && fn == worker ? (fn->concurrency.body_effects & ~CONCURRENCY_BLOCKING) |
                 (fn->concurrency.capture_effects & ~(CONCURRENCY_BORROWED_CAPTURE | CONCURRENCY_OWNERSHIP_REVIEW)) :
-                fn->concurrency.effects) || fn->concurrency.calls_native)
+                scoped_dependency(fn) ? 0 : fn->concurrency.effects & ~CONCURRENCY_BLOCKING) || fn->concurrency.calls_native)
             return "worker reaches unverified concurrency or native contracts";
         if (!bytecode_validate(fn->code, fn->code_len)) return "worker bytecode validation failed (invalid code or out of memory)";
         for (size_t j = 0; j < fn->concurrency.global_count; j++) {
@@ -1974,7 +2022,7 @@ int vm_run(VM *vm, Function *program) {
 }
 
 static int call_vm(VM *vm, Obj *callable, const void *arguments, size_t argument_bytes,
-                   void *result, size_t result_capacity, VMError *error, bool worker_entry, bool handoff, bool *entered) {
+                   void *result, size_t result_capacity, VMError *error, bool worker_entry, bool handoff, bool scoped, bool *entered) {
     if (entered) *entered = false;
     if (!enter_vm(vm, true)) return entry_rejected(error, "VM is busy on another thread");
     unsigned previous_depth = vm->entry_depth++;
@@ -1987,8 +2035,8 @@ static int call_vm(VM *vm, Obj *callable, const void *arguments, size_t argument
     if (worker_entry && !handoff) callable = (Obj *)vm->worker;
     Closure *closure = callable && callable->kind == OBJ_CLOSURE ? (Closure *)callable : NULL;
     Function *fn = closure ? closure->fn : callable && callable->kind == OBJ_FUNC ? (Function *)callable : NULL;
-    if (worker_entry != (vm->worker != NULL) || (worker_entry && handoff != vm->worker_handoff) ||
-        (handoff && fn != vm->worker)) {
+    if (!scoped && (worker_entry != (vm->worker != NULL) || (worker_entry && handoff != vm->worker_handoff) ||
+        (handoff && fn != vm->worker))) {
         vm_error(vm, "worker VM requires checked worker entry"); goto done;
     }
     if (!vm->program) { vm_error(vm, "VM must be prepared before invoking a callable"); goto done; }
@@ -2043,11 +2091,11 @@ const VMError *vm_last_error(const VM *vm) { return &vm->error; }
 
 int vm_call(VM *vm, Obj *callable, const void *arguments, size_t argument_bytes,
              void *result, size_t result_capacity, VMError *error) {
-    return call_vm(vm, callable, arguments, argument_bytes, result, result_capacity, error, false, false, NULL);
+    return call_vm(vm, callable, arguments, argument_bytes, result, result_capacity, error, false, false, false, NULL);
 }
 int vm_call_worker(VM *vm, const void *arguments, size_t argument_bytes,
                    void *result, size_t result_capacity, VMError *error) {
-    return call_vm(vm, NULL, arguments, argument_bytes, result, result_capacity, error, true, false, NULL);
+    return call_vm(vm, NULL, arguments, argument_bytes, result, result_capacity, error, true, false, false, NULL);
 }
 int vm_prepare_worker(VM *vm, Function *program, Function *worker, VMError *error) {
     return prepare_worker(vm, program, worker, error, false);
@@ -2057,5 +2105,19 @@ int vm_prepare_handoff(VM *vm, Function *program, Function *worker, VMError *err
 }
 int vm_call_handoff(VM *vm, Obj *callable, const void *arguments, size_t argument_bytes,
                     void *result, size_t result_capacity, bool *entered, VMError *error) {
-    return call_vm(vm, callable, arguments, argument_bytes, result, result_capacity, error, true, true, entered);
+    return call_vm(vm, callable, arguments, argument_bytes, result, result_capacity, error, true, true, false, entered);
+}
+int vm_call_scoped(VM *vm, Obj *callable, void *data, size_t size, uint32_t transfer, uint32_t drop,
+                   void *result, size_t result_capacity, VMError *error) {
+    Function *fn = callable && callable->kind == OBJ_FUNC ? (Function *)callable :
+        callable && callable->kind == OBJ_CLOSURE ? ((Closure *)callable)->fn : NULL;
+    if (!fn || !function_scoped_borrow_valid(fn) ||
+        !function_concurrency_valid(fn, vm->global_size))
+        return entry_rejected(error, "callback requires a verified scoped-borrow contract");
+    FunctionParameter p = fn->concurrency.parameters[0];
+    if (!data || size != p.borrow_size || transfer != p.borrow_transfer || drop != p.borrow_drop)
+        return entry_rejected(error, "protected borrow type/layout mismatch");
+    void *argument = data;
+    if (!p.borrow_indirect) memcpy(&argument, data, sizeof argument);
+    return call_vm(vm, callable, &argument, sizeof argument, result, result_capacity, error, false, false, true, NULL);
 }

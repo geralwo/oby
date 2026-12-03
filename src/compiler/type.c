@@ -398,6 +398,10 @@ bool type_is_thread_outcome(const Type *type) {
     return type && !type->referent && type->kind == TYPE_OBJ && type->origin && type->origin->thread_outcome;
 }
 bool type_is_thread_resource(const Type *type) { return type_is_thread(type) || type_is_thread_outcome(type); }
+bool type_is_shared(const Type *type) {
+    return type && !type->referent && type->kind == TYPE_OBJ && type->origin && type->origin->shared_handle;
+}
+bool type_is_runtime_resource(const Type *type) { return type_is_thread_resource(type) || type_is_shared(type); }
 
 /* ------------------------------------------------------------------ */
 /* Scopes                                                             */

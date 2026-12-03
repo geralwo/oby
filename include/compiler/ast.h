@@ -92,6 +92,9 @@ typedef enum {
     BUILTIN_THREAD_OUTCOME_ERROR,
     BUILTIN_THREAD_OUTCOME_TRACE,
     BUILTIN_THREAD_OUTCOME_VALUE,
+    BUILTIN_SHARED_NEW,
+    BUILTIN_SHARED_CLONE,
+    BUILTIN_SHARED_WITH_LOCK,
 } BuiltinId;
 
 /* What sema learned about a node, kept apart from the syntax: a freshly
@@ -109,6 +112,9 @@ typedef struct {
     uint64_t thread_epoch;
     uint64_t concurrency_parameter_epoch;
     uint32_t *concurrency_parameters; /* arena-owned, per concrete parameter */
+    uint32_t *concurrency_scoped_parameters; /* includes unrelated reference use */
+    bool resource_entry; /* private prelude primitive, not a checked public call */
+    bool resource_call_target;
     Symbol *implicit_receiver; /* function literal: lexical receiver for completion */
     struct ASTNode *reference_compound_source;
     bool reference_store; /* assignment writes once through a reference */

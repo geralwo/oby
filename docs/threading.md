@@ -103,13 +103,66 @@ Thread launch failure raises a VM error rather than returning a null handle.
 Workers have independent VM stacks and runtime contexts. Immutable code, verified
 function dependencies and pinned String constants are shared. Workers cannot use
 mutable program globals, borrowed mutable heap captures, unreviewed native calls
-(including worker printing), indirect calls or raw-reference operations. Some
+(including worker printing), indirect calls or unprotected raw-reference operations. Some
 lowered native helpers are rejected by runtime admission. Nested spawn/join and
 passing thread handles across worker boundaries remain unverified. Keep graphics
 and audio operations on their required threads.
 
-The initial target is Linux x86-64/WSL. Source execution, format **27** images,
+The initial target is Linux x86-64/WSL. Source execution, format **28** images,
 `oby-run` and bundles use the same runtime; rebuild older artifacts.
-Shared handles, channels, atomics and cancellation tokens remain planned
+Channels, atomics and cancellation tokens remain planned
 extensions. See [concurrency analysis](concurrency-analysis.md)
 for source proofs and runtime ownership transactions.
+
+## Protected shared data
+
+`Shared<T>` adopts an exclusively owned value. Plain assignment creates an alias;
+`clone()` creates a distinct owning wrapper around the same protected storage.
+Only the wrappers and their shared control block use reference counting.
+
+```oby
+Counter := type { value := 0 }
+type CounterAccess = (ref<Counter>) -> int
+increment := (ref<Counter> counter) -> int {
+    counter.value += 1
+    return counter.value
+}
+count_work := (Shared<Counter> counter, int amount) {
+    for (i := 0; i < amount; i += 1) { counter.with_lock(increment) }
+}
+main := () {
+    Counter data = {}
+    counter := Shared<Counter>(move data)
+    worker := Thread::spawn(counter.clone(), 100, count_work)
+    worker.join()
+    CounterAccess operation = increment
+    assert(counter.with_lock(operation) == 101)
+}
+main()
+```
+
+`with_lock` calls a verified `(ref<T>) -> R` operation synchronously under the
+mutex and returns R. A scalar copy or an independent owned String/array may leave
+the call. The protected reference, its projections, and containers or closures
+retaining them cannot escape. Named functions, stable function aliases, and
+closures capturing inline copies are supported. Helpers must prove that reference
+operations originate from the protected borrow; unrelated raw references,
+unreviewed natives, mutable globals and unverified indirect calls are rejected.
+Callback failures unwind before the runtime releases the mutex, preserving the
+copied error and trace. Later operations can acquire the same lock.
+
+The current profile permits reads and inline field/element writes. Structural
+graph mutation and nested lock acquisition require further borrowing and
+multi-lock work. Blocking synchronization effects propagate through helpers, so
+a nested `with_lock` cannot hide behind an ordinary function call. Runtime guards
+also reject recursive/nested acquisition before blocking. Direct checked
+constructors and clones establish ownership roots; indirect constructor values
+are rejected, and arbitrary user factories remain conservative. Adoption rejects
+outstanding aliases, borrowed graphs and arena/scratch storage. Existing protected
+handles can be adopted as owned graph leaves, retaining their own controls.
+
+Every owning wrapper keeps its control alive; the final release destroys the
+protected value with its retained artifact/schema. A worker receives a distinct
+wrapper through the ordinary checked ownership handoff. Its cleanup releases
+that wrapper without invalidating the parent's clones. The artifact stays alive
+until all protected values and callbacks using it are finished.

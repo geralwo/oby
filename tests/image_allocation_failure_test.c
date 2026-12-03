@@ -29,6 +29,7 @@ int main(void) {
     entry->up_size[0] = 4;
     entry->concurrency.parameters[0].size = 4;
     entry->concurrency.parameters[0].drop = DROP_NONE;
+    entry->concurrency.parameters[0].borrow_drop = DROP_NONE;
     entry->concurrency.captures[0].drop = DROP_NONE;
     entry->concurrency.globals[0] = (FunctionDependency){0, entry};
     entry->concurrency.global_count = 1;

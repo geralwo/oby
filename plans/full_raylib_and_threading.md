@@ -3,11 +3,48 @@
 Status: implementation in progress; inventory, typed parameter packs, and the
 runtime-context/callable-entry foundation, compiler concurrency summaries, and
 scoped helper/capture proofs, isolated host entry, owned tasks and initial
-language Thread spawn/join and recoverable outcomes are implemented.
+language Thread spawn/join, recoverable outcomes and the initial checked Shared
+adoption/clone/scoped-callback profile are implemented.
 
 Implementation started after checkpoint commit `4e35a25`. API inventory work is
 in `d7e7c91`; typed parameter packs are implemented as described below. Further threading,
 additional C ABI support, and full raylib generation remain pending.
+
+### Progress: Shared ownership and scoped callback results
+
+- Confirmed with the user that `with_lock(operation)` returns R. Independent
+  scalar/owned results are allowed; protected aliases must not escape.
+- Added `Shared<T>(move value)`, explicit owning `clone()` wrappers and
+  `with_lock` backed by atomic control refs and a pthread mutex. Plain assignment
+  keeps ordinary alias semantics. Final release destroys protected storage using
+  the retained artifact/schema. Existing protected handles are owned graph leaves.
+- Adoption uses the existing general source transfer proof and runtime owned
+  graph validator. Allocation/mutex failures leave source owners intact. Distinct
+  clone wrappers can move into workers; duplicate wrapper ownership is rejected.
+- Added strict scoped loan summaries, distinct from ordinary non-retaining
+  parameter summaries. Scalar/field copies and independent owned String/array
+  results work. Returning a protected projection, hiding it in a result graph,
+  retaining it, or using unrelated references through helpers is rejected.
+- Added a private scoped callable entry that validates the concrete borrow ABI
+  and preserves VM isolation. Callback errors unwind before unlocking. Worker
+  admission supports verified scoped callback/helper dependencies. Blocking
+  synchronization has a separate transitive effect and cannot hide inside a
+  single-lock callback helper. Source and runtime guards reject nested locks.
+- Image format **28** records strict loan facts and referent size/shape/drop/
+  representation. Old artifacts require recompilation. Source, compiler image
+  entry, standalone runner and bundled Shared examples agree. Separate frontend
+  and VM archives build. Full suite: **379 passed, 0 failed**.
+- Focused ASan/UBSan with leak detection and TSan pass for Shared host/language
+  worker execution, six-way contention, independent results, callback failure
+  unlocks, nested owner/artifact retention and allocation/mutex recovery. The
+  broader threading, handoff, parameter/effect, runtime/I/O and image failure
+  regressions pass both sanitizer modes as well.
+- Current limits remain explicit: reads and inline field/element writes; inline
+  callback captures; direct checked adoption; conservative arbitrary factories.
+  Structural graph mutation, protected-handle callback captures, sorted multi-lock
+  entry and the remaining synchronization/cancellation APIs are still step 5 work.
+  The multi-lock public spelling has been sent to the user for a language decision.
+  No later plan gate, full raylib generator or FactionWars completion is claimed.
 
 ### Progress: runtime contexts and callable entry
 
@@ -512,7 +549,7 @@ access contracts where necessary.
 | `Thread<T>.join_result()` | Joins once and returns a recoverable `ThreadOutcome<T>` with success/failure status and error text. |
 | `Shared<T>(value)` | Transfers exclusively owned data into protected shared storage. |
 | `Shared<T>.clone()` | Produces a new owning handle to the same storage. |
-| `Shared<T>.with_lock(operation)` | Grants a scoped mutable borrow; unlocks on return or VM error. |
+| `Shared<T>.with_lock(operation)` | Grants a scoped mutable borrow, returns the callback's R with escape checks, and unlocks on return or VM error. |
 | `Mutex`, `ConditionVariable` | Provide scoped locking and predicate-based waiting for synchronization beyond a single Shared value. |
 | `Atomic<T>` | Supports integer/byte scalar load, store, exchange, compare-exchange, and integer fetch-add/subtract. |
 | `Channel<T>(capacity)` | Creates a bounded ownership-transferring queue; capacity must be positive. |

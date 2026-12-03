@@ -23,6 +23,7 @@ typedef enum {
     OBJ_FUNC,
     OBJ_THREAD,
     OBJ_THREAD_OUTCOME,
+    OBJ_SHARED,
 } ObjKind;
 
 /* Flags */

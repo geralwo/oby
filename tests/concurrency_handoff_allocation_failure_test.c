@@ -49,6 +49,14 @@ int main(void) {
     assert(!concurrency_parameter_is_scoped(&frontend.sema, helper, 0));
     assert(concurrency_analyze(&frontend.sema, NULL, 0));
     assert(concurrency_parameter_is_scoped(&frontend.sema, helper, 0));
+    assert(concurrency_analyze(&frontend.sema, NULL, 0));
+    allocations = 0; refuse = 0;
+    effects = concurrency_scoped_parameter_effects(&frontend.sema, helper, 0);
+    refuse = SIZE_MAX;
+    assert(effects == CONCURRENCY_PARAMETER_UNKNOWN);
+    assert(concurrency_scoped_parameter_effects(&frontend.sema, helper, 0) == CONCURRENCY_PARAMETER_UNKNOWN);
+    assert(concurrency_analyze(&frontend.sema, NULL, 0));
+    assert(concurrency_scoped_parameter_effects(&frontend.sema, helper, 0) == CONCURRENCY_PARAMETER_READ);
     frontend_free(&frontend);
     frontend_init(&frontend); frontend.natives = native_catalog();
     diag_set_capture(&frontend.diag, true);

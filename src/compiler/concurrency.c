@@ -159,8 +159,10 @@ static void scan(ASTNode *node, void *context) {
     if (node->kind == AST_CASE && node->sym) effect(analysis, CONCURRENCY_INDIRECT_CALL, node);
     if (node->kind == AST_CALL) {
         ASTNode *callee = node->as.call.callee;
-        if (node->sema.builtin >= BUILTIN_THREAD_SPAWN && node->sema.builtin <= BUILTIN_THREAD_OUTCOME_VALUE)
+        if (node->sema.resource_entry ||
+            (node->sema.builtin >= BUILTIN_THREAD_SPAWN && node->sema.builtin <= BUILTIN_THREAD_OUTCOME_VALUE))
             effect(analysis, CONCURRENCY_UNKNOWN, node);
+        else if (node->sema.builtin == BUILTIN_SHARED_WITH_LOCK) effect(analysis, CONCURRENCY_BLOCKING, node);
         else if (node->sema.builtin == BUILTIN_REFERENCE || node->sema.builtin == BUILTIN_FREE ||
             node->sema.builtin == BUILTIN_MALLOC_STRING) effect(analysis, CONCURRENCY_REFERENCE_MEMORY, node);
         else if (node->sema.builtin == BUILTIN_NONE &&
@@ -289,7 +291,8 @@ bool concurrency_require_callable(Sema *sema, ASTNode *callable, uint32_t forbid
         blocked & CONCURRENCY_BORROWED_CAPTURE ? "a borrowed callable capture" :
         blocked & CONCURRENCY_OWNERSHIP_REVIEW ? "an owned capture requiring alias/transfer proof" :
         blocked & CONCURRENCY_REFERENCE_MEMORY ? "reference memory requiring scoped-borrow proof" :
-        blocked & CONCURRENCY_MAIN_THREAD ? "a main-thread-only native call" : "an unknown concurrency effect";
+        blocked & CONCURRENCY_MAIN_THREAD ? "a main-thread-only native call" :
+        blocked & CONCURRENCY_BLOCKING ? "a blocking synchronization operation" : "an unknown concurrency effect";
     const char *old_file = sema->diag->file, *old_source = sema->diag->source;
     const char *origin_file = NULL;
     for (size_t i = 0; i < array_length(sema->programs); i++) {
@@ -309,6 +312,7 @@ bool concurrency_require_callable(Sema *sema, ASTNode *callable, uint32_t forbid
 }
 
 static uint32_t transfer(const Type *type, const Type **path, size_t depth) {
+    if (type_is_shared(type)) return CONCURRENCY_TRANSFER_OWNED;
     if (type_is_thread_resource(type)) return CONCURRENCY_TRANSFER_UNKNOWN;
     if (!type || type->kind == TYPE_UNKNOWN || type->is_template || depth >= 128) return CONCURRENCY_TRANSFER_UNKNOWN;
     if (type->referent || type->kind == TYPE_REFERENCE) return CONCURRENCY_TRANSFER_BORROWED;
@@ -356,14 +360,47 @@ static void thread_boundaries(ASTNode *node, void *context) {
             if (array_push(proof->boundaries, &value) != 0) proof->failed = true;
         }
     }
+    if (node->kind == AST_CALL && !node->sema.resource_entry &&
+        node->sema.builtin >= BUILTIN_SHARED_NEW && node->sema.builtin <= BUILTIN_SHARED_WITH_LOCK) {
+        Symbol *target = node->as.call.callee->sym;
+        if (!target || target->concurrency_mutated || target->address_taken) {
+            diag_error(proof->sema->diag, node->token, "Shared operations require a stable checked method");
+            proof->sema->had_error = true;
+        }
+        if (node->sema.builtin == BUILTIN_SHARED_NEW) {
+            ConcurrencyTransfer value = {*(ASTNode **)array_get(node->as.call.args, 0), node->as.call.callee->type->params[0]};
+            if (array_push(proof->boundaries, &value) != 0) proof->failed = true;
+        } else if (node->sema.builtin == BUILTIN_SHARED_WITH_LOCK) {
+            ASTNode *callback = *(ASTNode **)array_get(node->as.call.args, 1);
+            uint32_t shape = concurrency_transfer_requirements(callback->type->ret);
+            ASTNode *implementation = concurrency_callable_implementation(proof->sema, callback);
+            if (!implementation || type_param_moves(callback->type, 0) ||
+                (concurrency_callable_effects(proof->sema, callback) & ~CONCURRENCY_REFERENCE_MEMORY) ||
+                (concurrency_scoped_parameter_effects(proof->sema, callback, 0) &
+                    ~(CONCURRENCY_PARAMETER_READ | CONCURRENCY_PARAMETER_WRITE_INLINE)) ||
+                (shape != CONCURRENCY_TRANSFER_INLINE && shape != CONCURRENCY_TRANSFER_OWNED)) {
+                diag_error(proof->sema->diag, callback->token,
+                    "with_lock requires a verified scoped callback; protected aliases cannot escape and unrelated references are forbidden");
+                proof->sema->had_error = true;
+            }
+        }
+    }
     ast_for_each_child(node, context, thread_boundaries);
 }
 static void thread_regions(ASTNode *node, void *context) {
     Sema *sema = context;
     if (!node || node->sema.thread_epoch == sema->concurrency_epoch) return;
     node->sema.thread_epoch = sema->concurrency_epoch;
-    if ((node->kind == AST_TABLE_LITERAL || node->sema.manual_alloc) && type_is_thread_resource(node->type) && node != node->type->inst_body) {
-        diag_error(sema->diag, node->token, "Thread handles/outcomes can only be created by Thread::spawn or join_result"); sema->had_error = true;
+    if ((node->kind == AST_TABLE_LITERAL || node->sema.manual_alloc) && type_is_runtime_resource(node->type) && node != node->type->inst_body) {
+        diag_error(sema->diag, node->token, type_is_shared(node->type) ?
+            "Shared handles can only be created by their checked constructor or clone" :
+            "Thread handles/outcomes can only be created by Thread::spawn or join_result"); sema->had_error = true;
+    }
+    if ((node->kind == AST_PATH || node->kind == AST_MEMBER_ACCESS) && node->sym &&
+        type_is_shared(node->sym->declaring_type) && !strcmp(node->sym->name, "new") &&
+        !node->sema.resource_call_target) {
+        diag_error(sema->diag, node->token, "Shared ownership adoption requires a direct checked constructor call");
+        sema->had_error = true;
     }
     if (node->kind == AST_PROGRAM || (node->kind == AST_FUNC_LITERAL && node->sema.concurrency_checked)) {
         ThreadProof proof = {.sema = sema, .boundaries = array_new(sizeof(ConcurrencyTransfer))};
@@ -384,8 +421,9 @@ bool concurrency_check_threads(Sema *sema) {
     }
     for (size_t i = 0; i < array_length(sema->types.all); i++) {
         Type *type = *(Type **)array_get(sema->types.all, i);
-        if (type_is_thread_resource(type->super_type)) {
+        if (type_is_runtime_resource(type->super_type)) {
             diag_error(sema->diag, type->use_tok.length ? type->use_tok : type->decl_tok,
+                type_is_shared(type->super_type) ? "cannot inherit the opaque Shared handle type" :
                 "cannot inherit the opaque Thread handle/outcome type"); sema->had_error = true;
         }
         if (!type->is_template) thread_regions(type->inst_body, sema);

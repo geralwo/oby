@@ -268,6 +268,34 @@ reviving old moved bindings. The proof requires the checked concrete method and
 rejects mutation/address exposure, indirect/bound aliases and ordinary factories;
 live aliases to the returned graph still block publication.
 
-Shared handles, cancellation tokens and native lifetime/affinity reviews remain
+Cancellation tokens and native lifetime/affinity reviews remain
 later steps. The private handoff VM entry in `worker_internal.h` is for
 the committed task implementation, not a bypass for host/source proof obligations.
+
+## Scoped Shared callbacks
+
+Shared adoption reuses the source handoff proof and runtime graph validation.
+Distinct Shared wrappers are owned graph leaves: they may reference the same
+control, while reusing one wrapper twice in a published graph remains invalid.
+Clones and checked callback results establish independent ownership roots.
+
+`concurrency_scoped_parameter_effects` supplements the ordinary parameter loan
+summary. It checks every reference operation, including transitive helper calls,
+against the protected parameter's origin. Ordinary handoff summaries still only
+describe the selected parameter; unrelated references must not be discharged by
+those weaker facts. Both caches are per-analysis-generation and fail closed on
+allocation/recursion failures. Scoped callbacks reject retaining/returning the
+loan, consuming it, structural graph mutation and unrelated reference operations.
+Result type shapes also reject embedded references or unverified callable graphs.
+
+Format 28 stores scoped summaries and each explicit reference parameter's
+referent size, transfer shape, destructor and direct/indirect representation.
+The loader checks these records before use. `vm_call_scoped` is private to the
+resource implementation: it validates the callback and exact protected layout,
+preserves worker isolation, enters synchronously on the owning VM, and unwinds
+before returning to the lock owner. Workers may retain verified reference-using
+callback/helper code as dependencies; their entry function still must prove all
+reference accesses are discharged by a scoped boundary. Blocking synchronization
+is a separate transitive effect, admitted for workers and rejected in this
+single-lock callback profile. Inline captures are copied; managed captures remain
+unverified for scoped callbacks.

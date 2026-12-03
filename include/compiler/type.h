@@ -178,6 +178,7 @@ struct Type {
     bool is_template;
     bool thread_handle; /* trusted prelude Thread template */
     bool thread_outcome; /* trusted prelude ThreadOutcome template */
+    bool shared_handle; /* trusted prelude Shared template */
     bool has_type_pack; /* template's last type parameter binds a pack */
     bool is_type_pack; /* compile-time-only ordered types in params/param_count */
     Token decl_tok;     /* the declaration's name token, for tooling; zeroed = unknown */
@@ -264,6 +265,8 @@ bool type_is_unsigned(const Type *t);
 bool type_is_tagged(const Type *t);
 bool type_is_thread(const Type *type);
 bool type_is_thread_outcome(const Type *type);
+bool type_is_shared(const Type *type);
+bool type_is_runtime_resource(const Type *type);
 bool type_is_thread_resource(const Type *type);
 
 /* Scopes. */

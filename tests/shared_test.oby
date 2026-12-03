@@ -1,0 +1,41 @@
+Counter := type { value := 0 }
+type CounterAccess = (ref<Counter>) -> int
+
+increment := (ref<Counter> counter) -> int {
+    counter.value += 1
+    return counter.value
+}
+count_work := (Shared<Counter> counter, int amount) -> int {
+    completed := 0
+    for (i := 0; i < amount; i += 1) { completed = counter.with_lock(increment) }
+    return completed
+}
+read_count := (ref<Counter> counter) -> int { return counter.value }
+copy_count := (ref<Counter> counter) -> int[] { return [counter.value + 0] }
+describe := (ref<Counter> counter) -> String { return "count ${counter.value}" }
+reset := (ref<Counter> counter) { counter.value = 0 }
+
+run := () {
+    Counter data = {}
+    counter := Shared<Counter>(move data)
+    CounterAccess operation = increment
+    assert(counter.with_lock(operation) == 1)
+    first := Thread::spawn(counter.clone(), 100, count_work)
+    second := Thread::spawn(counter.clone(), 100, count_work)
+    a := first.join()
+    b := second.join()
+    assert(a > 0 and b > 0)
+    assert(counter.with_lock(read_count) == 201)
+    copy := counter.with_lock(copy_count)
+    text := counter.with_lock(describe)
+    counter.with_lock(reset)
+    assert(counter.with_lock(read_count) == 0)
+    assert(copy[0] == 201)
+    assert(text == "count 201")
+    extra := 7
+    assert(counter.with_lock((ref<Counter> data) -> int { return data.value + extra }) == 7)
+    scalar := Shared<int>(42)
+    assert(scalar.with_lock((ref<int> value) -> int { return value + 1 }) == 43)
+}
+run()
+print("shared ok\n")

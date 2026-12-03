@@ -14,7 +14,8 @@ enum {
     CONCURRENCY_REFERENCE_MEMORY = 1u << 6,
     CONCURRENCY_MAIN_THREAD = 1u << 7,
     CONCURRENCY_UNKNOWN = 1u << 8,
-    CONCURRENCY_ALL_EFFECTS = (1u << 9) - 1
+    CONCURRENCY_BLOCKING = 1u << 9,
+    CONCURRENCY_ALL_EFFECTS = (1u << 10) - 1
 };
 /* Type-shape requirements, NOT evidence that a particular value is exclusive.
    INLINE (zero) carries no managed ownership/reference/callable requirements. */

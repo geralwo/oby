@@ -11,7 +11,7 @@ typedef struct {
     Array *aliases;
     uint32_t effects;
     size_t reads;
-    bool changed, failed;
+    bool changed, failed, strict;
 } Loans;
 
 static bool alias(Loans *loans, Symbol *symbol) {
@@ -44,6 +44,7 @@ static bool lender(Loans *loans, ASTNode *node) {
     }
 }
 static bool expression(Loans *, ASTNode *);
+static uint32_t parameter_effects(Sema *, ASTNode *, size_t, bool);
 const Type *concurrency_argument_storage(const Sema *sema, ASTNode *call, size_t index) {
     if (!call || call->kind != AST_CALL || index >= array_length(call->as.call.args)) return NULL;
     Type *signature = call->as.call.callee->type;
@@ -58,7 +59,10 @@ static bool stored(Loans *loans, ASTNode *node, const Type *type) {
     bool result = expression(loans, node);
     uint32_t shape = concurrency_transfer_requirements(type);
     if (!shape) return false;
-    return result || ((!type || (shape & CONCURRENCY_TRANSFER_BORROWED)) && lender(loans, node));
+    bool related = result || ((!type || (shape & CONCURRENCY_TRANSFER_BORROWED)) && lender(loans, node));
+    if (node && loans->strict && (shape & CONCURRENCY_TRANSFER_BORROWED) && !related)
+        loans->effects |= CONCURRENCY_PARAMETER_UNKNOWN;
+    return related;
 }
 static void expression_child(ASTNode *node, void *context) { (void)expression(context, node); }
 static const Type *field_type(ASTNode *table, ASTNode *field) {
@@ -71,7 +75,7 @@ static const Type *field_type(ASTNode *table, ASTNode *field) {
     Symbol *member = name && table->type && table->type->members ? scope_lookup_local(table->type->members, name) : NULL;
     return member ? member->type : NULL;
 }
-static bool expression(Loans *loans, ASTNode *node) {
+static bool expression_raw(Loans *loans, ASTNode *node) {
     if (!node || loans->failed) return false;
     switch (node->kind) {
     case AST_PATH: case AST_MEMBER_ACCESS: case AST_INDEX:
@@ -95,7 +99,7 @@ static bool expression(Loans *loans, ASTNode *node) {
                 loans->effects |= CONCURRENCY_PARAMETER_RETAIN;
         return false;
     case AST_CALL: {
-        bool receiver = expression(loans, node->as.call.callee), result = false;
+        bool receiver = expression(loans, node->as.call.callee), result = false, supplied = receiver;
         ASTNode *target = concurrency_callable_implementation(loans->sema, node->as.call.callee);
         if (receiver && !target && node->sema.builtin == BUILTIN_NONE) loans->effects |= CONCURRENCY_PARAMETER_UNKNOWN;
         bool array_operation = node->sema.builtin >= BUILTIN_ARRAY_PUSH && node->sema.builtin <= BUILTIN_ARRAY_SWAP;
@@ -110,16 +114,21 @@ static bool expression(Loans *loans, ASTNode *node) {
             ASTNode *argument = *(ASTNode **)array_get(node->as.call.args, i);
             const Type *type = concurrency_argument_storage(loans->sema, node, i);
             bool related = stored(loans, argument, type);
+            supplied |= related;
             if (node->sema.builtin == BUILTIN_REFERENCE) { result |= lender(loans, argument); continue; }
             if (!related) continue;
             if (array_operation) loans->effects |= CONCURRENCY_PARAMETER_RETAIN;
             else if (node->sema.builtin == BUILTIN_FREE) loans->effects |= CONCURRENCY_PARAMETER_CONSUME;
             else {
-                uint32_t effects = concurrency_parameter_effects(loans->sema, node->as.call.callee, i);
+                uint32_t effects = parameter_effects(loans->sema, node->as.call.callee, i, loans->strict);
                 loans->effects |= effects & ~CONCURRENCY_PARAMETER_RETURN_ALIAS;
                 if (effects & (CONCURRENCY_PARAMETER_RETURN_ALIAS | CONCURRENCY_PARAMETER_UNKNOWN)) result = true;
             }
         }
+        if (loans->strict && !supplied &&
+            (concurrency_callable_body_effects(loans->sema, node->as.call.callee) & CONCURRENCY_REFERENCE_MEMORY) &&
+            node->sema.builtin == BUILTIN_NONE)
+            loans->effects |= CONCURRENCY_PARAMETER_UNKNOWN;
         return result && concurrency_transfer_requirements(node->type);
     }
     case AST_CONDITIONAL_EXPR: {
@@ -154,6 +163,13 @@ static bool expression(Loans *loans, ASTNode *node) {
         return borrowed && (lender(loans, node) || loans->reads != before);
     }
     }
+}
+static bool expression(Loans *loans, ASTNode *node) {
+    bool related = expression_raw(loans, node);
+    if (node && loans->strict &&
+        (concurrency_transfer_requirements(node->type) & CONCURRENCY_TRANSFER_BORROWED) && !related)
+        loans->effects |= CONCURRENCY_PARAMETER_UNKNOWN;
+    return related;
 }
 static void statement(Loans *, ASTNode *);
 static void statement_child(ASTNode *node, void *context) { statement(context, node); }
@@ -204,27 +220,28 @@ static void statement(Loans *loans, ASTNode *node) {
     default: expression(loans, node); return;
     }
 }
-uint32_t concurrency_parameter_effects(Sema *sema, ASTNode *callable, size_t index) {
+static uint32_t parameter_effects(Sema *sema, ASTNode *callable, size_t index, bool strict) {
     ASTNode *function = concurrency_callable_implementation(sema, callable);
     if (!function || index >= function->type->param_count || index >= array_length(function->as.func.params) ||
         sema->concurrency_parameter_depth >= 128) return CONCURRENCY_PARAMETER_UNKNOWN;
     if (function->sema.concurrency_parameter_epoch != sema->concurrency_epoch) {
         size_t count = function->type->param_count;
-        if (count > SIZE_MAX / sizeof(uint32_t)) return CONCURRENCY_PARAMETER_UNKNOWN;
-        uint32_t *effects = arena_alloc(sema->arena, count * sizeof *effects);
+        if (count > SIZE_MAX / (2 * sizeof(uint32_t))) return CONCURRENCY_PARAMETER_UNKNOWN;
+        uint32_t *effects = arena_alloc(sema->arena, 2 * count * sizeof *effects);
         if (!effects) return CONCURRENCY_PARAMETER_UNKNOWN;
-        memset(effects, 0, count * sizeof *effects);
+        memset(effects, 0, 2 * count * sizeof *effects);
         function->sema.concurrency_parameters = effects;
+        function->sema.concurrency_scoped_parameters = effects + count;
         function->sema.concurrency_parameter_epoch = sema->concurrency_epoch;
     }
-    uint32_t *cached = &function->sema.concurrency_parameters[index];
+    uint32_t *cached = &(strict ? function->sema.concurrency_scoped_parameters : function->sema.concurrency_parameters)[index];
     if (*cached & PARAMETER_COMPLETE) return *cached & ~(PARAMETER_COMPLETE | PARAMETER_CHECKING);
     if (*cached & PARAMETER_CHECKING) return CONCURRENCY_PARAMETER_UNKNOWN;
     *cached = PARAMETER_CHECKING;
     ASTNode *parameter = *(ASTNode **)array_get(function->as.func.params, index);
-    if (!concurrency_transfer_requirements(parameter->type)) { *cached = PARAMETER_COMPLETE; return 0; }
+    if (!strict && !concurrency_transfer_requirements(parameter->type)) { *cached = PARAMETER_COMPLETE; return 0; }
     Loans loans = {.sema = sema, .function = function, .parameter = parameter->sym,
-        .aliases = array_new(sizeof(ParameterAlias))};
+        .aliases = array_new(sizeof(ParameterAlias)), .strict = strict};
     if (!loans.aliases) loans.failed = true;
     if (type_param_moves(function->type, index)) loans.effects |= CONCURRENCY_PARAMETER_CONSUME;
     sema->concurrency_parameter_depth++;
@@ -236,6 +253,12 @@ uint32_t concurrency_parameter_effects(Sema *sema, ASTNode *callable, size_t ind
     array_destroy(loans.aliases);
     *cached = PARAMETER_COMPLETE | (loans.failed ? CONCURRENCY_PARAMETER_UNKNOWN : loans.effects);
     return *cached & ~PARAMETER_COMPLETE;
+}
+uint32_t concurrency_parameter_effects(Sema *sema, ASTNode *callable, size_t index) {
+    return parameter_effects(sema, callable, index, false);
+}
+uint32_t concurrency_scoped_parameter_effects(Sema *sema, ASTNode *callable, size_t index) {
+    return parameter_effects(sema, callable, index, true);
 }
 bool concurrency_parameter_is_scoped(Sema *sema, ASTNode *callable, size_t index) {
     uint32_t effects = concurrency_parameter_effects(sema, callable, index);

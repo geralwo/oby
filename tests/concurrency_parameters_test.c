@@ -30,6 +30,30 @@ static void check(const char *source, size_t index, uint32_t required, bool scop
     assert(concurrency_parameter_effects(&frontend.sema, function, 9999) == CONCURRENCY_PARAMETER_UNKNOWN);
     frontend_free(&frontend);
 }
+static void check_protected(const char *source, uint32_t required, uint32_t forbidden) {
+    Frontend frontend;
+    frontend_init(&frontend); frontend.natives = native_catalog();
+    diag_set_capture(&frontend.diag, true);
+    if (!frontend_run(&frontend, "protected.oby", strdup(source))) {
+        fprintf(stderr, "invalid protected fixture:\n%s", source);
+        for (size_t i = 0; i < array_length(frontend.diag.entries); i++)
+            fprintf(stderr, "%s\n", ((DiagEntry *)array_get(frontend.diag.entries, i))->message);
+        abort();
+    }
+    ASTNode *function = scope_lookup(frontend.sema.global, "inspect")->decl->as.assign.value;
+    for (int generation = 0; generation < 2; generation++) {
+        uint32_t actual = concurrency_scoped_parameter_effects(&frontend.sema, function, 0);
+        if ((actual & required) != required || (actual & forbidden)) {
+            fprintf(stderr, "protected flags %u require %u forbid %u\n%s", actual, required, forbidden, source);
+            abort();
+        }
+        assert(concurrency_scoped_parameter_effects(&frontend.sema, function, 0) == actual);
+        /* A stricter callback query must not poison ordinary handoff facts. */
+        (void)concurrency_parameter_effects(&frontend.sema, function, 0);
+        assert(concurrency_analyze(&frontend.sema, NULL, 0));
+    }
+    frontend_free(&frontend);
+}
 int main(void) {
     assert(native_add("parameter_keep", unused, "(ref<int>) -> void"));
     check("inspect := (int[] values) -> int { return values.length }", 0, CONCURRENCY_PARAMETER_READ, true);
@@ -50,6 +74,26 @@ int main(void) {
     check("inspect := (int[] values) -> String { return \"length ${values.length}\" }", 0, CONCURRENCY_PARAMETER_READ, true);
     check("ref<int[]> saved = null\ninspect := (int[] values, int[] other, int n) { alias := other; for (i := 0; i < n; i += 1) { $saved = alias; alias = values } }", 0, CONCURRENCY_PARAMETER_RETAIN, false);
     check("length := (int[] values) -> int { return values.length }\nother := length\ninspect := (int[] values) -> int { return $other(values) }", 0, CONCURRENCY_PARAMETER_READ, true);
+    uint32_t unsafe = CONCURRENCY_PARAMETER_RETAIN | CONCURRENCY_PARAMETER_RETURN_ALIAS |
+        CONCURRENCY_PARAMETER_CONSUME | CONCURRENCY_PARAMETER_UNKNOWN | CONCURRENCY_PARAMETER_WRITE_GRAPH;
+    check_protected("inspect := (ref<int> value) -> int { value += 1; return value }",
+        CONCURRENCY_PARAMETER_WRITE_INLINE, unsafe);
+    check_protected("Box := type { count := 0 }\ninspect := (ref<Box> box) -> int { box.count += 1; return box.count }",
+        CONCURRENCY_PARAMETER_WRITE_INLINE, unsafe);
+    check_protected("inspect := (ref<int[]> values) -> String { return \"length ${values.length}\" }",
+        CONCURRENCY_PARAMETER_READ, unsafe);
+    check_protected("read := (ref<int> value) -> int { return value }\ninspect := (ref<int[]> values) -> int { return read(values[0]) }",
+        CONCURRENCY_PARAMETER_READ, unsafe);
+    check_protected("inspect := (ref<int[]> values) -> ref<int> { return values[0] }",
+        CONCURRENCY_PARAMETER_RETURN_ALIAS, 0);
+    check_protected("Holder := type { ref<int> slot = null }\ninspect := (ref<int[]> values) -> Holder { Holder holder = { slot = values[0] }; return move holder }",
+        CONCURRENCY_PARAMETER_RETAIN, 0);
+    check_protected("ref<int> other = null\ninspect := (ref<int> value) -> int { return $other + value }",
+        CONCURRENCY_PARAMETER_UNKNOWN, 0);
+    check_protected("ref<int> other = null\nhelper := (ref<int> value) -> int { return $other + value }\ninspect := (ref<int> value) -> int { return helper(value) }",
+        CONCURRENCY_PARAMETER_UNKNOWN, 0);
+    check_protected("ref<int> other = null\nhelper := () -> int { return $other }\ninspect := (ref<int> value) -> int { return helper() + value }",
+        CONCURRENCY_PARAMETER_UNKNOWN, 0);
     puts("parameter contracts prove scoped reads/inline writes and propagate retention, returned loans, graph writes and unknown calls");
     return 0;
 }
