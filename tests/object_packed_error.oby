@@ -9,4 +9,4 @@ vec2i v = vec2i(1, 2)
 object p = v
 
 // An enum is packed underneath, so it is not a tagged value either.
-object e = Input::Key::UP
+object e = io::Open::READ

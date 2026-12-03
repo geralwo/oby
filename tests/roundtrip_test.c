@@ -188,7 +188,6 @@ static const char *const sources[] = {
     "src/prelude/Time.oby",
     "src/prelude/Socket.oby",
     "src/prelude/Terminal.oby",
-    "src/prelude/Input.oby",
     /* Tests: syntax the prelude does not use. */
     "tests/parser_coverage_test.oby",
     "tests/packed_test.oby",

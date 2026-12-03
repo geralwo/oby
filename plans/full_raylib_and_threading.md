@@ -59,7 +59,7 @@ additional C ABI support, and full raylib generation remain pending.
   overlapping native arguments/results, matching VM dispatch. Separate frontend
   and VM archives build successfully.
 - Input read-ahead requires separate resource-aware handling, implemented in
-  the next milestone. Terminal and SDK contracts remain open.
+  the next milestone. Terminal and SDK contracts are addressed below.
 
 ### Progress: descriptor input buffering
 
@@ -84,24 +84,17 @@ additional C ABI support, and full raylib generation remain pending.
   with leak detection and TSan pass the new concurrency/allocation tests and
   existing runtime foundation tests. Separate frontend and VM archives build.
 - Host contracts and limits are in `docs/runtime-contexts.md`: descriptor
-  lifetimes/aliases, raw host I/O, terminal decoding, multi-call transactions,
+  lifetimes/aliases, raw host I/O, multi-call transactions,
   caller-owned buffers, and cancellation still need caller coordination or later
-  language-level checks. Terminal/input decoder and SDK/device contracts remain
-  the next audit steps; language Thread/Shared APIs remain pending.
+  language-level checks. Terminal and SDK/device contracts are addressed below;
+  language Thread/Shared APIs remain pending.
 
-### Progress: terminal/input and SDK ownership contracts
+### Progress: terminal and SDK ownership contracts
 
 - Terminal modes remain process-device state, with serialized mode changes,
   saved termios state, and explicit/exit-time restoration. Application code owns
   session lifetime and multi-call mode/output sequences; VMs do not receive
   independent terminal devices.
-- Serialized decoder polling/waiting, queries, owned text snapshot creation, and
-  shutdown. Shutdown now clears keys, modifiers, mouse state, partial sequences,
-  and text storage. An application event loop owns poll/query transactions;
-  per-call exclusion does not preserve a batch across another poll. Blocking
-  waits must finish before shutdown or stdin replacement.
-- Decoder reads now consume stdin's descriptor read-ahead and hold the fd lock
-  across poll/read, avoiding a readiness/read race with another native reader.
 - SDK instances reject concurrent or recursive export invocation before entering
   adapter code. Independent instances can overlap. Copied package errors belong
   to the caller's runtime context, avoiding cross-thread error-buffer overwrites.
@@ -112,15 +105,29 @@ additional C ABI support, and full raylib generation remain pending.
   scratch. Direct ABI declarations do not establish C function thread safety.
 - Full suite: **366 passed, 0 failed**. Focused ASan/UBSan with leak detection
   and TSan pass the new tests and existing runtime foundation tests. An isolated
-  PTY verifies actual termios restoration during concurrent mode changes. Input
-  tests cover buffered stdin, key/modifier/mouse decoding, concurrent polling,
-  snapshots and shutdown. SDK tests cover active-call and recursive rejection,
+  PTY verifies actual termios restoration during concurrent mode changes. SDK
+  tests cover active-call and recursive rejection,
   independent-instance overlap, sequential migration, and copied error isolation.
   Separate frontend and VM archives build successfully.
 - Contracts are recorded in `docs/runtime-contexts.md`, `docs/native-sdk.md`,
   `docs/native-packages.md`, and the corresponding public headers. Next is
   checked transfer/borrow/effect metadata and language concurrency boundaries;
   Thread/Shared, C callbacks/varargs, and full raylib generation remain pending.
+
+### Progress: removed deprecated Input
+
+- Per the user's correction, removed the deprecated Input class, its native
+  decoder/registration/cleanup, decoder-only stdin helper, tests, and current
+  documentation. Removed Terminal::SelectBox and the dependent legacy snake/2048
+  examples rather than retaining compatibility code; these can be rebuilt in Oby.
+- Terminal mode controls, descriptor I/O/read-ahead synchronization, and SDK
+  instance guards remain independent and supported. The isolated PTY concurrency
+  test now covers terminal behavior alone. Historical decoder hardening was
+  superseded by this removal; it is not a remaining threading prerequisite.
+- Validation: **364 passed, 0 failed** after dropping the obsolete class and
+  decoder tests. Remaining runtime/terminal/SDK tests pass focused ASan/UBSan
+  with leak detection and TSan. Frontend and VM archives build, and a standalone
+  script can define and construct its own Input type without a prelude collision.
 
 ### Progress: baseline and API inventory
 

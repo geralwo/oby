@@ -8,7 +8,6 @@
 #include "native/strings.h"
 #include "native/memory.h"
 #include "native/terminal.h"
-#include "native/input.h"
 #include "native/random.h"
 #include "native/time.h"
 #include "core/numbers.h"
@@ -154,7 +153,6 @@ static void register_standard(void) {
     strings_register_natives();
     memory_register_natives();
     terminal_register_natives();
-    input_register_natives();
     random_register_natives();
     time_register_natives();
 }

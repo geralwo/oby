@@ -32,7 +32,7 @@ therefore cannot accidentally touch a script's globals; prelude temporaries are
 declared with `:=` for clarity and lexical shadowing.
 
 **Layout.** The directory is flat, one file per unit. A file that defines a
-PascalCase namespace or type is named after it (`Terminal.oby`, `Input.oby`,
+PascalCase namespace or type is named after it (`Terminal.oby`,
 `File.oby`, `String.oby`); lowercase files hold lowercase definitions or loose
 top-level functions (`core.oby`, `io.oby`, `vec.oby`, `math.oby`).
 
@@ -49,7 +49,7 @@ for the complete API and byte/ASCII semantics.
 
 **Conventions.** Built-in primitives and packed types are lowercase (`int`,
 `byte`, `float`, `vec2i`); object types and namespaces are PascalCase (`File`,
-`Terminal`, `Input`). `io` is the one lowercase namespace — kept because
+`Terminal`, `String`). `io` is the one lowercase namespace — kept because
 `io::write` reads well and appears everywhere. A few conveniences live at top
 level rather than behind a namespace: `print`, `args`, `rand`, `read_file`,
 `write_file`.
@@ -130,7 +130,7 @@ forces it; `io::write` stays a raw `write(2)`.
 ### `io.oby`
 
 The file layer: descriptors, buffered readers, and the filesystem. `io` is a
-type holding the natives as statics — a namespace, like `Terminal` and `Input`,
+type holding the natives as statics — a namespace, like `Terminal`,
 so the name cannot be rebound to an object without those members. It is the one
 lowercase namespace.
 
@@ -363,7 +363,7 @@ The standard descriptors live on `io` (`io::stdin`, `io::stdout`,
 | Definition | Meaning |
 |------------|---------|
 | `Terminal::raw_mode(int on)` | keys arrive immediately and without echo |
-| `Terminal::mouse_mode(int on)` | SGR mouse reporting on/off (events on `Input`) |
+| `Terminal::mouse_mode(int on)` | SGR mouse reporting on/off (read/decode through descriptor I/O) |
 | `Terminal::alt_screen(int on)` | the alternate screen buffer — a full-screen game's own screen |
 | `Terminal::no_wrap(int on)` | line wrap off/on; a redraw that writes the bottom-right cell would otherwise scroll |
 | `Terminal::restore()` | undo all modes; also runs at exit |
@@ -502,66 +502,6 @@ allocations or extracted values.
 `foreach(f)` snapshots the element count and passes access aliases. The
 programmer must not invalidate an element while a callback still uses it.
 There is no runtime element-borrow guard.
-
-### `Input.oby`
-
-Input is a polled key set plus ordered text and mouse state, not an event
-stream. `Input::poll` is the frame tick: it drains everything the terminal has
-buffered and starts a new batch; every query answers about that batch.
-
-```
-Input::poll()                            // drain pending input; 1 if anything arrived
-Input::is_key_pressed(Input::Key::UP)    // did it arrive since the last poll?
-Input::wait(1000)                        // the same, but block first (ms; <0 waits forever)
-Input::text()                            // bytes typed since poll, in order; null if none
-Input::mods(Input::Key::Q)               // modifier bits it arrived with
-```
-
-`Input::Key` is an enum of key codes: ASCII for printable keys (`A` = 97,
-`ENTER` = 13, `ESCAPE` = 27), `256+` for the special ones (`UP` = 256 …
-`F12` = 277). Escape sequences are decoded by the native, so the script never
-sees them; letters match either case. Ctrl+letter and Shift+letter fold to the
-letter plus a bit in `Input::Mod` (`SHIFT`/`CTRL`/`ALT`), so modifiers are
-queryable:
-
-```
-if Input::is_key_pressed(Input::Key::UP) and
-   (Input::mods(Input::Key::UP) & Input::Mod::CTRL) != 0 { ... }
-```
-
-`Input::text` is the one channel a key set cannot express: the printable bytes
-in arrival order, which is what typing and paste need. In canonical mode (no
-`raw_mode`), `poll` + `text()` reads a line with the terminal's own editing —
-the cheap prompt path that needs no editor. The state lives in the native — the
-script cannot see or corrupt it.
-
-A game loop polls once per frame:
-
-```
-Terminal::raw_mode(1)
-while alive {
-    Input::poll()
-    if Input::is_key_pressed(Input::Key.Q) { alive := 0 }
-    tick()
-    Time::sleep_ms(120)
-}
-Terminal::restore()
-```
-
-Mouse: `Terminal::mouse_mode(1)` turns SGR reporting on. Coordinates are
-0-based, matching `move_to`; `Input::Mouse` names the buttons.
-
-```
-Input::poll()
-if Input::mouse_clicked(Input::Mouse::LEFT) {
-    x := Input::mouse_x()
-    y := Input::mouse_y()
-}
-```
-
-`mouse_clicked`/`mouse_released` are edges since the last poll, `mouse_down` is
-the held state, `mouse_dragged` is motion while a button is held, and
-`mouse_wheel` is net ticks (+ is up).
 
 ### `Time.oby`
 
@@ -706,14 +646,6 @@ VM error. Compact/pretty serialization preserves binary64 precision.
 | `term_restore` | `() -> void` | `src/native/terminal.c` |
 | `io_print` | `(String s) -> void` | `src/native/io.c` |
 | `term_width`, `term_height` | `() -> int` | `src/native/terminal.c` |
-| `input_poll` | `() -> int` | `src/native/input.c` |
-| `input_wait` | `(int timeout_ms) -> int` | `src/native/input.c` |
-| `input_is_key_pressed` | `(int) -> int` | `src/native/input.c` |
-| `input_mods` | `(int) -> int` | `src/native/input.c` |
-| `input_text` | `() -> String` | `src/native/input.c` |
-| `input_mouse_x`, `input_mouse_y` | `() -> int` | `src/native/input.c` |
-| `input_mouse_clicked`, `input_mouse_released`, `input_mouse_down` | `(int button) -> int` | `src/native/input.c` |
-| `input_mouse_dragged`, `input_mouse_wheel` | `() -> int` | `src/native/input.c` |
 | `ob_rand` | `(int) -> int` | `src/native/random.c` |
 
 `str_concat` and the `str_buf_*` builder are not declared in the prelude: the

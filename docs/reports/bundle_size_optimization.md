@@ -30,7 +30,7 @@ When executing a precompiled bytecode image (`.image` payload), the runtime **on
 ### What Must Remain (The Core VM Runtime):
 * **Bytecode VM Execution:** `src/vm/vm.c`, `src/vm/image.c`, `src/vm/function.c`.
 * **Core Value Primitives:** `src/core/array.c`, `src/core/string.c`, `src/core/object.c`, `src/core/closure.c`, `src/core/numbers.c`, `src/core/os.c`, `src/core/bundle.c`.
-* **Standard Library Natives:** `src/native/io.c`, `src/native/terminal.c`, `src/native/input.c`, `src/native/time.c`, `src/native/strings.c`, `src/native/memory.c`, `src/native/random.c`, `src/native/net.c`, `src/native/json.c`.
+* **Standard Library Natives:** `src/native/io.c`, `src/native/terminal.c`, `src/native/time.c`, `src/native/strings.c`, `src/native/memory.c`, `src/native/random.c`, `src/native/net.c`, `src/native/json.c`.
 
 ---
 

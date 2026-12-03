@@ -84,7 +84,6 @@ The workload, from the prelude, examples and tests (research §3):
 
 | Workload | Shape | What dominates |
 |---|---|---|
-| Games (`examples/games/*`) | per-frame loop: `Input::poll`, key checks, `tick`, terminal draw | loop control, method/field access, native calls with small int args, array indexing, small objects, packed `vec2i` |
 | IO/scripts | strings, files, JSON, sockets | string building/allocation, `read_*` calls |
 | Startup | CLI run, bundles | compile once, image load, then the loop above |
 

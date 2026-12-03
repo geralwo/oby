@@ -75,10 +75,10 @@ Welcome to OBY — a compact, statically typed scripting language engineered for
 * Comments start with `//` and extend to the end of the line.
 
 ### 2.2 Naming Conventions
-* **Nominal Types & Namespaces:** PascalCase (`File`, `Terminal`, `Input`, `String`). *Exception: `io` is lowercase for brevity (`io::read`).*
+* **Nominal Types & Namespaces:** PascalCase (`File`, `Terminal`, `String`). *Exception: `io` is lowercase for brevity (`io::read`).*
 * **Primitive & Packed Types:** Lowercase (`int`, `uint`, `byte`, `float`, `vec2i`, `vec3`).
 * **Variables & Functions:** `snake_case` (`player_name`, `move_to`, `read_line`).
-* **Constants & Enum Members:** `SCREAMING_SNAKE_CASE` (`Input::Key::ESCAPE`, `io::Open::READ`).
+* **Constants & Enum Members:** `SCREAMING_SNAKE_CASE` (`Terminal::Color::RED`, `io::Open::READ`).
 
 ---
 
@@ -575,12 +575,6 @@ The prelude is automatically imported into every script (`core.oby`):
   * `Terminal::get_width()` / `Terminal::get_height()`
   * `Terminal::move_to(x, y)`, `Terminal::set_color(fg, bg)`
   * `Terminal::Color` enum (`RED`, `GREEN`, `BLUE`, etc.)
-* **`Input`:**
-  * `Input::poll()` / `Input::wait(ms)`
-  * `Input::is_key_pressed(Input::Key::SPACE)`
-  * `Input::mods(key)` (`Input::Mod::CTRL`, `SHIFT`, `ALT`)
-  * `Input::text() -> String` (typed characters in arrival order)
-  * `Input::mouse_x()`, `Input::mouse_y()`, `Input::mouse_clicked(btn)`
 * **`Time`:**
   * `Time::sleep_ms(ms)`
   * `Time::now_ms() -> int64` / `Time::now_us() -> int64` (monotonic clock)

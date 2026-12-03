@@ -97,8 +97,6 @@ Counts are per call; "transient" means freed before the native returns.
 | `json_parse` (`json.c:53`) | 1 for the whole document (vendor `json.h`) | one `free` in `json_free` |
 | `json_as_string`, `json_key_at`, `json_error` (`json.c:162`, `:105`, `:241`) | 1 each | a String per field/bool/number access |
 | `json_to_minified`, `json_to_pretty` (`json.c:206`, `:220`) | 2 transient (vendor text + String copy) | |
-| `input_text` (`input.c:380`) | 1 per call | game loops call it per frame |
-| `input_poll`/`input_wait` (`input.c:80`) | 0 amortized — `g_text` `realloc`s only while typing, then persists | |
 | `net_connect`, `net_listen`, `net_resolve` (`net.c:59`, `:90`, `:149`) | libc `getaddrinfo` heap; `net_resolve` +1 String | freeaddrinfo'd |
 | `term_*` (`terminal.c`), `time_*` (`time.c`), `ob_rand` (`random.c`), `os` helpers (`os.c`) | **0** | stack buffers only — the model to copy |
 | `native_init` (`native.c:24`) | 1 array + growth | once per process |
@@ -213,9 +211,6 @@ The builder is compiler-owned by construction: `str_buf_build` frees it, codegen
 **O9 — JSON field strings.**
 `json_as_string`/`json_key_at` allocate a String per access; a script walking a big document allocates one per field/value. With string views (language issue 06) these could be views into the document; until then, document the cost. (`src/native/json.c:105`, `:162`)
 
-**O10 — `input_text` per frame.**
-Returns a fresh String per call. A per-native reusable String (invalidated by the next `input_poll`, which the docs already imply for the batch) would remove the allocation from game frame loops. Needs a documented borrowing rule or a native-scratch string. (`src/native/input.c:380`)
-
 ### 5.3 Structural / scheduled
 
 **O11 — Frame-scoped temporaries pool — scheduled.**
@@ -295,7 +290,6 @@ src/native/io.c:386     read_line           malloc line buffer
 src/native/io.c:462     read_all            malloc read buffer
 src/native/io.c:475     read_all            realloc read buffer
 src/native/io.c:725     cwd                 malloc getcwd buffer
-src/native/input.c:83   text_push           realloc text buffer (persists)
 src/native/net.c:70/104/159  getaddrinfo    libc (freed via freeaddrinfo)
 src/native/json.c:59    json_parse_ex       vendor: whole document
 src/native/json.c:212/229 json_write_*      vendor: text buffer
@@ -303,6 +297,6 @@ src/core/bundle.c:66    bundle_read_payload malloc payload (startup)
 src/vm/image.c:108/118/281/292/351/352/382/384/392  image load (startup)
 ```
 
-Indirect allocation (through constructors): `OP_NEWOBJ`, `OP_NEWARRAY`, `OP_CLOSURE`, `OP_APPEND`/`INSERT`/`REPEAT` growth, `io_read_dir`, `io_args`, `io_read_bytes` (`new_bytes_value`), `str_slice`, `str_from_bytes`, `to_str`, all `*_to_str`, `str_concat`, `str_buf_build`, `input_text`, `net_resolve`, `json_as_string`/`json_key_at`/`json_error`.
+Indirect allocation (through constructors): `OP_NEWOBJ`, `OP_NEWARRAY`, `OP_CLOSURE`, `OP_APPEND`/`INSERT`/`REPEAT` growth, `io_read_dir`, `io_args`, `io_read_bytes` (`new_bytes_value`), `str_slice`, `str_from_bytes`, `to_str`, all `*_to_str`, `str_concat`, `str_buf_build`, `net_resolve`, `json_as_string`/`json_key_at`/`json_error`.
 
 Out of scope, listed for boundary clarity — frontend/compiler/LSP: `src/core/arena.c` (all), `src/compiler/*` (parser/sema/codegen working arrays, diagnostics), `src/lsp/*`, `src/util.c:read_file`, `src/main.c` (bundle build/CLI), `src/vm/function.c` (`function_emit`, `function_add_const` — compile/bundle time), `src/vm/image.c:image_write`.

@@ -66,7 +66,6 @@ The workload profile, from the prelude, examples and tests:
 
 | Workload | Shape | What dominates |
 |---|---|---|
-| Games (`examples/games/*`) | per-frame loop: `Input::poll`, key checks, `tick`, terminal draw | **loop control**, **method/field access**, **native calls with small int args**, array indexing, small objects |
 | Games (state) | arrays and packed types (`vec2i`, `Point`) | `GETINDEX`/`SETINDEX`, packed copies, arithmetic |
 | IO/scripts | strings, files, JSON, sockets | string building/allocation (the heap audit), `read_*` calls |
 | Startups | CLI run, bundles | compile once; image load; then the loop above |

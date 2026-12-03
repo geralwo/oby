@@ -31,8 +31,7 @@
  * `src/native/io.c` (so a cell costs a memcpy, not a syscall) — except
  * `term_restore`, which flushes before the program exits.
  *
- * Input decoding lives in `src/native/input.c`; the clock lives in
- * `src/native/time.c`.
+ * The clock lives in `src/native/time.c`.
  */
 
 static struct termios g_saved;

@@ -4,7 +4,6 @@
 #include <unistd.h>
 #include <errno.h>
 #include <pthread.h>
-#include <poll.h>
 #include <fcntl.h>
 #include <dirent.h>
 #include <sys/stat.h>
@@ -287,24 +286,6 @@ static size_t read_serve_buffered(int fd, void *buf, size_t count) {
     memcpy(buf, rb->buf + rb->pos, take);
     rb->pos += take;
     return take;
-}
-
-/* The terminal decoder participates in stdin's buffered stream. Keep readiness
-   checking and read under one descriptor lock so another native reader cannot
-   consume the readiness event between poll and read. */
-ssize_t io_stdin_read(void *buf, size_t count, int timeout_ms) {
-    if (!count) return 0;
-    ReadBuf *rb = readbuf_acquire(STDIN_FILENO);
-    if (!rb) { io_fail_i32(); return -1; }
-    ssize_t got = (ssize_t)read_serve_buffered(STDIN_FILENO, buf, count);
-    if (!got) {
-        struct pollfd descriptor = {STDIN_FILENO, POLLIN, 0};
-        int ready = poll(&descriptor, 1, timeout_ms);
-        got = ready > 0 ? read(STDIN_FILENO, buf, count) : ready;
-    }
-    if (got < 0) io_fail_i32();
-    readbuf_release(rb);
-    return got;
 }
 
 /* read(int fd, byte[] buf, int count) -> int : read(2); may be a short read.

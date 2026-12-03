@@ -1104,7 +1104,7 @@ static void handle_completion(LspServer *s, const char *id, size_t id_len,
         }
     } else if (c.kind == LSP_COMPLETE_STATIC) {
         /* The receiver's symbol: the AST node ending before the `::`, which
-           resolves a path through its segments (`Input::Key`), or — when the
+           resolves a path through its segments (`io::Open`), or — when the
            text is too broken even for the repaired pass — a bare name resolved
            like any use. */
         Symbol *sym = NULL;

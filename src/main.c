@@ -19,7 +19,6 @@
 #include "compiler/frontend.h"
 #include "backend/bytecode.h"
 #include "lsp/server.h"
-#include "native/input.h"
 #include "native/native.h"
 #include "native/project.h"
 #include "native/source.h"
@@ -185,7 +184,6 @@ static int run_bytecode_file(const char *path, const char *project) {
     if (!bytes) { fprintf(stderr, "error: cannot read bytecode '%s'\n", path); return 1; }
     int status = native_run_image(bytes, length, path, project);
     free(bytes);
-    input_shutdown();
     if (status < 0) { fprintf(stderr, "error: invalid or incompatible bytecode artifact\n"); return 1; }
     return status;
 }
@@ -238,7 +236,5 @@ int main(int argc, char *argv[]) {
     }
 
     int status = compile_file(opts.input, opts.mode, opts.project);
-    /* The script may have read keys; the text buffer is ours to release. */
-    input_shutdown();
     return status;
 }

@@ -836,8 +836,8 @@ static Type *resolve_path(Sema *s, ASTNode *node, Scope *scope) {
         node->type = s->types.unknown;
         return s->types.unknown;
     }
-    /* The enclosing declared type's own name — `SelectBox` inside
-       `Terminal::SelectBox`, whose name is not in the global scope. */
+    /* The enclosing declared type's own name — `Widget` inside
+       `Terminal::Widget`, whose name is not in the global scope. */
     if (!sym && !node->as.path.is_global) sym = owner_name_symbol(s, first->name);
     if (!sym) {
         sema_error(s, node->token,
@@ -2616,8 +2616,8 @@ static void collect_defs(Sema *s, ASTNode *program) {
                 if (t && !t->is_template) {
                     stmt->as.type_def.body->type = t;
                     /* A member type's own name is not in scope for its body
-                       (`Terminal::SelectBox`); surface it while the members
-                       are collected, for `(SelectBox x)` in a signature
+                       (`Terminal::Widget`); surface it while the members
+                       are collected, for `(Widget x)` in a signature
                        (`plans/qualified_type_declarations.md`). */
                     Type *saved_owner = s->cur_owner;
                     s->cur_owner = t;

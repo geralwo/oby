@@ -1,6 +1,6 @@
 // The file layer: descriptors, buffered readers, and the filesystem.
 //
-// `io` is a type used as a namespace, like `Terminal` and `Input`. It is the
+// `io` is a type used as a namespace, like `Terminal`. It is the
 // one lowercase namespace, kept because `io::write` reads well.
 
 io := type {}

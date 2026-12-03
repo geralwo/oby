@@ -296,7 +296,7 @@ d.push("x")
 ```
 
 By convention, **object types and namespaces are PascalCase** (`File`, `Terminal`,
-`Input`) and **built-in primitives and packed types are lowercase** (`int`,
+`String`) and **built-in primitives and packed types are lowercase** (`int`,
 `byte`, `float`, `vec2i`); `io` is the one lowercase namespace
 ([`prelude.md`](prelude.md)).
 
@@ -1198,8 +1198,6 @@ The rest of the prelude (see `prelude.md`):
   so the `io` reads and writes work on it unchanged. Plaintext TCP only.
 - `Terminal.oby` — terminal modes (raw mode, mouse reporting, `restore`), size,
   colours, cursor movement, and printing.
-- `Input.oby` — the polled key set, key modifiers, ordered typed text, and
-  mouse state.
 - `Time.oby` — `Time::sleep_ms` and the monotonic `Time::now_ms` /
   `Time::now_us`.
 - `List.oby`, `Map.oby`, `Set.oby`, `Pair.oby` — the generic containers

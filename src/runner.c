@@ -6,7 +6,6 @@
 #include "core/os.h"
 #include "native/native.h"
 #include "native/image.h"
-#include "native/input.h"
 #include "vm/vm.h"
 #include "util.h"
 
@@ -45,7 +44,6 @@ int main(int argc, char **argv) {
     if (!data) { fprintf(stderr, "error: cannot read bytecode artifact\n"); return 1; }
     int status = native_run_image(data, length, bundled ? self : argv[1], NULL);
     free(data);
-    input_shutdown();
     if (status < 0) {
         fprintf(stderr, "error: invalid or incompatible bytecode artifact\n"); return 1;
     }

@@ -34,7 +34,6 @@ src/native/net.c
 src/native/strings.c
 src/native/memory.c
 src/native/terminal.c
-src/native/input.c
 src/native/random.c
 src/native/time.c
 src/bytecode/function.c

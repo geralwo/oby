@@ -2,7 +2,6 @@
 #define OBY_IO_H
 
 #include <stdint.h>
-#include <sys/types.h>
 
 /* Register the I/O natives (read, write, ...) with the native registry.
    Reads/seek/tell/close serialize per fd; read-ahead survives VM/thread migration.
@@ -22,10 +21,5 @@ int32_t io_fail_i32(void);
    exit. `write` itself stays a raw write(2). */
 void io_out_write(const char *buf, size_t n);
 void io_out_flush(void);
-
-/* Terminal decoder input: consume buffered stdin first, otherwise poll/read
-   under its descriptor lock. timeout_ms follows poll(2); 0 means no wait.
-   Returns bytes, 0 for no input/EOF, or -1 with io::last_error recorded. */
-ssize_t io_stdin_read(void *buf, size_t count, int timeout_ms);
 
 #endif // OBY_IO_H

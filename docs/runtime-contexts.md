@@ -107,24 +107,16 @@ kernel-position semantics of raw writes
 are unchanged; callers mixing buffered reads and writes should explicitly seek
 to the intended position.
 
-## Terminal and input session ownership
+## Terminal session ownership
 
-Terminal modes and the decoded stdin batch are process-device resources. They
-are shared across VMs and survive VM/context disposal. Mode changes, saved
+Terminal modes are process-device resources. They are shared across VMs and survive VM/context disposal. Mode changes, saved
 termios state, and explicit/exit-time restoration use one mutex. The application
 owns the terminal session and coordinates sequences spanning several calls;
 individual call locking does not give each VM an independent terminal.
 
-The input decoder has its own mutex around poll/wait, queries, snapshot creation,
-and shutdown. Its reads consume stdin read-ahead from the descriptor layer and
-hold stdin's lock across readiness checking and read. Returned text is an owned
-copy. One event loop must coordinate polling and queries: another poll starts a
-new shared batch. `input_shutdown` clears keys, modifiers, mouse state, partial
-sequences, and text storage; it waits for an active call and cannot cancel a
-blocked `input_wait`. Hosts must finish waits before shutdown or replacing stdin.
-Terminal mode transitions and competing consumers of stdin remain application
-session decisions. Lock order is decoder/terminal, then descriptor/output; no
-descriptor or output operation enters the decoder or terminal locks.
+Terminal transitions and multi-call output sequences remain application session
+decisions. Terminal operations acquire the terminal mutex before the output
+mutex; descriptor/output operations never enter the terminal lock.
 
 ## Native package ownership
 

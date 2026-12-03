@@ -2,7 +2,7 @@
 // `io` (`io::stdout`, `io::stdin`, `io::stderr`).
 Terminal := type {}
 
-// Modes. `raw_mode` delivers keys immediately and without echo (see `Input`);
+// Modes. `raw_mode` delivers bytes immediately and without echo to descriptor I/O;
 // `mouse_mode` turns SGR mouse reporting on. `restore` undoes all modes and
 // also runs at exit, so a crashed frame cannot leave the terminal broken.
 Terminal::raw_mode := extern term_raw_mode(int on) -> void
@@ -105,58 +105,4 @@ Terminal::print_at := (int x, int y, String s) {
 
 Terminal::clear := () {
 	Terminal::print("\e[2J\e[H")
-}
-
-
-Terminal::SelectBox := type {
-	::new := () -> Terminal::SelectBox { return {} }
-	items := List<String>()
-	gap := vec2i()
-	highlight_color_fg := Terminal::Color::BLACK
-	highlight_color_bg := Terminal::Color::WHITE
-	position := vec2i()
-	current_idx := 0
-	add_entry := (String s) -> void {
-		self.items.push(s.slice(0, s.length))
-	}
-	draw := () -> void {
-		len := self.items.length()
-		for(i := 0; i < len;i+=1)
-		{
-			if(i == self.current_idx) {
-				Terminal::move_to(self.position.x,self.position.y + i)
-				Terminal::printc(self.items.at(i),self.highlight_color_fg,self.highlight_color_bg)
-			}
-			else {
-				Terminal::move_to(self.position.x,self.position.y + i)
-				Terminal::printc(self.items.at(i),Terminal::Color::DEFAULT,Terminal::Color::DEFAULT)
-			}
-		}
-	}
-	active := () -> int {
-		Terminal::raw_mode(1)
-		Terminal::hide_cursor()
-		while 1 {
-			Input::poll()
-			if Input::is_key_pressed(Input::Key::W) or Input::is_key_pressed(Input::Key::UP)
-			{
-				if self.current_idx > 0 {
-					self.current_idx -= 1
-				}
-			}
-			if Input::is_key_pressed(Input::Key::S) or Input::is_key_pressed(Input::Key::DOWN)
-			{
-				if self.current_idx < self.items.length() - 1 {
-					self.current_idx += 1
-				}
-			}
-			if Input::is_key_pressed(Input::Key::ENTER)
-			{ break }
-			self.draw()
-		}
-		Terminal::restore()
-		return self.current_idx
-	}
-
-
 }
