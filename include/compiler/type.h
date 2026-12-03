@@ -35,6 +35,7 @@ typedef enum {
 } SymbolKind;
 
 struct Symbol {
+    bool concurrency_mutated; /* conservative write/address-exposure scan */
     Symbol *inherited_from; /* corresponding storage member in an ancestor */
     Symbol *method_family; /* root declaration of an override family */
     Symbol *generic_template; /* synthetic slot: the generic method family */

@@ -92,6 +92,11 @@ typedef enum {
    `ast_clone` copies syntax only. */
 typedef struct {
     Type *access_owner; /* lexical privacy context for editor queries */
+    uint32_t concurrency_effects; /* concrete function: transitive capabilities */
+    bool concurrency_checked;
+    struct ASTNode *concurrency_origin; /* first transitive capability witness */
+    uint32_t concurrency_origin_effects;
+    uint64_t concurrency_epoch; /* per-Sema collection, avoiding repeated AST/instance walks */
     Symbol *implicit_receiver; /* function literal: lexical receiver for completion */
     struct ASTNode *reference_compound_source;
     bool reference_store; /* assignment writes once through a reference */

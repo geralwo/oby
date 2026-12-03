@@ -1,7 +1,8 @@
 # Complete raylib bindings, typed parameter packs, and general-purpose threading
 
 Status: implementation in progress; inventory, typed parameter packs, and the
-runtime-context/callable-entry foundation are implemented.
+runtime-context/callable-entry foundation and compiler concurrency summaries are
+implemented.
 
 Implementation started after checkpoint commit `4e35a25`. API inventory work is
 in `d7e7c91`; typed parameter packs are implemented as described below. Threading,
@@ -128,6 +129,31 @@ additional C ABI support, and full raylib generation remain pending.
   decoder tests. Remaining runtime/terminal/SDK tests pass focused ASan/UBSan
   with leak detection and TSan. Frontend and VM archives build, and a standalone
   script can define and construct its own Input type without a prelude collision.
+
+### Progress: compiler concurrency metadata
+
+- Added backend-independent effect/transfer requirement flags and compiler
+  summaries for concrete functions, including instantiated generics and packs.
+  Stable direct functions/aliases form a call graph; effects propagate through
+  recursive cycles. Mutation/address exposure and unknown dispatch fail closed.
+- Recorded mutable globals, unreviewed natives, indirect calls, borrowed captures,
+  moved captures needing alias proof, reference memory, unknown construction,
+  and main-thread native effects. Ordinary single-threaded code remains valid;
+  rejection is an opt-in checked-consumer operation with a source witness.
+- Native review metadata must match exact declaration/signature/ownership/ABI
+  data. Missing, mismatched, or malformed contracts remain unreviewed. These
+  reviews are not yet serialized/runtime-validated and approve no spawn API.
+- Recursive type-shape queries distinguish inline, owning, callable, borrowed,
+  and erased/unknown storage, including references inside aggregates. They do
+  not infer exclusive ownership from an owning binding: outstanding-alias and
+  scoped-borrow escape proofs remain mandatory before exposing Thread/Shared.
+- Guide: `docs/concurrency-analysis.md`. Next: integrate checked transfer/borrow
+  proofs, artifact/runtime contract validation, immutable worker dependencies,
+  and the pthread-backed language APIs. Thread/Shared remain pending.
+- Validation: **366 passed, 0 failed**. Focused ASan/UBSan with leak detection
+  and TSan pass the new effect/transfer tests and runtime foundation tests.
+  Frontend/VM archives build independently. Collection uses per-Sema generations
+  to avoid repeated AST/instance walks; failed reruns invalidate old summaries.
 
 ### Progress: baseline and API inventory
 

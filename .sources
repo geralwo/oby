@@ -22,6 +22,7 @@ src/compiler/ast_printer.c
 src/compiler/type.c
 src/compiler/sema.c
 src/compiler/static_ownership.c
+src/compiler/concurrency.c
 src/compiler/diag.c
 src/backend/bytecode.c
 src/lsp/wire.c

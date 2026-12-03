@@ -1,0 +1,326 @@
+#include <string.h>
+#include "compiler/concurrency.h"
+
+typedef struct { ASTNode *caller, *target, *site; } CallEdge;
+typedef struct {
+    Sema *sema;
+    Array *seen, *functions, *edges;
+    const ConcurrencyNativeContract *contracts;
+    size_t contract_count;
+    ASTNode *function;
+    bool failed;
+} Analysis;
+
+static void push(Analysis *analysis, Array *array, const void *value) {
+    if (!array || array_push(array, value) != 0) analysis->failed = true;
+}
+static bool concrete_function(ASTNode *node) {
+    return node && node->kind == AST_FUNC_LITERAL && node->type && node->type->kind == TYPE_FUNC &&
+        (!node->as.func.type_params || node->sema.type_args);
+}
+static void mark_target(ASTNode *node) {
+    if (!node) return;
+    if (node->sym) node->sym->concurrency_mutated = true;
+    if (node->kind == AST_PATH) for (size_t i = 0; i < array_length(node->sema.syms); i++) {
+        Symbol *symbol = *(Symbol **)array_get(node->sema.syms, i);
+        if (symbol) symbol->concurrency_mutated = true;
+    }
+    if (node->kind == AST_MEMBER_ACCESS) mark_target(node->as.member_access.object);
+    if (node->kind == AST_INDEX) mark_target(node->as.index.target);
+}
+static void collect(ASTNode *node, void *context) {
+    Analysis *analysis = context;
+    if (!node || node->sema.concurrency_epoch == analysis->sema->concurrency_epoch) return;
+    node->sema.concurrency_epoch = analysis->sema->concurrency_epoch;
+    push(analysis, analysis->seen, &node);
+    if (analysis->failed) return;
+    if (node->kind == AST_FUNC_LITERAL) {
+        node->sema.concurrency_checked = false;
+        node->sema.concurrency_effects = 0;
+        node->sema.concurrency_origin = NULL;
+        node->sema.concurrency_origin_effects = 0;
+        if (concrete_function(node)) push(analysis, analysis->functions, &node);
+        else {
+            for (size_t i = 0; i < array_length(node->sema.insts); i++)
+                collect(*(ASTNode **)array_get(node->sema.insts, i), analysis);
+            return;
+        }
+    }
+    ast_for_each_child(node, analysis, collect);
+    for (size_t i = 0; i < array_length(node->sema.insts); i++)
+        collect(*(ASTNode **)array_get(node->sema.insts, i), analysis);
+}
+
+/* An alias is a proof only while its binding and every link remain stable.
+   Method dispatch/conditional factories/function parameters remain unknown. */
+static ASTNode *initializer(Symbol *symbol) {
+    if (!symbol) return NULL;
+    if (symbol->init) return symbol->init;
+    ASTNode *declaration = symbol->decl;
+    if (!declaration) return NULL;
+    if (declaration->kind == AST_ASSIGN && declaration->as.assign.is_declaration) return declaration->as.assign.value;
+    if (declaration->kind == AST_BIND) return declaration->as.bind.value;
+    return declaration->kind == AST_FUNC_LITERAL ? declaration : NULL;
+}
+static ASTNode *implementation(ASTNode *node, unsigned depth) {
+    if (!node || depth > 64) return NULL;
+    if (concrete_function(node)) return node;
+    if (node->kind != AST_PATH && node->kind != AST_MEMBER_ACCESS) return NULL;
+    if (node->sema.bound_method) return NULL;
+    Symbol *symbol = node->sym;
+    if (!symbol || symbol->native_id >= 0 || symbol->concurrency_mutated || symbol->address_taken ||
+        (symbol->is_method && !symbol->is_global) || symbol->virtual_slot) return NULL;
+    return implementation(initializer(symbol), depth + 1);
+}
+static bool stable_callable(Symbol *symbol) {
+    if (!symbol || symbol->concurrency_mutated || symbol->address_taken) return false;
+    return symbol->native_id >= 0 || implementation(initializer(symbol), 0) != NULL;
+}
+static void effect(Analysis *analysis, uint32_t flags, ASTNode *origin) {
+    if (!flags) return;
+    analysis->function->sema.concurrency_effects |= flags;
+    if (!analysis->function->sema.concurrency_origin) {
+        analysis->function->sema.concurrency_origin = origin;
+        analysis->function->sema.concurrency_origin_effects = flags;
+    }
+}
+static uint32_t native_effects(Analysis *analysis, Symbol *symbol) {
+    const NativeDecl *declaration = native_catalog_at(&analysis->sema->natives, symbol->native_id);
+    if (!declaration) return CONCURRENCY_NATIVE_UNREVIEWED;
+    for (size_t i = 0; i < analysis->contract_count; i++) {
+        const ConcurrencyNativeContract *contract = &analysis->contracts[i];
+        const NativeDecl *reviewed = &contract->declaration;
+        if (!(contract->effects & ~CONCURRENCY_ALL_EFFECTS) &&
+            reviewed->name && !strcmp(declaration->name, reviewed->name) &&
+            ((!declaration->signature && !reviewed->signature) || (declaration->signature && reviewed->signature &&
+             !strcmp(declaration->signature, reviewed->signature))) &&
+            declaration->borrows_arguments == reviewed->borrows_arguments &&
+            declaration->returns_owned == reviewed->returns_owned && declaration->abi_hash == reviewed->abi_hash)
+            return contract->effects;
+    }
+    return CONCURRENCY_NATIVE_UNREVIEWED;
+}
+static void global_access(Analysis *analysis, ASTNode *node, bool write) {
+    if (!node) return;
+    if (node->kind == AST_PATH) {
+        size_t count = array_length(node->sema.syms);
+        for (size_t i = 0; i < (count ? count : 1); i++) {
+            Symbol *symbol = count ? *(Symbol **)array_get(node->sema.syms, i) : node->sym;
+            if (symbol && symbol->is_global && symbol->kind != SYM_TYPE && !symbol->has_const &&
+                (write || !stable_callable(symbol)))
+                effect(analysis, write ? CONCURRENCY_GLOBAL_WRITE : CONCURRENCY_GLOBAL_READ, node);
+        }
+    } else if (node->kind == AST_MEMBER_ACCESS) {
+        global_access(analysis, node->as.member_access.object, write);
+        Symbol *symbol = node->sym;
+        if (symbol && symbol->is_global && !symbol->has_const && (write || !stable_callable(symbol)))
+            effect(analysis, write ? CONCURRENCY_GLOBAL_WRITE : CONCURRENCY_GLOBAL_READ, node);
+    } else if (node->kind == AST_INDEX) global_access(analysis, node->as.index.target, write);
+}
+static void call(Analysis *analysis, ASTNode *callee, ASTNode *site) {
+    Symbol *symbol = callee ? callee->sym : NULL;
+    if (symbol && symbol->native_id >= 0) {
+        effect(analysis, native_effects(analysis, symbol), site);
+        return;
+    }
+    ASTNode *target = implementation(callee, 0);
+    if (!target) { effect(analysis, CONCURRENCY_INDIRECT_CALL, site); return; }
+    if (target->sema.concurrency_epoch != analysis->sema->concurrency_epoch) {
+        effect(analysis, CONCURRENCY_UNKNOWN, site); return;
+    }
+    CallEdge edge = {analysis->function, target, site};
+    push(analysis, analysis->edges, &edge);
+}
+static void scan(ASTNode *node, void *context) {
+    Analysis *analysis = context;
+    if (!node || analysis->failed) return;
+    if (node->kind == AST_FUNC_LITERAL) return; /* construction does not execute its body */
+    if (node->kind == AST_EXTERN_DEF || node->kind == AST_TYPE_ALIAS) return;
+    if (node->kind == AST_TYPE_DEF || node->kind == AST_PACKED_DEF || node->kind == AST_ENUM_DEF) {
+        effect(analysis, CONCURRENCY_UNKNOWN, node); return;
+    }
+    if (node->kind == AST_BIND) { scan(node->as.bind.value, analysis); return; }
+    if (node->type && (node->type->referent || node->type->kind == TYPE_REFERENCE))
+        effect(analysis, CONCURRENCY_REFERENCE_MEMORY, node);
+    global_access(analysis, node, false);
+    if (node->kind == AST_ASSIGN && !node->as.assign.is_declaration)
+        global_access(analysis, node->as.assign.target, true);
+    if (node->kind == AST_COMPOUND_ASSIGN) global_access(analysis, node->as.compound.target, true);
+    if (node->kind == AST_MEMBER_ASSIGN) {
+        global_access(analysis, node->as.member_assign.target, true);
+        if (node->sym && node->sym->is_global) effect(analysis, CONCURRENCY_GLOBAL_WRITE, node);
+    }
+    /* Constructor/default-field/virtual-method effects need their own typed
+       proof. Until that is available, object construction must not look pure. */
+    if (node->kind == AST_TABLE_LITERAL) effect(analysis, CONCURRENCY_UNKNOWN, node);
+    if (node->kind == AST_CASE && node->sym) effect(analysis, CONCURRENCY_INDIRECT_CALL, node);
+    if (node->kind == AST_CALL) {
+        ASTNode *callee = node->as.call.callee;
+        if (node->sema.builtin == BUILTIN_REFERENCE || node->sema.builtin == BUILTIN_FREE ||
+            node->sema.builtin == BUILTIN_MALLOC_STRING) effect(analysis, CONCURRENCY_REFERENCE_MEMORY, node);
+        else if (node->sema.builtin == BUILTIN_NONE &&
+                 !(callee && callee->type && (callee->type->kind == TYPE_PACKED || callee->type->kind == TYPE_ENUM)))
+            call(analysis, callee, node);
+    }
+    ast_for_each_child(node, analysis, scan);
+}
+static bool moved_capture(ASTNode *function, Symbol *symbol) {
+    for (size_t i = 0; i < array_length(function->as.func.move_captures); i++)
+        if ((*(ASTNode **)array_get(function->as.func.move_captures, i))->sym == symbol) return true;
+    return false;
+}
+
+bool concurrency_analyze(Sema *sema, const ConcurrencyNativeContract *contracts, size_t count) {
+    sema->concurrency_valid = false;
+    if (sema->concurrency_epoch == UINT64_MAX) {
+        sema->had_error = true;
+        diag_error(sema->diag, (Token){0}, "concurrency analysis generation exhausted");
+        return false;
+    }
+    sema->concurrency_epoch++;
+    Analysis analysis = {.sema = sema, .seen = array_new(sizeof(ASTNode *)),
+        .functions = array_new(sizeof(ASTNode *)), .edges = array_new(sizeof(CallEdge)),
+        .contracts = contracts, .contract_count = contracts ? count : 0};
+    if (!analysis.seen || !analysis.functions || !analysis.edges) analysis.failed = true;
+    for (size_t i = 0; i < array_length(sema->programs); i++)
+        collect((*(ProgramUnit **)array_get(sema->programs, i))->program, &analysis);
+    for (size_t i = 0; i < array_length(sema->types.all); i++) {
+        Type *type = *(Type **)array_get(sema->types.all, i);
+        if (!type->is_template) collect(type->inst_body, &analysis);
+    }
+    /* Compute writes only after discovery. A later declaration/path must never
+       clear an earlier write, and rerunning analysis replaces all proof state. */
+    for (size_t i = 0; i < array_length(analysis.seen); i++) {
+        ASTNode *node = *(ASTNode **)array_get(analysis.seen, i);
+        if (node->sym) node->sym->concurrency_mutated = false;
+        if (node->kind == AST_PATH) for (size_t j = 0; j < array_length(node->sema.syms); j++) {
+            Symbol *symbol = *(Symbol **)array_get(node->sema.syms, j);
+            if (symbol) symbol->concurrency_mutated = false;
+        }
+    }
+    for (size_t i = 0; i < array_length(analysis.seen); i++) {
+        ASTNode *node = *(ASTNode **)array_get(analysis.seen, i);
+        if (node->kind == AST_ASSIGN && !node->as.assign.is_declaration) mark_target(node->as.assign.target);
+        if (node->kind == AST_COMPOUND_ASSIGN) mark_target(node->as.compound.target);
+        if (node->kind == AST_MEMBER_ASSIGN && !node->as.member_assign.is_declaration) {
+            mark_target(node->as.member_assign.target);
+            if (node->sym) node->sym->concurrency_mutated = true;
+        }
+    }
+    for (size_t i = 0; i < array_length(analysis.functions) && !analysis.failed; i++) {
+        ASTNode *function = *(ASTNode **)array_get(analysis.functions, i);
+        analysis.function = function;
+        for (size_t j = 0; j < array_length(function->sema.upvalues); j++) {
+            Symbol *symbol = *(Symbol **)array_get(function->sema.upvalues, j);
+            uint32_t requirements = concurrency_transfer_requirements(symbol->type);
+            if (requirements) effect(&analysis, moved_capture(function, symbol) ?
+                CONCURRENCY_OWNERSHIP_REVIEW : CONCURRENCY_BORROWED_CAPTURE, function);
+        }
+        scan(function->as.func.body, &analysis);
+    }
+    bool changed = true;
+    while (changed && !analysis.failed) {
+        changed = false;
+        for (size_t i = 0; i < array_length(analysis.edges); i++) {
+            CallEdge *edge = array_get(analysis.edges, i);
+            uint32_t before = edge->caller->sema.concurrency_effects;
+            edge->caller->sema.concurrency_effects |= edge->target->sema.concurrency_effects;
+            if (before != edge->caller->sema.concurrency_effects) {
+                changed = true;
+                if (!edge->caller->sema.concurrency_origin) {
+                    edge->caller->sema.concurrency_origin = edge->target->sema.concurrency_origin ?
+                        edge->target->sema.concurrency_origin : edge->site;
+                    edge->caller->sema.concurrency_origin_effects = edge->target->sema.concurrency_origin_effects;
+                }
+            }
+        }
+    }
+    for (size_t i = 0; i < array_length(analysis.functions); i++) {
+        ASTNode *function = *(ASTNode **)array_get(analysis.functions, i);
+        function->sema.concurrency_checked = !analysis.failed;
+        if (analysis.failed) function->sema.concurrency_effects = CONCURRENCY_UNKNOWN;
+    }
+    array_destroy(analysis.seen); array_destroy(analysis.functions); array_destroy(analysis.edges);
+    if (analysis.failed) {
+        sema->had_error = true;
+        diag_error(sema->diag, (Token){0}, "out of memory analyzing concurrency effects");
+    }
+    sema->concurrency_valid = !analysis.failed;
+    return !analysis.failed;
+}
+
+uint32_t concurrency_callable_effects(const Sema *sema, ASTNode *callable) {
+    if (!sema || !sema->concurrency_valid) return CONCURRENCY_UNKNOWN;
+    ASTNode *function = implementation(callable, 0);
+    return function && function->sema.concurrency_checked && function->sema.concurrency_epoch == sema->concurrency_epoch ?
+        function->sema.concurrency_effects : CONCURRENCY_UNKNOWN;
+}
+bool concurrency_require_callable(Sema *sema, ASTNode *callable, uint32_t forbidden) {
+    uint32_t blocked = concurrency_callable_effects(sema, callable) & forbidden;
+    if (!blocked) return true;
+    ASTNode *function = implementation(callable, 0);
+    ASTNode *origin = function ? function->sema.concurrency_origin : NULL;
+    if (function && (function->sema.concurrency_origin_effects & blocked))
+        blocked &= function->sema.concurrency_origin_effects;
+    else origin = NULL;
+    const char *reason = blocked & (CONCURRENCY_GLOBAL_READ | CONCURRENCY_GLOBAL_WRITE) ? "mutable program globals" :
+        blocked & CONCURRENCY_NATIVE_UNREVIEWED ? "a native call without a reviewed concurrency contract" :
+        blocked & CONCURRENCY_INDIRECT_CALL ? "an unverified indirect or method call" :
+        blocked & CONCURRENCY_BORROWED_CAPTURE ? "a borrowed callable capture" :
+        blocked & CONCURRENCY_OWNERSHIP_REVIEW ? "an owned capture requiring alias/transfer proof" :
+        blocked & CONCURRENCY_REFERENCE_MEMORY ? "reference memory requiring scoped-borrow proof" :
+        blocked & CONCURRENCY_MAIN_THREAD ? "a main-thread-only native call" : "an unknown concurrency effect";
+    const char *old_file = sema->diag->file, *old_source = sema->diag->source;
+    const char *origin_file = NULL;
+    for (size_t i = 0; i < array_length(sema->programs); i++) {
+        ProgramUnit *unit = *(ProgramUnit **)array_get(sema->programs, i);
+        if (!unit->source) continue;
+        uintptr_t start = (uintptr_t)unit->source, end = start + strlen(unit->source);
+        uintptr_t at = callable ? (uintptr_t)callable->token.start : 0;
+        if (at >= start && at < end) diag_set_source(sema->diag, unit->file, unit->source);
+        at = origin ? (uintptr_t)origin->token.start : 0;
+        if (at >= start && at < end) origin_file = unit->file;
+    }
+    diag_error(sema->diag, callable ? callable->token : (Token){0}, "checked callable reaches %s", reason);
+    if (origin && origin_file) diag_note(sema->diag, origin_file, origin->token.line, "capability introduced here");
+    diag_set_source(sema->diag, old_file, old_source);
+    sema->had_error = true;
+    return false;
+}
+
+static uint32_t transfer(const Type *type, const Type **path, size_t depth) {
+    if (!type || type->kind == TYPE_UNKNOWN || type->is_template || depth >= 128) return CONCURRENCY_TRANSFER_UNKNOWN;
+    if (type->referent || type->kind == TYPE_REFERENCE) return CONCURRENCY_TRANSFER_BORROWED;
+    for (size_t i = 0; i < depth; i++) if (path[i] == type) return 0;
+    path[depth++] = type;
+    switch (type->kind) {
+    case TYPE_VOID: case TYPE_NULL: return CONCURRENCY_TRANSFER_INLINE;
+    case TYPE_ENUM: return transfer(type->base, path, depth);
+    case TYPE_STRING: return CONCURRENCY_TRANSFER_OWNED;
+    case TYPE_FUNC: return CONCURRENCY_TRANSFER_CALLABLE;
+    case TYPE_ARRAY: return CONCURRENCY_TRANSFER_OWNED | transfer(type->base, path, depth);
+    case TYPE_PACKED: {
+        uint32_t result = 0;
+        if (type->packed_fields) for (size_t i = 0; i < array_length(type->packed_fields); i++)
+            result |= transfer((*(Symbol **)array_get(type->packed_fields, i))->type, path, depth);
+        else if (type->base) result |= transfer(type->base, path, depth);
+        return result;
+    }
+    case TYPE_OBJ: {
+        uint32_t result = CONCURRENCY_TRANSFER_OWNED;
+        if (!type->definition && !type->generic_object) result |= CONCURRENCY_TRANSFER_UNKNOWN;
+        if (type->super_type) result |= transfer(type->super_type, path, depth);
+        if (type->members) for (size_t i = 0; i < array_length(type->members->symbols); i++) {
+            Symbol *field = *(Symbol **)array_get(type->members->symbols, i);
+            if (!field->is_static && !field->is_global && field->kind != SYM_TYPE)
+                result |= transfer(field->type, path, depth);
+        }
+        return result;
+    }
+    default: return CONCURRENCY_TRANSFER_UNKNOWN;
+    }
+}
+uint32_t concurrency_transfer_requirements(const Type *type) {
+    const Type *path[128];
+    return transfer(type, path, 0);
+}

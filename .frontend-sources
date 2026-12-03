@@ -13,6 +13,7 @@ src/compiler/parser.c
 src/compiler/type.c
 src/compiler/sema.c
 src/compiler/static_ownership.c
+src/compiler/concurrency.c
 src/compiler/diag.c
 src/compiler/frontend.c
 src/interface/native.c

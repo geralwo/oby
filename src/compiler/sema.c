@@ -5,6 +5,7 @@
 #include <string.h>
 #include "compiler/sema.h"
 #include "compiler/static_ownership.h"
+#include "compiler/concurrency.h"
 #include "compiler/parser.h"
 #include "compiler/ast_emit.h"
 #include "compiler/diag.h"
@@ -7912,4 +7913,5 @@ void sema_check(Sema *s, ASTNode *program, const char *path) {
     assign_field_offsets(s);
     assign_global_slots(s);
     if (!s->had_error) static_ownership_check(s);
+    if (!s->had_error) concurrency_analyze(s, NULL, 0);
 }

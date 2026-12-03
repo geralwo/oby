@@ -39,6 +39,8 @@ typedef struct {
     Scope *current;         /* scope stack top while checking */
     Type *current_ret;      /* return type of the enclosing function */
     bool had_error;
+    uint64_t concurrency_epoch;
+    bool concurrency_valid;
     Diagnostics *diag;
     Array *programs;        /* Array of ProgramUnit* (incl. imports) */
     bool loading_prelude;
