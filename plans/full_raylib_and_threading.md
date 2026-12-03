@@ -4,11 +4,39 @@ Status: implementation in progress; inventory, typed parameter packs, and the
 runtime-context/callable-entry foundation, compiler concurrency summaries, and
 scoped helper/capture proofs, isolated host entry, owned tasks and initial
 language Thread spawn/join, recoverable outcomes and the initial checked Shared
-adoption/clone/scoped-callback profile are implemented.
+adoption/clone/scoped-callback profile and sorted multi-lock entry are implemented.
 
 Implementation started after checkpoint commit `4e35a25`. API inventory work is
 in `d7e7c91`; typed parameter packs are implemented as described below. Further threading,
 additional C ABI support, and full raylib generation remain pending.
+
+### Progress: sorted Shared multi-lock callbacks
+
+- Agreed public syntax: `Shared::with_locks(handles..., operation)`. It accepts
+  heterogeneous Shared types and a named or inline callback with one `ref<T>` per
+  handle, returns R with escape checks, and preserves callback argument order.
+  Handles evaluate left to right, then the callback. Existing value packs expand
+  into the call without new pack syntax.
+- Distinct control blocks are retained and locked in a stable order. Repeated
+  handles and clones sharing a control lock that mutex once and pass ordinary
+  aliases. Reverse argument orders across workers cannot invert the lock order.
+- Added grouped scoped-borrow proofs and private callable entry. Helpers can use
+  all protected parameters together; escapes from any parameter and unrelated
+  references remain rejected. Single-parameter and ordinary summaries retain
+  their meanings. Image format **29** records group facts; older images require
+  recompilation.
+- Normal returns, callback errors, staging failures, mismatched layouts and
+  partial mutex acquisition release every acquired lock. Writes before callback
+  errors remain visible; lock scope does not promise rollback.
+- Full suite: **381 passed, 0 failed**. ASan/UBSan with leak detection and TSan
+  pass the multi-lock and existing concurrency/runtime failure regressions.
+  Six-way reversed-order contention, duplicate controls, error unwind, allocation
+  and partial acquisition failures are covered. Source, saved images, standalone
+  runner and bundles agree; frontend and VM archives build independently.
+- Step 5 still needs remaining synchronization APIs, atomics, channels,
+  cancellation and deterministic cancellation-aware teardown. Structural graph
+  mutation and managed callback captures remain conservative. Later C ABI,
+  callbacks/variadics, audio and final raylib/FactionWars gates remain pending.
 
 ### Progress: Shared ownership and scoped callback results
 
@@ -41,9 +69,9 @@ additional C ABI support, and full raylib generation remain pending.
   regressions pass both sanitizer modes as well.
 - Current limits remain explicit: reads and inline field/element writes; inline
   callback captures; direct checked adoption; conservative arbitrary factories.
-  Structural graph mutation, protected-handle callback captures, sorted multi-lock
-  entry and the remaining synchronization/cancellation APIs are still step 5 work.
-  The multi-lock public spelling has been sent to the user for a language decision.
+  Structural graph mutation, protected-handle callback captures and the remaining
+  synchronization/cancellation APIs are still step 5 work. Sorted multi-lock
+  entry was added in the follow-up milestone above.
   No later plan gate, full raylib generator or FactionWars completion is claimed.
 
 ### Progress: runtime contexts and callable entry
@@ -550,6 +578,7 @@ access contracts where necessary.
 | `Shared<T>(value)` | Transfers exclusively owned data into protected shared storage. |
 | `Shared<T>.clone()` | Produces a new owning handle to the same storage. |
 | `Shared<T>.with_lock(operation)` | Grants a scoped mutable borrow, returns the callback's R with escape checks, and unlocks on return or VM error. |
+| `Shared::with_locks(handles..., operation)` | Locks distinct controls in stable order, passes refs in argument order (including aliases), returns R with escape checks, and unlocks on return or VM error. |
 | `Mutex`, `ConditionVariable` | Provide scoped locking and predicate-based waiting for synchronization beyond a single Shared value. |
 | `Atomic<T>` | Supports integer/byte scalar load, store, exchange, compare-exchange, and integer fetch-add/subtract. |
 | `Channel<T>(capacity)` | Creates a bounded ownership-transferring queue; capacity must be positive. |

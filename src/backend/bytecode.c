@@ -1186,6 +1186,19 @@ static void gen_index_borrow(Codegen *cg, ASTNode *value, size_t dest, size_t ar
 }
 
 static void gen_call_to(Codegen *cg, ASTNode *node, size_t dest, CallResultContents contents) {
+    if (node->sema.builtin == BUILTIN_SHARED_WITH_LOCKS) {
+        Array *args = node->as.call.args;
+        size_t count = array_length(args) - 1, saved = cg->next_off;
+        size_t block = reg_alloc(cg, (count + 1) * VSLOT);
+        for (size_t i = 0; i <= count; i++) {
+            ASTNode *value = *(ASTNode **)array_get(args, i);
+            size_t slot = i == count ? block : block + (i + 1) * VSLOT;
+            gen_expr_as_owned(cg, value, slot, node->as.call.callee->type->params[i], true);
+        }
+        emit_abc(cg, OP_SHARED_WITH_LOCKS, dest, block, count);
+        release_regs(cg, saved, cg->next_off); cg->next_off = saved;
+        return;
+    }
     if (node->sema.builtin >= BUILTIN_SHARED_NEW && node->sema.builtin <= BUILTIN_SHARED_WITH_LOCK) {
         size_t saved = cg->next_off;
         ASTNode *value = *(ASTNode **)array_get(node->as.call.args, 0);
@@ -2204,6 +2217,7 @@ static Function *gen_function(Codegen *cg, ASTNode *func, const char *name) {
         contract->capture_effects = func->sema.concurrency_capture_effects;
         contract->calls_native = func->sema.concurrency_calls_native;
         contract->result_transfer = concurrency_transfer_requirements(func->type->ret);
+        contract->scoped_borrows = concurrency_scoped_borrows(cg->sema, func);
         size_t count = func->type->param_count;
         contract->parameters = count ? calloc(count, sizeof *contract->parameters) : NULL;
         size_t captures = array_length(func->sema.upvalues);

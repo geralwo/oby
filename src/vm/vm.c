@@ -727,6 +727,32 @@ static int vm_execute(VM *vm, const ExecutionBoundary *boundary) {
                 }
                 break;
             }
+            case OP_SHARED_WITH_LOCKS: {
+                size_t block = OP_B(ins), count = OP_C(ins);
+                if (!count || block > f->fn->frame_size ||
+                    (count + 1) * sizeof(Obj *) > f->fn->frame_size - block) return 1;
+                Obj *operation = R(block);
+                Function *callback = operation && operation->kind == OBJ_FUNC ? (Function *)operation :
+                    operation && operation->kind == OBJ_CLOSURE ? ((Closure *)operation)->fn : NULL;
+                if (!callback || OP_A(ins) > f->fn->frame_size || callback->result_bytes > f->fn->frame_size - OP_A(ins)) {
+                    vm_error(vm, "invalid with_locks callback/result layout"); return 1;
+                }
+                Obj **values = malloc(count * sizeof *values);
+                if (!values) { vm_error(vm, "out of memory staging Shared handles"); return 1; }
+                memcpy(values, vm->stack + f->base + block + sizeof(Obj *), count * sizeof *values);
+                VMError error;
+                int status = vm_shared_with_locks(vm, values, count, operation, vm->stack + f->base + OP_A(ins), callback->result_bytes, &error);
+                free(values);
+                if (status) {
+                    vm_error(vm, "%s", error.message);
+                    if (vm->active_error && error.trace[0]) {
+                        size_t length = strlen(vm->active_error->trace);
+                        snprintf(vm->active_error->trace + length, sizeof vm->active_error->trace - length, "\ncallback: %s", error.trace);
+                    }
+                    return 1;
+                }
+                break;
+            }
             case OP_THREAD_SPAWN: {
                 size_t block = OP_B(ins), count = OP_C(ins);
                 if (block > f->fn->frame_size || sizeof(Obj *) > f->fn->frame_size - block) return 1;
@@ -1854,11 +1880,11 @@ static bool handoff_layout(const Function *fn, uint32_t transfer, size_t size, u
 }
 static bool scoped_dependency(const Function *fn) {
     if (fn->concurrency.capture_effects || (fn->concurrency.body_effects & ~CONCURRENCY_REFERENCE_MEMORY)) return false;
+    if (fn->concurrency.scoped_borrows &
+        ~(CONCURRENCY_PARAMETER_READ | CONCURRENCY_PARAMETER_WRITE_INLINE | CONCURRENCY_PARAMETER_RETURN_ALIAS)) return false;
     for (int i = 0; i < fn->param_count; i++) {
         FunctionParameter p = fn->concurrency.parameters[i];
-        if (p.transfer && !p.moves && !(p.scoped_loans &
-            ~(CONCURRENCY_PARAMETER_READ | CONCURRENCY_PARAMETER_WRITE_INLINE | CONCURRENCY_PARAMETER_RETURN_ALIAS)))
-            return true;
+        if (p.transfer && !p.moves) return true;
     }
     return false;
 }
@@ -2109,15 +2135,30 @@ int vm_call_handoff(VM *vm, Obj *callable, const void *arguments, size_t argumen
 }
 int vm_call_scoped(VM *vm, Obj *callable, void *data, size_t size, uint32_t transfer, uint32_t drop,
                    void *result, size_t result_capacity, VMError *error) {
+    VMScopedBorrow borrow = {data, size, transfer, drop};
+    return vm_call_scoped_many(vm, callable, &borrow, 1, result, result_capacity, error);
+}
+int vm_call_scoped_many(VM *vm, Obj *callable, const VMScopedBorrow *borrows, size_t count,
+                        void *result, size_t result_capacity, VMError *error) {
     Function *fn = callable && callable->kind == OBJ_FUNC ? (Function *)callable :
         callable && callable->kind == OBJ_CLOSURE ? ((Closure *)callable)->fn : NULL;
-    if (!fn || !function_scoped_borrow_valid(fn) ||
+    if (!borrows || !fn || !function_scoped_borrows_valid(fn, count) ||
         !function_concurrency_valid(fn, vm->global_size))
         return entry_rejected(error, "callback requires a verified scoped-borrow contract");
-    FunctionParameter p = fn->concurrency.parameters[0];
-    if (!data || size != p.borrow_size || transfer != p.borrow_transfer || drop != p.borrow_drop)
-        return entry_rejected(error, "protected borrow type/layout mismatch");
-    void *argument = data;
-    if (!p.borrow_indirect) memcpy(&argument, data, sizeof argument);
-    return call_vm(vm, callable, &argument, sizeof argument, result, result_capacity, error, false, false, true, NULL);
+    void *single;
+    void **arguments = count == 1 ? &single : malloc(count * sizeof *arguments);
+    if (!arguments) return entry_rejected(error, "out of memory staging protected borrows");
+    for (size_t i = 0; i < count; i++) {
+        FunctionParameter p = fn->concurrency.parameters[i];
+        VMScopedBorrow b = borrows[i];
+        if (!b.data || b.size != p.borrow_size || b.transfer != p.borrow_transfer || b.drop != p.borrow_drop) {
+            if (count != 1) free(arguments);
+            return entry_rejected(error, "protected borrow type/layout mismatch");
+        }
+        arguments[i] = b.data;
+        if (!p.borrow_indirect) memcpy(&arguments[i], b.data, sizeof(void *));
+    }
+    int status = call_vm(vm, callable, arguments, count * sizeof(void *), result, result_capacity, error, false, false, true, NULL);
+    if (count != 1) free(arguments);
+    return status;
 }

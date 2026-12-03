@@ -288,7 +288,7 @@ allocation/recursion failures. Scoped callbacks reject retaining/returning the
 loan, consuming it, structural graph mutation and unrelated reference operations.
 Result type shapes also reject embedded references or unverified callable graphs.
 
-Format 28 stores scoped summaries and each explicit reference parameter's
+Format 29 stores scoped summaries and each explicit reference parameter's
 referent size, transfer shape, destructor and direct/indirect representation.
 The loader checks these records before use. `vm_call_scoped` is private to the
 resource implementation: it validates the callback and exact protected layout,
@@ -297,5 +297,20 @@ before returning to the lock owner. Workers may retain verified reference-using
 callback/helper code as dependencies; their entry function still must prove all
 reference accesses are discharged by a scoped boundary. Blocking synchronization
 is a separate transitive effect, admitted for workers and rejected in this
-single-lock callback profile. Inline captures are copied; managed captures remain
+scoped callback profile. Inline captures are copied; managed captures remain
 unverified for scoped callbacks.
+
+`concurrency_scoped_borrows` checks all managed/reference parameters together as
+protected loan origins. This supports callbacks and helpers using several
+protected inputs without treating the second input as an unrelated reference.
+It has a separate generation cache; single-parameter and ordinary loan facts
+retain their original meanings. Group summaries reject escapes from any input,
+including references hidden in returned containers or retained closures. Helper
+return loans may be copied into scalar results, but cannot leave the callback.
+Group facts survive format 29 images and guide worker dependency admission.
+
+`vm_call_scoped_many` validates each concrete borrow layout and stages callback
+arguments in their original order. Shared multi-lock entry retains, sorts and
+deduplicates control blocks before locking, then releases acquired locks in
+reverse order on every exit. The same control can supply several callback
+arguments; ownership publication still requires distinct owning wrappers.

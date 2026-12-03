@@ -178,6 +178,7 @@ typedef enum {
     OP_SHARED_NEW, /* A handle, B source owner slot, C size/drop descriptor register */
     OP_SHARED_CLONE, /* A new owning wrapper, B handle */
     OP_SHARED_WITH_LOCK, /* A result, B handle/callback block, C result bytes */
+    OP_SHARED_WITH_LOCKS, /* A result, B callback/handles block, C handle count */
     OP_COUNT
 } OpCode;
 

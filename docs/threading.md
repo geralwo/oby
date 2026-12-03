@@ -108,7 +108,7 @@ lowered native helpers are rejected by runtime admission. Nested spawn/join and
 passing thread handles across worker boundaries remain unverified. Keep graphics
 and audio operations on their required threads.
 
-The initial target is Linux x86-64/WSL. Source execution, format **28** images,
+The initial target is Linux x86-64/WSL. Source execution, format **29** images,
 `oby-run` and bundles use the same runtime; rebuild older artifacts.
 Channels, atomics and cancellation tokens remain planned
 extensions. See [concurrency analysis](concurrency-analysis.md)
@@ -152,8 +152,7 @@ Callback failures unwind before the runtime releases the mutex, preserving the
 copied error and trace. Later operations can acquire the same lock.
 
 The current profile permits reads and inline field/element writes. Structural
-graph mutation and nested lock acquisition require further borrowing and
-multi-lock work. Blocking synchronization effects propagate through helpers, so
+graph mutation requires further borrowing work. Blocking synchronization effects propagate through helpers, so
 a nested `with_lock` cannot hide behind an ordinary function call. Runtime guards
 also reject recursive/nested acquisition before blocking. Direct checked
 constructors and clones establish ownership roots; indirect constructor values
@@ -166,3 +165,32 @@ protected value with its retained artifact/schema. A worker receives a distinct
 wrapper through the ordinary checked ownership handoff. Its cleanup releases
 that wrapper without invalidating the parent's clones. The artifact stays alive
 until all protected values and callbacks using it are finished.
+
+## Locking several Shared values
+
+`Shared::with_locks(handles..., operation)` accepts one or more Shared handles,
+which may protect different types. Its callback takes a corresponding non-moving
+`ref<T>` parameter for each handle and returns R with the same escape checks as
+`with_lock`.
+
+```oby
+move_one := (ref<Account> from, ref<Account> to) {
+    from.balance -= 1
+    to.balance += 1
+}
+Shared::with_locks(source, destination, move_one)
+```
+
+The helper evaluates handle arguments in order, followed by the callback.
+It locks each distinct control block once in a stable order, independently of
+argument order. The callback receives references in argument order. Repeating a
+handle, or passing clones of the same handle, passes aliases to the same value;
+it does not attempt to acquire that mutex twice. Opposite argument orders in
+different workers therefore use the same lock order.
+
+Every lock is released after normal return or callback failure. Failure to acquire
+a later lock releases earlier acquisitions; staging and layout failures also
+leave the locks usable. A callback error preserves writes already performed;
+locking does not provide transaction rollback. Nested acquisitions inside the
+callback remain rejected: include all required handles in one `with_locks` call.
+See [the runnable account/ledger example](../tests/shared_multilock_test.oby).

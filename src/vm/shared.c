@@ -87,22 +87,56 @@ Obj *vm_shared_clone(Obj *value, BytecodeStorage *storage, VMError *error) {
     return (Obj *)copy;
 }
 int vm_shared_with_lock(VM *vm, Obj *value, Obj *operation, void *result, size_t capacity, VMError *error) {
+    return vm_shared_with_locks(vm, &value, 1, operation, result, capacity, error);
+}
+static int control_order(const void *left, const void *right) {
+    uintptr_t a = (uintptr_t)*(SharedControl *const *)left, b = (uintptr_t)*(SharedControl *const *)right;
+    return (a > b) - (a < b);
+}
+int vm_shared_with_locks(VM *vm, Obj *const *values, size_t count, Obj *operation,
+                         void *result, size_t capacity, VMError *error) {
     if (error) memset(error, 0, sizeof *error);
-    if (!vm_shared_valid(value, vm->storage)) return reject(error, "with_lock requires a matching live Shared handle");
-    SharedControl *control = ((SharedHandle *)value)->control;
-    if (locked) return reject(error, locked == control ? "recursive Shared lock acquisition" : "nested Shared locks require the multi-lock operation");
-    /* A caller owns its wrapper for this synchronous operation. Keep the
-       control alive until callback unwinding and unlocking have completed. */
-    size_t refs = atomic_load_explicit(&control->refs, memory_order_relaxed);
-    do {
-        if (refs == SIZE_MAX) return reject(error, "too many active Shared operations");
-    } while (!atomic_compare_exchange_weak_explicit(&control->refs, &refs, refs + 1, memory_order_relaxed, memory_order_relaxed));
-    if (pthread_mutex_lock(&control->mutex)) { release(control); return reject(error, "cannot acquire Shared mutex"); }
-    locked = control;
-    int status = vm_call_scoped(vm, operation, control->data, control->size, control->transfer, control->drop,
-        result, capacity, error);
+    if (!values || !count || count > SIZE_MAX / sizeof(VMScopedBorrow) || count > SIZE_MAX / sizeof(SharedControl *))
+        return reject(error, "with_locks requires concrete Shared handles");
+    if (locked) return reject(error, "recursive or nested Shared lock acquisition requires one with_locks operation");
+    SharedControl *single;
+    VMScopedBorrow single_borrow;
+    SharedControl **controls = count == 1 ? &single : malloc(count * sizeof *controls);
+    VMScopedBorrow *borrows = count == 1 ? &single_borrow : malloc(count * sizeof *borrows);
+    int status = 1;
+    size_t unique = 0, retained = 0, acquired = 0;
+    if (!controls || !borrows) { reject(error, "out of memory staging Shared locks"); goto done; }
+    for (size_t i = 0; i < count; i++) {
+        if (!vm_shared_valid(values[i], vm->storage)) {
+            reject(error, "with_lock requires a matching live Shared handle"); goto done;
+        }
+        SharedControl *control = ((SharedHandle *)values[i])->control;
+        controls[i] = control;
+        borrows[i] = (VMScopedBorrow){control->data, control->size, control->transfer, control->drop};
+    }
+    if (count > 1) qsort(controls, count, sizeof *controls, control_order);
+    for (size_t i = 0; i < count; i++)
+        if (!unique || controls[i] != controls[unique - 1]) controls[unique++] = controls[i];
+    /* Retain distinct controls before locking; duplicate arguments keep their
+       original borrow positions but acquire their common mutex only once. */
+    for (; retained < unique; retained++) {
+        SharedControl *control = controls[retained];
+        size_t refs = atomic_load_explicit(&control->refs, memory_order_relaxed);
+        do {
+            if (refs == SIZE_MAX) { reject(error, "too many active Shared operations"); goto done; }
+        } while (!atomic_compare_exchange_weak_explicit(&control->refs, &refs, refs + 1, memory_order_relaxed, memory_order_relaxed));
+    }
+    for (; acquired < unique; acquired++)
+        if (pthread_mutex_lock(&controls[acquired]->mutex)) { reject(error, "cannot acquire Shared mutex"); goto done; }
+    locked = controls[0];
+    status = vm_call_scoped_many(vm, operation, borrows, count, result, capacity, error);
     locked = NULL;
-    int unlock_status = pthread_mutex_unlock(&control->mutex);
-    release(control);
-    return !status && unlock_status ? reject(error, "cannot release Shared mutex") : status;
+done:
+    while (acquired) {
+        int unlock_status = pthread_mutex_unlock(&controls[--acquired]->mutex);
+        if (!status && unlock_status) status = reject(error, "cannot release Shared mutex");
+    }
+    while (retained) release(controls[--retained]);
+    if (count != 1) { free(controls); free(borrows); }
+    return status;
 }

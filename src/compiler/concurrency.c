@@ -162,7 +162,8 @@ static void scan(ASTNode *node, void *context) {
         if (node->sema.resource_entry ||
             (node->sema.builtin >= BUILTIN_THREAD_SPAWN && node->sema.builtin <= BUILTIN_THREAD_OUTCOME_VALUE))
             effect(analysis, CONCURRENCY_UNKNOWN, node);
-        else if (node->sema.builtin == BUILTIN_SHARED_WITH_LOCK) effect(analysis, CONCURRENCY_BLOCKING, node);
+        else if (node->sema.builtin == BUILTIN_SHARED_WITH_LOCK || node->sema.builtin == BUILTIN_SHARED_WITH_LOCKS)
+            effect(analysis, CONCURRENCY_BLOCKING, node);
         else if (node->sema.builtin == BUILTIN_REFERENCE || node->sema.builtin == BUILTIN_FREE ||
             node->sema.builtin == BUILTIN_MALLOC_STRING) effect(analysis, CONCURRENCY_REFERENCE_MEMORY, node);
         else if (node->sema.builtin == BUILTIN_NONE &&
@@ -361,22 +362,24 @@ static void thread_boundaries(ASTNode *node, void *context) {
         }
     }
     if (node->kind == AST_CALL && !node->sema.resource_entry &&
-        node->sema.builtin >= BUILTIN_SHARED_NEW && node->sema.builtin <= BUILTIN_SHARED_WITH_LOCK) {
+        node->sema.builtin >= BUILTIN_SHARED_NEW && node->sema.builtin <= BUILTIN_SHARED_WITH_LOCKS) {
         Symbol *target = node->as.call.callee->sym;
-        if (!target || target->concurrency_mutated || target->address_taken) {
+        if (node->sema.builtin != BUILTIN_SHARED_WITH_LOCKS && (!target || target->concurrency_mutated || target->address_taken)) {
             diag_error(proof->sema->diag, node->token, "Shared operations require a stable checked method");
             proof->sema->had_error = true;
         }
         if (node->sema.builtin == BUILTIN_SHARED_NEW) {
             ConcurrencyTransfer value = {*(ASTNode **)array_get(node->as.call.args, 0), node->as.call.callee->type->params[0]};
             if (array_push(proof->boundaries, &value) != 0) proof->failed = true;
-        } else if (node->sema.builtin == BUILTIN_SHARED_WITH_LOCK) {
-            ASTNode *callback = *(ASTNode **)array_get(node->as.call.args, 1);
+        } else if (node->sema.builtin == BUILTIN_SHARED_WITH_LOCK || node->sema.builtin == BUILTIN_SHARED_WITH_LOCKS) {
+            ASTNode *callback = *(ASTNode **)array_get(node->as.call.args, array_length(node->as.call.args) - 1);
             uint32_t shape = concurrency_transfer_requirements(callback->type->ret);
             ASTNode *implementation = concurrency_callable_implementation(proof->sema, callback);
-            if (!implementation || type_param_moves(callback->type, 0) ||
+            bool consumes = false;
+            for (size_t i = 0; i < callback->type->param_count; i++) consumes |= type_param_moves(callback->type, i);
+            if (!implementation || consumes ||
                 (concurrency_callable_effects(proof->sema, callback) & ~CONCURRENCY_REFERENCE_MEMORY) ||
-                (concurrency_scoped_parameter_effects(proof->sema, callback, 0) &
+                (concurrency_scoped_borrows(proof->sema, callback) &
                     ~(CONCURRENCY_PARAMETER_READ | CONCURRENCY_PARAMETER_WRITE_INLINE)) ||
                 (shape != CONCURRENCY_TRANSFER_INLINE && shape != CONCURRENCY_TRANSFER_OWNED)) {
                 diag_error(proof->sema->diag, callback->token,

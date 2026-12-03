@@ -258,7 +258,7 @@ static size_t stored_root(Proof *proof, ASTNode *node, const Type *storage_type)
    primitive has a concrete ownership-result contract. Mutation, bound aliases,
    extra arguments/statements and ordinary similarly named factories do not. */
 static bool runtime_owned_result(Proof *proof, ASTNode *call) {
-    if (!call->sema.resource_entry && call->sema.builtin >= BUILTIN_SHARED_NEW && call->sema.builtin <= BUILTIN_SHARED_WITH_LOCK)
+    if (!call->sema.resource_entry && call->sema.builtin >= BUILTIN_SHARED_NEW && call->sema.builtin <= BUILTIN_SHARED_WITH_LOCKS)
         return true; /* the public boundary is checked before this region proof */
     ASTNode *callee = call->as.call.callee;
     Symbol *target = callee->sym;
@@ -326,7 +326,8 @@ static size_t expression(Proof *proof, ASTNode *node) {
             if (is_handoff(proof, argument)) continue;
             if (node->sema.builtin == BUILTIN_REFERENCE) { result = lender(proof, argument); continue; }
             bool shared_borrow = !node->sema.resource_entry &&
-                (node->sema.builtin == BUILTIN_SHARED_CLONE || node->sema.builtin == BUILTIN_SHARED_WITH_LOCK);
+                (node->sema.builtin == BUILTIN_SHARED_CLONE || node->sema.builtin == BUILTIN_SHARED_WITH_LOCK ||
+                 node->sema.builtin == BUILTIN_SHARED_WITH_LOCKS);
             bool scoped = shared_borrow || (argument_root && target && concurrency_parameter_is_scoped(proof->sema, node->as.call.callee, i));
             if (!scoped) escape(proof, argument_root);
             if (argument_root && argument->sema.transfers) {

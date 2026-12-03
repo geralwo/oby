@@ -37,6 +37,15 @@ int main(void) {
     rejects("read := (ref<int> value) -> int { return value }\nlock_again := (ref<int> value) -> int { inner := Shared<int>(0); return inner.with_lock(read) }\nrun := () { shared := Shared<int>(0); shared.with_lock(lock_again) }", "verified scoped callback");
     rejects("run := () { shared := Shared<int>(0); values := [1]; shared.with_lock((ref<int> value) -> int { return values[0] + value }) }", "verified scoped callback");
     rejects("run := () { shared := Shared<int>(0); shared.with_lock((int value) -> int { return value }) }", "expected 'ref<int>'");
+    rejects("Shared::with_locks()", "needs Shared handles");
+    rejects("f := (ref<int> a) {}\nShared::with_locks(42, f)", "must be a Shared<T>");
+    rejects("f := (ref<int> a) {}\nrun := () { a := Shared<int>(0); Shared::with_locks(a, a, f) }", "one ref<T> per handle");
+    rejects("f := (ref<int> a, ref<float> b) {}\nrun := () { a := Shared<int>(0); Shared::with_locks(a, a, f) }", "matching its handle");
+    rejects("f := (ref<int> a) {}\nrun := () { a := Shared<int>(0); Shared<int>::with_locks(a, f) }", "infers its types");
+    rejects("f := (ref<int> a, ref<int> b) -> ref<int> { return b }\nrun := () { a := Shared<int>(0); Shared::with_locks(a, a, f) }", "protected aliases cannot escape");
+    rejects("Holder := type { ref<int> value = null }\nf := (ref<int> a, ref<int> b) -> Holder { Holder h = { value = b }; return move h }\nrun := () { a := Shared<int>(0); Shared::with_locks(a, a, f) }", "protected aliases cannot escape");
+    rejects("ref<int> saved = null\nf := (ref<int> a, ref<int> b) { $saved = b }\nrun := () { a := Shared<int>(0); Shared::with_locks(a, a, f) }", "verified scoped callback");
+    rejects("ref<int> outside = null\nhelper := (ref<int> a, ref<int> b) -> int { return a + b + $outside }\nf := (ref<int> a, ref<int> b) -> int { return helper(a, b) }\nrun := () { a := Shared<int>(0); Shared::with_locks(a, a, f) }", "unrelated references");
     puts("Shared boundaries reject aliases, hidden escapes, unrelated references, nested locks and unverified callbacks");
     return 0;
 }

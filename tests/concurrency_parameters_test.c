@@ -30,7 +30,7 @@ static void check(const char *source, size_t index, uint32_t required, bool scop
     assert(concurrency_parameter_effects(&frontend.sema, function, 9999) == CONCURRENCY_PARAMETER_UNKNOWN);
     frontend_free(&frontend);
 }
-static void check_protected(const char *source, uint32_t required, uint32_t forbidden) {
+static void check_borrows(const char *source, uint32_t required, uint32_t forbidden, bool group) {
     Frontend frontend;
     frontend_init(&frontend); frontend.natives = native_catalog();
     diag_set_capture(&frontend.diag, true);
@@ -42,17 +42,22 @@ static void check_protected(const char *source, uint32_t required, uint32_t forb
     }
     ASTNode *function = scope_lookup(frontend.sema.global, "inspect")->decl->as.assign.value;
     for (int generation = 0; generation < 2; generation++) {
-        uint32_t actual = concurrency_scoped_parameter_effects(&frontend.sema, function, 0);
+        uint32_t actual = group ? concurrency_scoped_borrows(&frontend.sema, function) :
+            concurrency_scoped_parameter_effects(&frontend.sema, function, 0);
         if ((actual & required) != required || (actual & forbidden)) {
             fprintf(stderr, "protected flags %u require %u forbid %u\n%s", actual, required, forbidden, source);
             abort();
         }
-        assert(concurrency_scoped_parameter_effects(&frontend.sema, function, 0) == actual);
+        assert((group ? concurrency_scoped_borrows(&frontend.sema, function) :
+            concurrency_scoped_parameter_effects(&frontend.sema, function, 0)) == actual);
         /* A stricter callback query must not poison ordinary handoff facts. */
         (void)concurrency_parameter_effects(&frontend.sema, function, 0);
         assert(concurrency_analyze(&frontend.sema, NULL, 0));
     }
     frontend_free(&frontend);
+}
+static void check_protected(const char *source, uint32_t required, uint32_t forbidden) {
+    check_borrows(source, required, forbidden, false);
 }
 int main(void) {
     assert(native_add("parameter_keep", unused, "(ref<int>) -> void"));
@@ -94,6 +99,16 @@ int main(void) {
         CONCURRENCY_PARAMETER_UNKNOWN, 0);
     check_protected("ref<int> other = null\nhelper := () -> int { return $other }\ninspect := (ref<int> value) -> int { return helper() + value }",
         CONCURRENCY_PARAMETER_UNKNOWN, 0);
+    check_borrows("inspect := (ref<int> a, ref<int> b) -> int { a += 1; return a + b }",
+        CONCURRENCY_PARAMETER_WRITE_INLINE, unsafe, true);
+    check_borrows("helper := (ref<int> a, ref<int> b) { a += b }\ninspect := (ref<int> a, ref<int> b) { helper(a, b) }",
+        CONCURRENCY_PARAMETER_WRITE_INLINE, unsafe, true);
+    check_borrows("view := (ref<int> a, ref<int> b) -> ref<int> { return b }\ninspect := (ref<int> a, ref<int> b) -> int { return view(a, b) + 1 }",
+        CONCURRENCY_PARAMETER_READ, unsafe, true);
+    check_borrows("view := (ref<int> a, ref<int> b) -> ref<int> { return b }\ninspect := (ref<int> a, ref<int> b) -> ref<int> { return view(a, b) }",
+        CONCURRENCY_PARAMETER_RETURN_ALIAS, 0, true);
+    check_borrows("ref<int> other = null\nhelper := (ref<int> a, ref<int> b) -> int { return a + b + $other }\ninspect := (ref<int> a, ref<int> b) -> int { return helper(a, b) }",
+        CONCURRENCY_PARAMETER_UNKNOWN, 0, true);
     puts("parameter contracts prove scoped reads/inline writes and propagate retention, returned loans, graph writes and unknown calls");
     return 0;
 }

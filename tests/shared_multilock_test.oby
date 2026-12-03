@@ -1,0 +1,64 @@
+Account := type { balance := 0 }
+Ledger := type { entries := 0 }
+type Transfer = (ref<Account>, ref<Account>, ref<Ledger>) -> int
+
+shift := (ref<int> from, ref<int> to) { from -= 1; to += 1 }
+transfer := (ref<Account> from, ref<Account> to, ref<Ledger> ledger) -> int {
+    shift(from.balance, to.balance)
+    ledger.entries += 1
+    return from.balance + to.balance
+}
+work := (Shared<Account> from, Shared<Account> to, Shared<Ledger> ledger, int n) {
+    for (i := 0; i < n; i += 1) { Shared::with_locks(from, to, ledger, transfer) }
+}
+read_balance := (ref<Account> account) -> int { return account.balance }
+read_entries := (ref<Ledger> ledger) -> int { return ledger.entries }
+collect := (ref<Account> first, ref<Account> second) -> int[] { return [first.balance + 0, second.balance + 0] }
+length := (int[] values) -> int { return values.length }
+sum := (ref<int> first, ref<int> second) -> int { return first + second }
+mixed := (ref<int> whole, ref<float> fraction) -> float { return whole + fraction }
+describe := (ref<int> first, ref<int> second) -> String { return "${first},${second}" }
+lock_pack := <Handles...>(Handles... handles) -> int { return Shared::with_locks(handles..., sum) }
+evaluation_order := 0
+tagged := (Shared<int> value, int digit) -> Shared<int> {
+    $evaluation_order = $evaluation_order * 10 + digit
+    return value.clone()
+}
+run := () {
+    Account a = { balance = 100 }
+    Account b = { balance = 200 }
+    Ledger record = {}
+    first := Shared<Account>(move a)
+    second := Shared<Account>(move b)
+    ledger := Shared<Ledger>(move record)
+    Transfer operation = transfer
+    assert(Shared::with_locks(first, second, ledger, operation) == 300)
+    alias := first.clone()
+    assert(Shared::with_locks(first, alias, ledger, transfer) == 198)
+    assert(Shared::with_locks(first, first, ledger, transfer) == 198)
+    assert(first.with_lock(read_balance) == 99)
+    forward := Thread::spawn(first.clone(), second.clone(), ledger.clone(), 100, work)
+    backward := Thread::spawn(second.clone(), first.clone(), ledger.clone(), 100, work)
+    forward.join()
+    backward.join()
+    assert(first.with_lock(read_balance) == 99)
+    assert(second.with_lock(read_balance) == 201)
+    assert(ledger.with_lock(read_entries) == 203)
+    values := Shared::with_locks(first, second, collect)
+    worker := Thread::spawn(move values, length)
+    assert(worker.join() == 2)
+    Shared::with_locks(first, second, collect)
+    left := Shared<int>(7)
+    right := Shared<int>(11)
+    assert(lock_pack(left, right) == 18)
+    fraction := Shared<float>(0.5)
+    assert(Shared::with_locks(left, fraction, mixed) == 7.5)
+    assert(Shared::with_locks(left, right, describe) == "7,11")
+    assert(Shared::with_locks(tagged(left, 1), tagged(right, 2), sum) == 18)
+    assert($evaluation_order == 12)
+    offset := 3
+    assert(Shared::with_locks(left, right, (ref<int> x, ref<int> y) -> int { return x + y + offset }) == 21)
+    assert(Shared::with_locks(left, (ref<int> value) -> int { return value }) == 7)
+}
+run()
+print("multiple Shared locks ok\n")

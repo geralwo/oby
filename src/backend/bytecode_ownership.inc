@@ -32,7 +32,7 @@ static void finish_spills(Codegen *cg) {
         case OP_BNOT: case OP_NOT: case OP_GETFIELD: case OP_EXTRACT_FIELD:
         case OP_ARRAY_POP: case OP_APPEND: case OP_CONV: case OP_DROP_IF: mask = 3; break;
         case OP_THREAD_SPAWN: case OP_THREAD_JOIN: mask = 3; break;
-        case OP_SHARED_CLONE: case OP_SHARED_WITH_LOCK: mask = 3; break;
+        case OP_SHARED_CLONE: case OP_SHARED_WITH_LOCK: case OP_SHARED_WITH_LOCKS: mask = 3; break;
         case OP_THREAD_OUTCOME_OK: case OP_THREAD_OUTCOME_ERROR:
         case OP_THREAD_OUTCOME_TRACE: case OP_THREAD_OUTCOME_VALUE: mask = 3; break;
         case OP_ADD_INT: case OP_SUB_INT: case OP_MUL_INT: case OP_DIV_INT: case OP_MOD_INT:

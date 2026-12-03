@@ -83,10 +83,11 @@ void function_emit(Function *f, Instruction ins) {
 bool function_concurrency_valid(const Function *f, size_t global_size) {
     const FunctionConcurrency *c = &f->concurrency;
     if (!c->checked) return !c->calls_native && !c->effects && !c->body_effects &&
-        !c->capture_effects && !c->result_transfer && !c->parameters && !c->captures && !c->global_count && !c->globals;
+        !c->capture_effects && !c->result_transfer && !c->scoped_borrows && !c->parameters && !c->captures && !c->global_count && !c->globals;
     if ((c->effects & ~CONCURRENCY_ALL_EFFECTS) ||
         c->effects != (c->body_effects | c->capture_effects) ||
-        (c->result_transfer & ~CONCURRENCY_ALL_TRANSFER_REQUIREMENTS) || f->param_count < 0 ||
+        (c->result_transfer & ~CONCURRENCY_ALL_TRANSFER_REQUIREMENTS) ||
+        (c->scoped_borrows & ~CONCURRENCY_ALL_PARAMETER_EFFECTS) || f->param_count < 0 ||
         (f->param_count && !c->parameters) || (f->up_count && (!c->captures || !f->up_off || !f->up_size)) ||
         (c->global_count && !c->globals)) return false;
     size_t offset = 0;
@@ -122,24 +123,28 @@ bool function_concurrency_valid(const Function *f, size_t global_size) {
     return true;
 }
 
-bool function_scoped_borrow_valid(const Function *f) {
-    if (!f || !f->concurrency.checked || f->concurrency.calls_native || f->param_count != 1 ||
-        !f->concurrency.parameters || f->parameter_bytes != sizeof(void *) ||
+bool function_scoped_borrows_valid(const Function *f, size_t count) {
+    if (!f || !count || count > SIZE_MAX / sizeof(void *) || !f->concurrency.checked || f->concurrency.calls_native ||
+        f->param_count < 0 || (size_t)f->param_count != count ||
+        !f->concurrency.parameters || f->parameter_bytes != count * sizeof(void *) ||
         (f->concurrency.effects & ~CONCURRENCY_REFERENCE_MEMORY) || f->concurrency.capture_effects ||
+        (f->concurrency.scoped_borrows & ~(CONCURRENCY_PARAMETER_READ | CONCURRENCY_PARAMETER_WRITE_INLINE)) ||
         (f->concurrency.result_transfer != CONCURRENCY_TRANSFER_INLINE &&
          f->concurrency.result_transfer != CONCURRENCY_TRANSFER_OWNED)) return false;
-    FunctionParameter p = f->concurrency.parameters[0];
-    if (p.moves || p.transfer != CONCURRENCY_TRANSFER_BORROWED || !p.borrow_size ||
-        (p.scoped_loans & ~(CONCURRENCY_PARAMETER_READ | CONCURRENCY_PARAMETER_WRITE_INLINE)) ||
-        (p.borrow_transfer != CONCURRENCY_TRANSFER_INLINE && p.borrow_transfer != CONCURRENCY_TRANSFER_OWNED)) return false;
-    if (p.borrow_transfer ? p.borrow_indirect || !f->schema || p.borrow_drop >= f->schema->count :
-        !p.borrow_indirect || p.borrow_drop != DROP_NONE) return false;
+    for (size_t i = 0; i < count; i++) {
+        FunctionParameter p = f->concurrency.parameters[i];
+        if (p.moves || p.transfer != CONCURRENCY_TRANSFER_BORROWED || !p.borrow_size ||
+            (p.borrow_transfer != CONCURRENCY_TRANSFER_INLINE && p.borrow_transfer != CONCURRENCY_TRANSFER_OWNED)) return false;
+        if (p.borrow_transfer ? p.borrow_indirect || !f->schema || p.borrow_drop >= f->schema->count :
+            !p.borrow_indirect || p.borrow_drop != DROP_NONE) return false;
+    }
     if (f->concurrency.result_transfer ? f->result_bytes != sizeof(void *) || !f->schema || f->result_drop >= f->schema->count :
         f->result_drop != DROP_NONE) return false;
     for (size_t i = 0; i < f->up_count; i++)
         if (!f->concurrency.captures || f->concurrency.captures[i].transfer || f->concurrency.captures[i].moves) return false;
     return true;
 }
+bool function_scoped_borrow_valid(const Function *f) { return function_scoped_borrows_valid(f, 1); }
 
 int function_add_const(Function *f, Const c) {
     /* A string in the pool is program-owned: the script must not release it

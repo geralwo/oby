@@ -11,7 +11,7 @@ typedef struct {
     Array *aliases;
     uint32_t effects;
     size_t reads;
-    bool changed, failed, strict;
+    bool changed, failed, strict, group;
 } Loans;
 
 static bool alias(Loans *loans, Symbol *symbol) {
@@ -120,7 +120,8 @@ static bool expression_raw(Loans *loans, ASTNode *node) {
             if (array_operation) loans->effects |= CONCURRENCY_PARAMETER_RETAIN;
             else if (node->sema.builtin == BUILTIN_FREE) loans->effects |= CONCURRENCY_PARAMETER_CONSUME;
             else {
-                uint32_t effects = parameter_effects(loans->sema, node->as.call.callee, i, loans->strict);
+                uint32_t effects = loans->group ? concurrency_scoped_borrows(loans->sema, node->as.call.callee) :
+                    parameter_effects(loans->sema, node->as.call.callee, i, loans->strict);
                 loans->effects |= effects & ~CONCURRENCY_PARAMETER_RETURN_ALIAS;
                 if (effects & (CONCURRENCY_PARAMETER_RETURN_ALIAS | CONCURRENCY_PARAMETER_UNKNOWN)) result = true;
             }
@@ -259,6 +260,41 @@ uint32_t concurrency_parameter_effects(Sema *sema, ASTNode *callable, size_t ind
 }
 uint32_t concurrency_scoped_parameter_effects(Sema *sema, ASTNode *callable, size_t index) {
     return parameter_effects(sema, callable, index, true);
+}
+uint32_t concurrency_scoped_borrows(Sema *sema, ASTNode *callable) {
+    ASTNode *function = concurrency_callable_implementation(sema, callable);
+    if (!function || sema->concurrency_parameter_depth >= 128) return CONCURRENCY_PARAMETER_UNKNOWN;
+    if (function->sema.concurrency_borrow_epoch != sema->concurrency_epoch) {
+        function->sema.concurrency_borrow_epoch = sema->concurrency_epoch;
+        function->sema.concurrency_borrow_group = 0;
+    }
+    uint32_t *cached = &function->sema.concurrency_borrow_group;
+    if (*cached & PARAMETER_COMPLETE) return *cached & ~(PARAMETER_COMPLETE | PARAMETER_CHECKING);
+    if (*cached & PARAMETER_CHECKING) return CONCURRENCY_PARAMETER_UNKNOWN;
+    *cached = PARAMETER_CHECKING;
+    Loans loans = {.sema = sema, .function = function, .aliases = array_new(sizeof(ParameterAlias)),
+        .strict = true, .group = true};
+    if (!loans.aliases) loans.failed = true;
+    for (size_t i = 0; i < function->type->param_count; i++) {
+        if (i >= array_length(function->as.func.params)) { loans.failed = true; break; }
+        ASTNode *parameter = *(ASTNode **)array_get(function->as.func.params, i);
+        uint32_t shape = concurrency_transfer_requirements(parameter->type);
+        if (shape) {
+            if (shape & ~(CONCURRENCY_TRANSFER_OWNED | CONCURRENCY_TRANSFER_BORROWED))
+                loans.effects |= CONCURRENCY_PARAMETER_UNKNOWN;
+            add_alias(&loans, parameter->sym);
+            if (type_param_moves(function->type, i)) loans.effects |= CONCURRENCY_PARAMETER_CONSUME;
+        }
+    }
+    sema->concurrency_parameter_depth++;
+    do {
+        loans.changed = false;
+        statement(&loans, function->as.func.body);
+    } while (loans.changed && !loans.failed);
+    sema->concurrency_parameter_depth--;
+    array_destroy(loans.aliases);
+    *cached = PARAMETER_COMPLETE | (loans.failed ? CONCURRENCY_PARAMETER_UNKNOWN : loans.effects);
+    return *cached & ~PARAMETER_COMPLETE;
 }
 bool concurrency_parameter_is_scoped(Sema *sema, ASTNode *callable, size_t index) {
     uint32_t effects = concurrency_parameter_effects(sema, callable, index);

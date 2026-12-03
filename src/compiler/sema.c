@@ -5975,12 +5975,50 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
         case AST_CALL: {
             expand_value_arguments(s, node, scope);
             if (node->sema.builtin >= BUILTIN_THREAD_SPAWN && node->sema.builtin <= BUILTIN_THREAD_OUTCOME_VALUE) return node->type;
-            if (node->sema.builtin >= BUILTIN_SHARED_NEW && node->sema.builtin <= BUILTIN_SHARED_WITH_LOCK) return node->type;
+            if (node->sema.builtin >= BUILTIN_SHARED_NEW && node->sema.builtin <= BUILTIN_SHARED_WITH_LOCKS) return node->type;
             ASTNode *thread_core = node->as.call.callee;
             Array *thread_parts = thread_core->kind == AST_PATH ? thread_core->as.path.parts : NULL;
             size_t thread_argc = array_length(node->as.call.args);
             Symbol *thread_name = array_length(thread_parts) == 2 ?
                 scope_lookup(thread_core->as.path.is_global ? s->global : scope, ((PathSegment *)array_get(thread_parts, 0))->name) : NULL;
+            if (thread_name && thread_name->kind == SYM_TYPE && thread_name->type->shared_handle &&
+                !strcmp(((PathSegment *)array_get(thread_parts, 1))->name, "with_locks") &&
+                ((PathSegment *)array_get(thread_parts, 1))->is_static) {
+                if (thread_argc < 2) {
+                    sema_error(s, node->token, "Shared::with_locks needs Shared handles and a final callback");
+                    return node->type = s->types.unknown;
+                }
+                if (((PathSegment *)array_get(thread_parts, 0))->type_args || ((PathSegment *)array_get(thread_parts, 1))->type_args)
+                    sema_error(s, node->token, "Shared::with_locks infers its types from the handles and callback");
+                ASTNode *callback = *(ASTNode **)array_get(node->as.call.args, thread_argc - 1);
+                Type *operation = check_expr(s, callback, scope);
+                if (!operation || operation->kind != TYPE_FUNC || operation->param_count + 1 != thread_argc) {
+                    sema_error(s, callback->token, "Shared::with_locks callback needs one ref<T> per handle");
+                    return node->type = s->types.unknown;
+                }
+                Type **signature = arena_alloc(s->arena, thread_argc * sizeof *signature);
+                if (!signature) {
+                    sema_error(s, node->token, "out of memory specializing Shared::with_locks");
+                    return node->type = s->types.unknown;
+                }
+                for (size_t i = 0; i + 1 < thread_argc; i++) {
+                    ASTNode *argument = *(ASTNode **)array_get(node->as.call.args, i);
+                    Type *handle = check_expr(s, argument, scope);
+                    if (!type_is_shared(handle)) {
+                        sema_error(s, argument->token, "Shared::with_locks input %zu must be a Shared<T> handle", i + 1);
+                        signature[i] = s->types.unknown;
+                        continue;
+                    }
+                    signature[i] = handle;
+                    Type *value = *(Type **)array_get(handle->type_args, 0);
+                    if (operation->params[i] != type_reference(&s->types, value) || type_param_moves(operation, i))
+                        sema_error(s, callback->token, "Shared::with_locks callback parameter %zu must be a non-moving ref<T> matching its handle", i + 1);
+                }
+                signature[thread_argc - 1] = operation;
+                node->sema.builtin = BUILTIN_SHARED_WITH_LOCKS;
+                thread_core->type = type_func(&s->types, signature, thread_argc, operation->ret);
+                return node->type = operation->ret;
+            }
             if (thread_name && thread_name->kind == SYM_TYPE && thread_name->type->thread_handle &&
                 !strcmp(((PathSegment *)array_get(thread_parts, 1))->name, "spawn") &&
                 ((PathSegment *)array_get(thread_parts, 1))->is_static) {

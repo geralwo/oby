@@ -95,6 +95,7 @@ typedef enum {
     BUILTIN_SHARED_NEW,
     BUILTIN_SHARED_CLONE,
     BUILTIN_SHARED_WITH_LOCK,
+    BUILTIN_SHARED_WITH_LOCKS,
 } BuiltinId;
 
 /* What sema learned about a node, kept apart from the syntax: a freshly
@@ -113,6 +114,8 @@ typedef struct {
     uint64_t concurrency_parameter_epoch;
     uint32_t *concurrency_parameters; /* arena-owned, per concrete parameter */
     uint32_t *concurrency_scoped_parameters; /* includes unrelated reference use */
+    uint64_t concurrency_borrow_epoch;
+    uint32_t concurrency_borrow_group; /* all protected parameters together */
     bool resource_entry; /* private prelude primitive, not a checked public call */
     bool resource_call_target;
     Symbol *implicit_receiver; /* function literal: lexical receiver for completion */
