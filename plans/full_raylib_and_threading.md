@@ -1,10 +1,50 @@
 # Complete raylib bindings, typed parameter packs, and general-purpose threading
 
-Status: implementation in progress; inventory and typed parameter packs are implemented.
+Status: implementation in progress; inventory, typed parameter packs, and the
+runtime-context/callable-entry foundation are implemented.
 
 Implementation started after checkpoint commit `4e35a25`. API inventory work is
 in `d7e7c91`; typed parameter packs are implemented as described below. Threading,
 additional C ABI support, and full raylib generation remain pending.
+
+### Progress: runtime contexts and callable entry
+
+- Added explicit execution contexts for arena selection, native/I/O errors,
+  interpolation scratch, random streams, and debug poison. Ambient contexts are
+  thread-local and release caches at thread exit. Nested callable entry uses a
+  fresh context and restores its caller's state.
+- Added `vm_prepare`, reentrant `vm_call`, copied `VMError` messages/traces, and
+  checked `vm_close`. Callback failures unwind only their own frames. Native
+  argument/result pointers remain stable across nested calls and large frames.
+- Independent VMs can overlap execution; a VM rejects concurrent entry from a
+  different thread and can migrate while idle under host synchronization. The
+  tests synchronize inside native dispatch to establish actual overlap.
+- Managed bytecode storage and destruction schemas use atomic reference counts.
+  After successful preparation, frontend/source/program/image wrappers can be
+  disposed while the VM retains code, constants, imports, and schemas. NativeHost
+  resources still belong to the host. Image format **23** stores concrete return
+  sizes and destruction metadata; old artifacts require recompilation.
+- Serialized registry registration and stable immutable catalog snapshots remove
+  registry publication races. Native invocations run without the registry lock.
+  Allocation statistics are thread-local; optional VM counters are atomic.
+- Fixed native argument/frame alignment, including direct calls, function-value
+  thunks, bound methods, concatenation, and interpolation. Owned borrowed call
+  arguments are preserved before aligned parameter relocation. An existing empty
+  String path now avoids passing a null buffer to zero-length `memcpy`.
+- Full suite: **361 passed, 0 failed**. Separate frontend and VM archives build.
+  Focused ASan/UBSan with leak detection and TSan cover context isolation,
+  concurrent registry growth, schema retention, native alignment, recursive
+  callable entry, closures, owned inputs/results, failure cleanup, wide returns,
+  artifact disposal, and VM admission/migration. On this WSL host, TSan requires
+  per-process `setarch x86_64 -R` to avoid its startup mapping conflict.
+- API/lifetime rules: `docs/runtime-contexts.md`. Reproduction scripts and logs
+  remain under `build/runtime-context-*` and `build/runtime-foundation-*`.
+- This is a foundation milestone, not completion of the native thread-safety
+  audit: shared I/O buffers/output state, terminal/input decoder state, mutable
+  SDK/package state, host resource lifetime, and graphics/audio affinity still
+  need explicit contracts. Language Thread/Shared APIs, checked concurrency
+  boundaries, libffi callbacks, C varargs/va_list, and full raylib generation are
+  still pending.
 
 ### Progress: baseline and API inventory
 

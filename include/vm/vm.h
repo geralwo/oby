@@ -3,7 +3,9 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdatomic.h>
 #include "core/arena.h"
+#include "core/context.h"
 #include "core/closure.h"
 #include "bytecode/function.h"
 
@@ -20,6 +22,11 @@ typedef struct {
 } Frame;
 
 typedef struct {
+    char message[512];
+    char trace[2048]; /* copied names/PCs; independent of code/program lifetime */
+} VMError;
+
+typedef struct {
     uint8_t *globals;     /* byte-addressed */
     size_t   global_size; /* bytes */
     uint8_t *stack;       /* byte-addressed */
@@ -31,10 +38,36 @@ typedef struct {
     NativeBinding *bindings;
     size_t binding_count;
     Arena    arena;       /* optional host/internal arena; script selection disabled */
+    RuntimeContext runtime;
+    _Atomic uintptr_t owner;
+    unsigned entry_depth;
+    Function *program;
+    bool root_ran;
+    BytecodeStorage *storage;
+    VMError error;
+    VMError *active_error;
 } VM;
 
 void vm_init(VM *vm, size_t global_size, const NativeHost *host);
 void vm_free(VM *vm);
+/* Fails without mutation if any invocation is active, including on this thread. */
+bool vm_close(VM *vm);
+
+/* Bind once, without executing top-level code. Managed artifact code remains
+   alive until vm_close even if the Image/BytecodeProgram wrapper is freed.
+   NativeHost resources remain host-owned and must outlive the VM. */
+int vm_prepare(VM *vm, Function *program, VMError *error);
+/* Invoke a borrowed Function or Closure using its concrete Oby parameter-byte
+   layout (not a C struct layout). Input size must match exactly; result capacity
+   must accommodate result_bytes. Outputs are written only after success.
+   Move parameters transfer to the VM only after entry is accepted. A returned
+   owned value belongs to the host. Arguments/closure must stay valid through
+   the call. Same-thread nested calls are supported; cross-thread concurrent
+   entry is rejected, and an idle VM may migrate between threads. */
+int vm_call(VM *vm, Obj *callable, const void *arguments, size_t argument_bytes,
+             void *result, size_t result_capacity, VMError *error);
+/* Observe only from the owning thread or while idle under host synchronization. */
+const VMError *vm_last_error(const VM *vm);
 
 /* Execute the top-level program (a compiled `Function`). Returns 0 on success,
    non-zero on a VM error. */

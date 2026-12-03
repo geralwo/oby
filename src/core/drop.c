@@ -7,17 +7,17 @@
 
 DropSchema *drop_schema_new(void) {
     DropSchema *schema = calloc(1, sizeof *schema);
-    if (schema) schema->refs = 1;
+    if (schema) atomic_init(&schema->refs, 1);
     return schema;
 }
 
 DropSchema *drop_schema_retain(DropSchema *schema) {
-    if (schema) schema->refs++;
+    if (schema) atomic_fetch_add_explicit(&schema->refs, 1, memory_order_relaxed);
     return schema;
 }
 
 void drop_schema_release(DropSchema *schema) {
-    if (!schema || --schema->refs) return;
+    if (!schema || atomic_fetch_sub_explicit(&schema->refs, 1, memory_order_acq_rel) != 1) return;
     for (size_t i = 0; i < schema->count; i++) {
         free((char *)schema->types[i].name);
         free(schema->types[i].fields);

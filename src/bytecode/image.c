@@ -5,6 +5,7 @@
 #include "core/arena.h"
 #include "core/bytes.h"
 #include "bytecode/image.h"
+#include "bytecode/program.h"
 
 /*
  * Program images: see include/bytecode/image.h and
@@ -24,6 +25,8 @@
  *    4  const_count, then per constant one tag byte and its payload
  *    4  param_count
  *    4  parameter_bytes
+ *    4  result_bytes
+ *    4  result_drop
  *    4  align_frame
  *    4  frame_size
  *    4  up_count
@@ -41,7 +44,7 @@
  */
 
 #define IMAGE_MAGIC "OBYIMAGE"
-#define IMAGE_VERSION 22u
+#define IMAGE_VERSION 23u
 #define IMAGE_HEADER_SIZE 36
 
 _Static_assert(sizeof(IMAGE_MAGIC) - 1 == 8, "image magic must be 8 bytes");
@@ -77,7 +80,8 @@ static bool function_size(const Function *fn, size_t *size) {
     size_t name_len = fn->name ? strlen(fn->name) : 0;
     if (name_len > 0xffffffffu || fn->code_len > 0xffffffffu ||
         fn->const_count > 0xffffffffu || fn->up_count > 0xffffffffu ||
-        fn->frame_size > 0xffffffffu || fn->parameter_bytes > fn->frame_size || fn->up_total > 0xffffffffu)
+        fn->frame_size > 0xffffffffu || fn->parameter_bytes > fn->frame_size ||
+        fn->result_bytes > fn->frame_size || fn->up_total > 0xffffffffu)
         return false;
 
     size_t total = 4 + name_len + 4 + fn->code_len * 8 + 4;
@@ -86,7 +90,7 @@ static bool function_size(const Function *fn, size_t *size) {
         if (!const_size(&fn->consts[i], &one)) return false;
         total += one;
     }
-    total += 4 * 6 + fn->up_count * 4 * 2;
+    total += 4 * 8 + fn->up_count * 4 * 2;
     total += 8 + fn->cleanup_count * 24;
     *size = total;
     return true;
@@ -281,6 +285,8 @@ unsigned char *image_write(Function *const *functions, size_t count,
         put_u32(buf + off, (uint32_t)fn->param_count);
         off += 4;
         put_u32(buf + off, (uint32_t)fn->parameter_bytes); off += 4;
+        put_u32(buf + off, (uint32_t)fn->result_bytes); off += 4;
+        put_u32(buf + off, fn->result_drop); off += 4;
         put_u32(buf + off, fn->align_frame ? 1u : 0u); off += 4;
         put_u32(buf + off, (uint32_t)fn->frame_size);
         off += 4;
@@ -487,13 +493,15 @@ static bool load_function(Reader *r, Function *fn, uint32_t function_index,
     }
 
     uint32_t param_count = 0, frame_size = 0, up_count = 0, up_total = 0;
-    uint32_t parameter_bytes = 0, align_frame = 0;
+    uint32_t parameter_bytes = 0, result_bytes = 0, align_frame = 0;
     if (!rd_u32(r, &param_count) || !rd_u32(r, &parameter_bytes) ||
+        !rd_u32(r, &result_bytes) || !rd_u32(r, &fn->result_drop) ||
         !rd_u32(r, &align_frame) || align_frame > 1 || !rd_u32(r, &frame_size) ||
         !rd_u32(r, &up_count) || !rd_u32(r, &up_total))
         return false;
-    if (parameter_bytes > frame_size) return false;
+    if (parameter_bytes > frame_size || result_bytes > frame_size) return false;
     fn->parameter_bytes = parameter_bytes;
+    fn->result_bytes = result_bytes;
     fn->align_frame = align_frame != 0;
     fn->param_count = (int)param_count;
     fn->frame_size = frame_size;
@@ -623,6 +631,8 @@ static bool load_image(const unsigned char *data, size_t len, Image *image) {
         for (size_t j = 0; ok && j < function->code_len; j += opcode_words(OP_GET(function->code[j])))
             if (OP_GET(function->code[j]) == OP_CALLNATIVE && OP_B(function->code[j]) >= imports->count) ok = false;
         if (function->capture_drop != DROP_NONE && function->capture_drop >= schema->count) ok = false;
+        if (function->result_drop != DROP_NONE &&
+            (function->result_drop >= schema->count || function->result_bytes != sizeof(void *))) ok = false;
         for (size_t j = 0; j < function->cleanup_count; j++)
             if ((function->cleanups[j].type != DROP_NONE && function->cleanups[j].type >= schema->count) ||
                 !bytecode_boundary(function->code,function->code_len,function->cleanups[j].begin) ||
@@ -638,6 +648,9 @@ static bool load_image(const unsigned char *data, size_t len, Image *image) {
         }
     }
     array_destroy(fixups);
+
+    BytecodeStorage *storage = ok ? bytecode_storage_create(functions, count, (size_t)global_size, schema, imports) : NULL;
+    if (!storage) ok = false;
 
     if (!ok) {
         native_imports_free(imports);
@@ -656,6 +669,7 @@ static bool load_image(const unsigned char *data, size_t len, Image *image) {
     image->global_size = (size_t)global_size;
     image->functions = functions;
     image->count = count;
+    image->storage = storage;
     return true;
 }
 
@@ -668,10 +682,15 @@ bool image_load(const unsigned char *data, size_t len, Image *image) {
 }
 
 void image_free(Image *image) {
-    native_imports_free(image->imports); image->imports = NULL;
-    for (size_t i = 0; i < image->count; i++) free_function(image->functions[i]);
+    if (image->storage) bytecode_storage_release(image->storage);
+    else {
+        native_imports_free(image->imports);
+        for (size_t i = 0; i < image->count; i++) free_function(image->functions[i]);
+        drop_schema_release(image->schema);
+    }
+    image->imports = NULL;
+    image->storage = NULL;
     free(image->functions);
-    drop_schema_release(image->schema);
     image->schema = NULL;
     image->entry = NULL;
     image->functions = NULL;

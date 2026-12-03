@@ -47,8 +47,11 @@ stores the data; its runtime host reads it without importing the compiler.
 `bytecode_generate` returns an owned `BytecodeProgram`. Its function names,
 constant strings, native import names/signatures and destruction schemas are
 independent of the frontend arena and source buffers. Free the frontend and
-source immediately after generation. Keep the artifact alive through VM execution
-and VM/global cleanup, then call `bytecode_program_free`.
+source immediately after generation. After successful `vm_prepare` (or the first
+`vm_run`), the VM retains the artifact's shared storage. The host can then call
+`bytecode_program_free` or `image_free`; code, constants, imports and schemas stay
+alive through VM/global cleanup. Before preparation, the wrapper owns that
+lifetime. Manually assembled unmanaged functions remain the host's responsibility.
 
 The target keeps descriptor-ID caches privately; the language `Type` model holds
 no bytecode destructor IDs. Hosts needing destruction IDs use
@@ -59,6 +62,9 @@ The CLI may use a larger-stack compiler worker for recursive frontend/target
 passes. That worker returns the artifact and releases the frontend. The VM,
 native calls and runtime cleanup execute on the main thread, for both source
 scripts and bundled applications. Embedded VMs execute on their caller's thread.
+Independent VMs can execute concurrently using immutable shared artifact storage;
+each VM admits one thread at a time and permits synchronous native callbacks on
+that thread. See [runtime contexts](runtime-contexts.md) for entry and host rules.
 
 ## Commands and distribution
 

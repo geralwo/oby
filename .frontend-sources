@@ -2,6 +2,7 @@ src/util.c
 src/core/array.c
 src/core/string.c
 src/core/object.c
+src/core/context.c
 src/core/arena.c
 src/core/embed.c
 src/compiler/lexer.c

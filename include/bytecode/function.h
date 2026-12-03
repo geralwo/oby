@@ -19,6 +19,7 @@ typedef struct {
 } CleanupEntry;
 
 typedef struct Function Function;
+typedef struct BytecodeStorage BytecodeStorage;
 
 /*
  * A constant in a function's pool. `kind` says which payload member is live;
@@ -60,6 +61,8 @@ struct Function {
     size_t       const_cap;
     int          param_count;
     size_t       parameter_bytes;
+    size_t       result_bytes;
+    uint32_t     result_drop; /* DROP_NONE for inline/borrowed results */
     bool         align_frame;
     size_t       frame_size; /* bytes of stack the frame needs */
     /* Captured state, when this function is a closure body. */
@@ -72,6 +75,7 @@ struct Function {
     uint32_t     capture_drop;
     CleanupEntry *cleanups;
     size_t       cleanup_count;
+    BytecodeStorage *storage; /* borrowed immutable artifact owner, if managed */
 };
 
 /* A fresh function: the header, then `function_init`. */

@@ -4,7 +4,7 @@
 
 #include <stdio.h>
 
-AllocStats oby_alloc_stats;
+_Thread_local AllocStats oby_alloc_stats;
 
 static const char *const kNames[ALLOC_KIND_COUNT] = {
     "string", "array", "array_buf", "object", "closure", "function",

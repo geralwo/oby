@@ -1,0 +1,82 @@
+# Runtime contexts and host callable entry
+
+The runtime supports independent VMs running concurrently and synchronous native
+calls back into the same VM. This is the execution foundation for future language
+threads and C callbacks. `Thread`, `Shared`, libffi callback trampolines, and
+cross-thread callback dispatch are still pending.
+
+## Preparing and retaining code
+
+Initialize a VM with the artifact's global size and its native host, then call
+`vm_prepare(&vm, program->main, &error)`. Preparation resolves native imports and
+retains immutable artifact storage without running top-level code. On success,
+the frontend, source, and `BytecodeProgram` or `Image` wrapper may be freed. The
+VM retains functions, constants, imports, and destruction schemas until
+`vm_close`. Native host resources remain host-owned and must outlive the VM.
+
+`vm_run` prepares implicitly and executes the top-level program. Its first run
+preserves host-initialized globals; later runs destroy/reset previous globals
+before executing again. A VM binds to one program. Manually assembled functions
+without managed artifact storage must remain alive through all calls and cleanup.
+
+## Invoking a function or closure
+
+`vm_call` borrows a concrete Function or Closure from the prepared program:
+
+```c
+int32_t input = 40, output = 0;
+VMError error;
+int status = vm_call(&vm, (Obj *)answer, &input, sizeof input,
+                     &output, sizeof output, &error);
+```
+
+Here `answer` has signature `(int) -> int`. Inputs use the concrete packed Oby
+parameter layout, not the C native argument layout. Their byte count must equal
+`Function.parameter_bytes`; output capacity must cover `Function.result_bytes`.
+The host must run any needed top-level initialization before invoking functions
+that use initialized globals. Program entry itself is invoked with `vm_run`.
+
+Callables and borrowed inputs must remain alive throughout the call. Rejected
+entry leaves input ownership with the host. Once accepted, move parameters belong
+to the VM, including on runtime failure. Successful owned results belong to the
+host; destroy them with the retained schema and `Function.result_drop` before
+closing the VM, or retain the schema separately. `DROP_NONE` requires no drop.
+Output buffers are written only after successful return.
+
+An invocation appends an aligned frame beyond the suspended frame's full extent.
+The VM reserves its stack address range once, so native argument/result pointers
+remain valid across nested calls. Each callback uses a fresh runtime context;
+scratch strings, native errors, and arena selection are restored when it returns.
+A failure unwinds only that invocation. `VMError` copies the message and trace,
+so the host can inspect them after code or VM disposal and can handle an inner
+failure without poisoning the outer call.
+
+## Threads and mutable state
+
+A VM admits one OS thread at a time. Same-thread nested `vm_call` is supported;
+concurrent entry from another thread fails. An idle VM can migrate to another
+thread when the host synchronizes its use. `vm_prepare`, `vm_run`, and `vm_close`
+reject active invocations, including same-thread calls. Direct field access and
+`vm_last_error` require the owning thread or host synchronization while idle.
+Admission checks do not replace synchronization of VM object lifetime itself.
+
+Runtime contexts hold allocation-arena selection, string-builder scratch, native
+and I/O errors, random state, and debug poison lists. Outside VM execution these
+use a thread-local ambient context, cleaned up at thread exit. Context disposal
+releases caches, not user values or the selected arena. Allocation statistics are
+thread-local; optional VM statistics use atomic process totals. Drop schemas and
+artifact storage use atomic reference counts. Ordinary mutable Oby objects still
+require exclusive ownership or host synchronization.
+
+The built-in native registry serializes registration and publishes stable catalog
+snapshots; native invocation holds no registry lock. Registered declaration names
+and signatures are copied. Native C argument blocks and frame bases honor natural
+alignment, while ordinary Oby parameters remain packed. Image format 23 includes
+result-size and destruction metadata; older images must be rebuilt.
+
+This foundation does not make every native operation safe across threads. Shared
+I/O buffers/output state, terminal/input decoder state, mutable SDK/native-package
+state, and device affinity still require an explicit audit and contracts. Process
+arguments are startup configuration. Hosts must serialize or restrict operations
+that share external resources; graphics/audio callbacks and language-level
+concurrency safety remain later plan steps.

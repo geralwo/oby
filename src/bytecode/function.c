@@ -24,6 +24,8 @@ void function_init(Function *f, const char *name) {
     f->const_cap = 0;
     f->param_count = 0;
     f->parameter_bytes = 0;
+    f->result_bytes = 0;
+    f->result_drop = DROP_NONE;
     f->align_frame = false;
     f->frame_size = 0;
     f->up_count = 0;
@@ -35,6 +37,7 @@ void function_init(Function *f, const char *name) {
     f->capture_drop = DROP_NONE;
     f->cleanups = NULL;
     f->cleanup_count = 0;
+    f->storage = NULL;
 }
 
 /* Function names and constant strings are owned by the artifact, including

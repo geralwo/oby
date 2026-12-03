@@ -11,6 +11,7 @@
 #include "core/array.h"
 #include "core/os.h"
 #include "core/string.h"
+#include "core/context.h"
 
 /*
  * I/O natives: file descriptors, filesystem queries, and buffered reading.
@@ -237,7 +238,7 @@ static int line_append(char **buf, size_t *len, size_t *cap, int *heap,
 
 /* `io_last_error`: the errno of the most recent io call that reported failure.
    Not cleared by later successes, like C's errno. */
-static int g_last_error;
+#define g_last_error (runtime_context_current()->io_error)
 
 void *io_fail_null(void) {
     g_last_error = errno;

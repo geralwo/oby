@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdatomic.h>
 #include "core/object.h"
 
 /* Compiler-generated type descriptions. One immutable schema per program,
@@ -19,7 +20,7 @@ typedef struct {
 } DropType;
 typedef struct { size_t offset; uint32_t type; } GlobalDrop;
 typedef struct DropSchema {
-    size_t refs;
+    _Atomic size_t refs;
     size_t count;
     size_t capacity;
     DropType *types;

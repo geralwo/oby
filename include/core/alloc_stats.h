@@ -32,7 +32,7 @@ typedef struct {
     size_t natives;   /* OP_CALLNATIVE */
 } AllocStats;
 
-extern AllocStats oby_alloc_stats;
+extern _Thread_local AllocStats oby_alloc_stats;
 
 void alloc_stats_reset(void);
 void alloc_stats_dump(void);   /* one line, to stderr */

@@ -30,7 +30,7 @@ String *string_new_len(const char *data, size_t length) {
     if (!str) return NULL;
 
     char *bytes = string_data_mut(str);
-    memcpy(bytes, data, length);
+    if (length) memcpy(bytes, data, length);
     bytes[length] = '\0';
 
     str->length = length;

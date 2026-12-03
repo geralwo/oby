@@ -2,7 +2,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdarg.h>
 #include "vm/vm.h"
+#include "bytecode/program.h"
 #include "bytecode/opcode.h"
 #include "bytecode/opcode_names.h"
 #include "core/alloc_stats.h"
@@ -21,9 +23,9 @@
    to stderr, so a `-DVM_STATS` build cannot be mistaken for a passing test
    run. */
 #ifdef VM_STATS
-static uint64_t vm_op_counts[OP_COUNT];
-static uint64_t vm_moven_by_size[256];
-static bool     vm_stats_registered;
+static _Atomic uint64_t vm_op_counts[OP_COUNT];
+static _Atomic uint64_t vm_moven_by_size[256];
+static _Atomic bool vm_stats_registered;
 
 static void vm_stats_dump(void) {
     uint64_t total = 0;
@@ -219,8 +221,28 @@ static bool cmp_float(OpCode op, double x, double y) {
 /* The frame pool                                                     */
 /* ------------------------------------------------------------------ */
 
-static void unwind_frames(VM *vm) {
-    for (int index = vm->frame_count; index > 0; index--) {
+static void vm_error(VM *vm, const char *format, ...) {
+    VMError *error = vm->active_error ? vm->active_error : &vm->error;
+    if (error->message[0]) return; /* preserve the first failing instruction */
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(error->message, sizeof error->message, format, arguments);
+    va_end(arguments);
+    size_t length = strlen(error->message);
+    if (length && error->message[length - 1] == '\n') error->message[length - 1] = 0;
+    size_t used = 0;
+    for (int i = vm->frame_count; i > 0 && used + 1 < sizeof error->trace; i--) {
+        Frame *frame = &vm->frames[i - 1];
+        int n = snprintf(error->trace + used, sizeof error->trace - used, "%s%s:%u",
+                         used ? "\n" : "", frame->fn->name ? frame->fn->name : "<anonymous>",
+                         frame->ip ? frame->ip - 1 : 0);
+        if (n < 0 || (size_t)n >= sizeof error->trace - used) break;
+        used += (size_t)n;
+    }
+}
+
+static void unwind_frames_to(VM *vm, int stop) {
+    for (int index = vm->frame_count; index > stop; index--) {
         Frame *frame = &vm->frames[index - 1];
         Function *function = frame->fn;
         size_t pc = frame->ip ? frame->ip - 1 : 0;
@@ -236,7 +258,7 @@ static void unwind_frames(VM *vm) {
             ob_destroy(function->schema, entry.type, value);
         }
     }
-    vm->frame_count = 0;
+    vm->frame_count = stop;
 }
 
 static void drop_call_arguments(VM *vm, const Function *function, size_t base) {
@@ -271,28 +293,85 @@ void vm_init(VM *vm, size_t global_size, const NativeHost *host) {
     vm->bindings = NULL;
     vm->binding_count = 0;
     arena_init(&vm->arena);
-    ob_set_arena(NULL);
+    runtime_context_init(&vm->runtime);
+    atomic_init(&vm->owner, 0);
 }
 
-void vm_free(VM *vm) {
-    unwind_frames(vm);
-    if (vm->schema) for (size_t i = vm->schema->global_count; i > 0; i--) {
+static _Thread_local char thread_identity;
+
+static bool enter_vm(VM *vm, bool reentrant) {
+    uintptr_t token = (uintptr_t)&thread_identity, expected = 0;
+    if (atomic_compare_exchange_strong_explicit(&vm->owner, &expected, token,
+                                               memory_order_acquire, memory_order_relaxed)) return true;
+    return reentrant && expected == token;
+}
+
+static void leave_vm(VM *vm) {
+    if (!vm->entry_depth) atomic_store_explicit(&vm->owner, 0, memory_order_release);
+}
+
+static void drop_globals(VM *vm) {
+    if (vm->schema && vm->globals) for (size_t i = vm->schema->global_count; i > 0; i--) {
         GlobalDrop entry = vm->schema->globals[i - 1];
         Obj *value;
         memcpy(&value, vm->globals + entry.offset, sizeof value);
         memset(vm->globals + entry.offset, 0, sizeof value);
         ob_destroy(vm->schema, entry.type, value);
     }
+    if (vm->globals) memset(vm->globals, 0, vm->global_size);
+}
+
+bool vm_close(VM *vm) {
+    if (!enter_vm(vm, false)) return false;
+    RuntimeContext *previous = runtime_context_exchange(&vm->runtime);
+    unwind_frames_to(vm, 0);
+    drop_globals(vm);
     drop_schema_release(vm->schema);
     vm->schema = NULL;
     arena_free(&vm->arena);
-    ob_set_arena(NULL);
+    runtime_context_dispose(&vm->runtime);
     free(vm->bindings); vm->bindings = NULL; vm->binding_count = 0;
     free(vm->globals);
     free(vm->stack);
     vm->globals = vm->stack = NULL;
     vm->stack_cap = 0;
-    ob_flush_poison();
+    bytecode_storage_release(vm->storage);
+    vm->storage = NULL;
+    vm->program = NULL;
+    vm->root_ran = false;
+    runtime_context_dispose(&vm->runtime); /* release any storage debug poison */
+    runtime_context_exchange(previous);
+    leave_vm(vm);
+    return true;
+}
+
+void vm_free(VM *vm) {
+    if (!vm_close(vm)) fprintf(stderr, "vm error: cannot free an active VM\n");
+}
+
+typedef struct {
+    int stop;
+    void *result;
+    size_t capacity;
+    bool capture;
+} ExecutionBoundary;
+
+/* Return 2 at the current host boundary, 1 on error, 0 to resume its caller. */
+static int return_frame(VM *vm, Frame *frame, size_t offset, size_t bytes, const ExecutionBoundary *boundary) {
+    if (vm->frame_count == boundary->stop + 1) {
+        if (boundary->capture) {
+            if (bytes != frame->fn->result_bytes || bytes > boundary->capacity) {
+                vm_error(vm, "callable returned an incompatible result size");
+                return 1;
+            }
+            if (bytes) memmove(boundary->result, vm->stack + frame->base + offset, bytes);
+        }
+        vm->frame_count--;
+        return 2;
+    }
+    if (bytes) memmove(vm->stack + frame->ret_base, vm->stack + frame->base + offset, bytes);
+    vm->frame_count--;
+    return 0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -305,7 +384,7 @@ void vm_free(VM *vm) {
 #if defined(__GNUC__)
 __attribute__((cold,noinline))
 #endif
-static int vm_execute_wide(VM *vm, Frame *f, Instruction ins) {
+static int vm_execute_wide(VM *vm, Frame *f, Instruction ins, const ExecutionBoundary *boundary) {
     switch (OP_GET(ins)) {
             case OP_SETGLOBAL_TAGGED_WIDE: {
                 if (f->ip >= f->fn->code_len) return 1;
@@ -371,7 +450,7 @@ static int vm_execute_wide(VM *vm, Frame *f, Instruction ins) {
                 uint8_t *dst = vm->stack + f->base + a;
                 Obj *obj = (Obj *)read_pointer(vm->stack + f->base + b);
                 if (!obj) {
-                    fprintf(stderr, "vm error: member access on null\n");
+                    vm_error(vm, "member access on null\n");
                     return 1;
                 }
                 if (obj->kind == OBJ_STRING) {
@@ -401,15 +480,15 @@ static int vm_execute_wide(VM *vm, Frame *f, Instruction ins) {
                     Object *o = (Object *)obj;
                     size_t size = object_field_size(o);
                     if (c + n > size) {
-                        fprintf(stderr,
-                                "vm error: member access out of range (offset %zu, size %zu, object %zu)\n",
+                        vm_error(vm,
+                                "member access out of range (offset %zu, size %zu, object %zu)\n",
                                 c, n, size);
                         return 1;
                     }
                     memcpy(dst, object_data(o) + c, n);
                 } else {
                     /* Silence here would leave R[A] holding stale bytes. */
-                    fprintf(stderr, "vm error: member access on a non-object\n");
+                    vm_error(vm, "member access on a non-object\n");
                     return 1;
                 }
                 break;
@@ -428,8 +507,8 @@ static int vm_execute_wide(VM *vm, Frame *f, Instruction ins) {
                     Object *o = (Object *)obj;
                     size_t size = object_field_size(o);
                     if (b + n > size) {
-                        fprintf(stderr,
-                                "vm error: member store out of range (offset %zu, size %zu, object %zu)\n",
+                        vm_error(vm,
+                                "member store out of range (offset %zu, size %zu, object %zu)\n",
                                 b, n, size);
                         return 1;
                     }
@@ -438,7 +517,7 @@ static int vm_execute_wide(VM *vm, Frame *f, Instruction ins) {
                     object_set_field(o, b, vm->stack + f->base + c, n);
                 } else {
                     /* Silence here would silently discard the write. */
-                    fprintf(stderr, "vm error: cannot set a member on %s\n",
+                    vm_error(vm, "cannot set a member on %s\n",
                             obj ? "a non-object" : "null");
                     return 1;
                 }
@@ -453,20 +532,20 @@ static int vm_execute_wide(VM *vm, Frame *f, Instruction ins) {
                 size_t b = (size_t)OP_B(ins);
                 Array *arr = (Array *)read_pointer(vm->stack + f->base + a);
                 if (!arr) {
-                    fprintf(stderr, "vm error: append to a non-array\n");
+                    vm_error(vm, "append to a non-array\n");
                     return 1;
                 }
 
                 if (!(arr->base.flags & OBJ_F_OWNED)) {
-                    fprintf(stderr, "vm error: cannot grow a non-heap array\n");
+                    vm_error(vm, "cannot grow a non-heap array\n");
                     return 1;
                 }
                 if (arr->base.flags & OBJ_F_FIXED) {
-                    fprintf(stderr, "vm error: cannot resize a fixed-size array\n");
+                    vm_error(vm, "cannot resize a fixed-size array\n");
                     return 1;
                 }
                 if (array_push(arr, vm->stack + f->base + b) != 0) {
-                    fprintf(stderr, "vm error: array append failed\n");
+                    vm_error(vm, "array append failed\n");
                     return 1;
                 }
                 break;
@@ -485,9 +564,8 @@ static int vm_execute_wide(VM *vm, Frame *f, Instruction ins) {
                 Instruction payload = f->fn->code[f->ip++];
                 (void)payload;
                 size_t a = OP_A(ins), b = WIDE_SIZE(payload);
-                if (b && vm->frame_count > 1)
-                    memmove(vm->stack + f->ret_base, vm->stack + f->base + a, b);
-                if (--vm->frame_count == 0) return 2;
+                int status = return_frame(vm, f, a, b, boundary);
+                if (status) return status;
                 f = &vm->frames[vm->frame_count - 1];
                 break;
 
@@ -500,7 +578,7 @@ static int vm_execute_wide(VM *vm, Frame *f, Instruction ins) {
                 size_t b = (size_t)OP_B(ins);
                 size_t c = (size_t)WIDE_SIZE(payload);
                 if (!f->closure || b >= f->fn->up_count) {
-                    fprintf(stderr, "vm error: no such upvalue\n");
+                    vm_error(vm, "no such upvalue\n");
                     return 1;
                 }
                 memcpy(vm->stack + f->base + a,
@@ -521,12 +599,12 @@ static int vm_execute_wide(VM *vm, Frame *f, Instruction ins) {
                 if (arr && cap && array_reserve(arr, cap) != 0) {
                     array_free(arr);
                     ob_set_arena(NULL);
-                    fprintf(stderr, "vm error: out of memory\n");
+                    vm_error(vm, "out of memory\n");
                     return 1;
                 }
                 if (own == OWN_ARENA) ob_set_arena(NULL);
                 if (!arr) {
-                    fprintf(stderr, "vm error: out of memory\n");
+                    vm_error(vm, "out of memory\n");
                     return 1;
                 }
                 SET_R(a, arr);
@@ -556,7 +634,7 @@ static int vm_execute_wide(VM *vm, Frame *f, Instruction ins) {
                 unsigned char *pointer;
                 size_t source = opcode_base(OP_GET(ins)) == OP_STOREREF ? a : b;
                 memcpy(&pointer, vm->stack + f->base + source, sizeof pointer);
-                if (!pointer) { fprintf(stderr, "vm error: null reference\n"); return 1; }
+                if (!pointer) { vm_error(vm, "null reference\n"); return 1; }
                 if (opcode_base(OP_GET(ins)) == OP_LOADREF)
                     memmove(vm->stack + f->base + a, pointer + c, WIDE_SIZE(payload));
                 else if (opcode_base(OP_GET(ins)) == OP_STOREREF)
@@ -566,11 +644,11 @@ static int vm_execute_wide(VM *vm, Frame *f, Instruction ins) {
                     else if (opcode_base(OP_GET(ins)) == OP_ADDRINDEX) {
                         Array *array = (Array *)pointer;
                         if (array->base.flags & OBJ_F_READONLY) {
-                            fprintf(stderr, "vm error: cannot reference read-only array storage\n"); return 1;
+                            vm_error(vm, "cannot reference read-only array storage\n"); return 1;
                         }
                         int32_t index; memcpy(&index, vm->stack + f->base + c, sizeof index);
                         if (index < 0 || (size_t)index >= array->length) {
-                            fprintf(stderr, "vm error: array index out of bounds\n"); return 1;
+                            vm_error(vm, "array index out of bounds\n"); return 1;
                         }
                         pointer = (unsigned char *)array->buffer + (size_t)index * array->size_of_element;
                     } else pointer += c;
@@ -589,30 +667,30 @@ static int vm_execute_wide(VM *vm, Frame *f, Instruction ins) {
 #if defined(__GNUC__)
 __attribute__((noinline))
 #endif
-static int vm_execute(VM *vm, Function *program) {
+static int vm_execute(VM *vm, const ExecutionBoundary *boundary) {
 #ifdef VM_STATS
-    if (!vm_stats_registered) {
-        vm_stats_registered = true;
+    if (!atomic_exchange_explicit(&vm_stats_registered, true, memory_order_relaxed)) {
         atexit(vm_stats_dump);
     }
 #endif
-    if (!stack_ensure(vm, program->frame_size + sizeof(void *))) return 1;
-
-    Frame *f = &vm->frames[0];
-    f->fn = program;
-    f->closure = NULL;
-    f->ip = 0;
-    f->base = 0;
-    f->ret_base = 0;
-    vm->frame_count = 1;
+    Frame *f = &vm->frames[vm->frame_count - 1];
 
 /* Registers are byte offsets from the frame base. A tagged register holds a
    pointer to its `Obj` (null is NULL); a packed one holds its bytes. */
 
     for (;;) {
+        if (f->ip >= f->fn->code_len) {
+            vm_error(vm, "instruction pointer out of range");
+            return 1;
+        }
         Instruction ins = f->fn->code[f->ip++];
         switch (OP_GET(ins)) {
             case OP_HALT:
+                if (boundary->capture) {
+                    vm_error(vm, "callable executed a program halt");
+                    return 1;
+                }
+                unwind_frames_to(vm, boundary->stop);
                 return 0;
 
             case OP_ADDRLOCAL: {
@@ -637,7 +715,7 @@ static int vm_execute(VM *vm, Function *program) {
                 unsigned char *pointer;
                 size_t source = OP_GET(ins) == OP_STOREREF ? a : b;
                 memcpy(&pointer, vm->stack + f->base + source, sizeof pointer);
-                if (!pointer) { fprintf(stderr, "vm error: null reference\n"); return 1; }
+                if (!pointer) { vm_error(vm, "null reference\n"); return 1; }
                 if (OP_GET(ins) == OP_LOADREF)
                     memcpy(vm->stack + f->base + a, pointer + c, OP_N(ins));
                 else if (OP_GET(ins) == OP_STOREREF)
@@ -647,11 +725,11 @@ static int vm_execute(VM *vm, Function *program) {
                     else if (OP_GET(ins) == OP_ADDRINDEX) {
                         Array *array = (Array *)pointer;
                         if (array->base.flags & OBJ_F_READONLY) {
-                            fprintf(stderr, "vm error: cannot reference read-only array storage\n"); return 1;
+                            vm_error(vm, "cannot reference read-only array storage\n"); return 1;
                         }
                         int32_t index; memcpy(&index, vm->stack + f->base + c, sizeof index);
                         if (index < 0 || (size_t)index >= array->length) {
-                            fprintf(stderr, "vm error: array index out of bounds\n"); return 1;
+                            vm_error(vm, "array index out of bounds\n"); return 1;
                         }
                         pointer = (unsigned char *)array->buffer + (size_t)index * array->size_of_element;
                     } else pointer += c;
@@ -834,7 +912,7 @@ static int vm_execute(VM *vm, Function *program) {
                     }
                 }
                 if (zero) {
-                    fprintf(stderr, "vm error: division by zero\n");
+                    vm_error(vm, "division by zero\n");
                     return 1;
                 }
                 break;
@@ -956,7 +1034,7 @@ static int vm_execute(VM *vm, Function *program) {
                     default: break;
                 }
                 if (bits == 0 || count < 0 || (unsigned long long)count >= bits) {
-                    fprintf(stderr, "vm error: shift count out of range\n");
+                    vm_error(vm, "shift count out of range\n");
                     return 1;
                 }
                 switch (kind) {
@@ -1113,7 +1191,7 @@ static int vm_execute(VM *vm, Function *program) {
                 uint8_t *dst = vm->stack + f->base + a;
                 Obj *obj = (Obj *)read_pointer(vm->stack + f->base + b);
                 if (!obj) {
-                    fprintf(stderr, "vm error: member access on null\n");
+                    vm_error(vm, "member access on null\n");
                     return 1;
                 }
                 if (obj->kind == OBJ_STRING) {
@@ -1143,15 +1221,15 @@ static int vm_execute(VM *vm, Function *program) {
                     Object *o = (Object *)obj;
                     size_t size = object_field_size(o);
                     if (c + n > size) {
-                        fprintf(stderr,
-                                "vm error: member access out of range (offset %zu, size %zu, object %zu)\n",
+                        vm_error(vm,
+                                "member access out of range (offset %zu, size %zu, object %zu)\n",
                                 c, n, size);
                         return 1;
                     }
                     memcpy(dst, object_data(o) + c, n);
                 } else {
                     /* Silence here would leave R[A] holding stale bytes. */
-                    fprintf(stderr, "vm error: member access on a non-object\n");
+                    vm_error(vm, "member access on a non-object\n");
                     return 1;
                 }
                 break;
@@ -1167,8 +1245,8 @@ static int vm_execute(VM *vm, Function *program) {
                     Object *o = (Object *)obj;
                     size_t size = object_field_size(o);
                     if (b + n > size) {
-                        fprintf(stderr,
-                                "vm error: member store out of range (offset %zu, size %zu, object %zu)\n",
+                        vm_error(vm,
+                                "member store out of range (offset %zu, size %zu, object %zu)\n",
                                 b, n, size);
                         return 1;
                     }
@@ -1177,7 +1255,7 @@ static int vm_execute(VM *vm, Function *program) {
                     object_set_field(o, b, vm->stack + f->base + c, n);
                 } else {
                     /* Silence here would silently discard the write. */
-                    fprintf(stderr, "vm error: cannot set a member on %s\n",
+                    vm_error(vm, "cannot set a member on %s\n",
                             obj ? "a non-object" : "null");
                     return 1;
                 }
@@ -1194,7 +1272,7 @@ static int vm_execute(VM *vm, Function *program) {
 
             case OP_NEWSTRING: {
                 String *value = string_new("");
-                if (!value) { fprintf(stderr, "vm error: out of memory\n"); return 1; }
+                if (!value) { vm_error(vm, "out of memory\n"); return 1; }
                 SET_R(OP_A(ins), value);
                 break;
             }
@@ -1203,7 +1281,7 @@ static int vm_execute(VM *vm, Function *program) {
                 if (own == OWN_ARENA) ob_set_arena(&vm->arena);
                 Object *o = object_new((size_t)OP_BX(ins));
                 if (own == OWN_ARENA) ob_set_arena(NULL);
-                if (!o) { fprintf(stderr, "vm error: out of memory\n"); return 1; }
+                if (!o) { vm_error(vm, "out of memory\n"); return 1; }
                 SET_R(OP_A(ins), (void *)o);
                 break;
             }
@@ -1218,12 +1296,12 @@ static int vm_execute(VM *vm, Function *program) {
                 if (arr && cap && array_reserve(arr, cap) != 0) {
                     array_free(arr);
                     ob_set_arena(NULL);
-                    fprintf(stderr, "vm error: out of memory\n");
+                    vm_error(vm, "out of memory\n");
                     return 1;
                 }
                 if (own == OWN_ARENA) ob_set_arena(NULL);
                 if (!arr) {
-                    fprintf(stderr, "vm error: out of memory\n");
+                    vm_error(vm, "out of memory\n");
                     return 1;
                 }
                 SET_R(a, arr);
@@ -1235,20 +1313,20 @@ static int vm_execute(VM *vm, Function *program) {
                 size_t b = (size_t)OP_B(ins);
                 Array *arr = (Array *)read_pointer(vm->stack + f->base + a);
                 if (!arr) {
-                    fprintf(stderr, "vm error: append to a non-array\n");
+                    vm_error(vm, "append to a non-array\n");
                     return 1;
                 }
 
                 if (!(arr->base.flags & OBJ_F_OWNED)) {
-                    fprintf(stderr, "vm error: cannot grow a non-heap array\n");
+                    vm_error(vm, "cannot grow a non-heap array\n");
                     return 1;
                 }
                 if (arr->base.flags & OBJ_F_FIXED) {
-                    fprintf(stderr, "vm error: cannot resize a fixed-size array\n");
+                    vm_error(vm, "cannot resize a fixed-size array\n");
                     return 1;
                 }
                 if (array_push(arr, vm->stack + f->base + b) != 0) {
-                    fprintf(stderr, "vm error: array append failed\n");
+                    vm_error(vm, "array append failed\n");
                     return 1;
                 }
                 break;
@@ -1258,12 +1336,12 @@ static int vm_execute(VM *vm, Function *program) {
                 size_t a = (size_t)OP_A(ins);
                 Array *arr = (Array *)read_pointer(vm->stack + f->base + OP_B(ins));
                 if (!arr) {
-                    fprintf(stderr, "vm error: index into a non-array\n");
+                    vm_error(vm, "index into a non-array\n");
                     return 1;
                 }
                 int32_t i = read_int(KIND_INT32, vm->stack + f->base + OP_C(ins));
                 if (i < 0 || (size_t)i >= arr->length) {
-                    fprintf(stderr, "vm error: index %d out of bounds (length %zu)\n",
+                    vm_error(vm, "index %d out of bounds (length %zu)\n",
                             (int)i, arr->length);
                     return 1;
                 }
@@ -1276,19 +1354,18 @@ static int vm_execute(VM *vm, Function *program) {
             case OP_SETINDEX: {
                 Array *arr = (Array *)read_pointer(vm->stack + f->base + OP_A(ins));
                 if (!arr) {
-                    fprintf(stderr, "vm error: index into a non-array\n");
+                    vm_error(vm, "index into a non-array\n");
                     return 1;
                 }
 
 
                 if (arr->base.flags & OBJ_F_READONLY) {
-                    fprintf(stderr,
-                            "vm error: cannot write a string's bytes through its view\n");
+                    vm_error(vm, "cannot write a string's bytes through its view\n");
                     return 1;
                 }
                 int32_t i = read_int(KIND_INT32, vm->stack + f->base + OP_B(ins));
                 if (i < 0 || (size_t)i >= arr->length) {
-                    fprintf(stderr, "vm error: index %d out of bounds (length %zu)\n",
+                    vm_error(vm, "index %d out of bounds (length %zu)\n",
                             (int)i, arr->length);
                     return 1;
                 }
@@ -1304,7 +1381,7 @@ static int vm_execute(VM *vm, Function *program) {
                 memcpy(&right, vm->stack + f->base + OP_C(ins), sizeof right);
                 if (!arr || (arr->base.flags & OBJ_F_READONLY) || left < 0 || right < 0 ||
                     (size_t)left >= arr->length || (size_t)right >= arr->length) {
-                    fprintf(stderr, "vm error: invalid array swap\n");
+                    vm_error(vm, "invalid array swap\n");
                     return 1;
                 }
                 array_swap(arr, (size_t)left, (size_t)right);
@@ -1320,21 +1397,21 @@ static int vm_execute(VM *vm, Function *program) {
                 size_t b = (size_t)OP_B(ins);
                 Array *arr = (Array *)read_pointer(vm->stack + f->base + a);
                 if (!arr) {
-                    fprintf(stderr, "vm error: pop from a non-array\n");
+                    vm_error(vm, "pop from a non-array\n");
                     return 1;
                 }
 
                 if (!(arr->base.flags & OBJ_F_OWNED)) {
-                    fprintf(stderr, "vm error: cannot grow a non-heap array\n");
+                    vm_error(vm, "cannot grow a non-heap array\n");
                     return 1;
                 }
                 if (arr->base.flags & OBJ_F_FIXED) {
-                    fprintf(stderr, "vm error: cannot resize a fixed-size array\n");
+                    vm_error(vm, "cannot resize a fixed-size array\n");
                     return 1;
                 }
                 void *result = vm->stack + f->base + b;
                 if (!array_pop(arr, result)) {
-                    fprintf(stderr, "vm error: pop from an empty array\n");
+                    vm_error(vm, "pop from an empty array\n");
                     return 1;
                 }
                 break;
@@ -1346,26 +1423,26 @@ static int vm_execute(VM *vm, Function *program) {
                 size_t c = (size_t)OP_C(ins);
                 Array *arr = (Array *)read_pointer(vm->stack + f->base + a);
                 if (!arr) {
-                    fprintf(stderr, "vm error: insert into a non-array\n");
+                    vm_error(vm, "insert into a non-array\n");
                     return 1;
                 }
 
                 if (!(arr->base.flags & OBJ_F_OWNED)) {
-                    fprintf(stderr, "vm error: cannot grow a non-heap array\n");
+                    vm_error(vm, "cannot grow a non-heap array\n");
                     return 1;
                 }
                 if (arr->base.flags & OBJ_F_FIXED) {
-                    fprintf(stderr, "vm error: cannot resize a fixed-size array\n");
+                    vm_error(vm, "cannot resize a fixed-size array\n");
                     return 1;
                 }
                 int32_t i = read_int(KIND_INT32, vm->stack + f->base + b);
                 if (i < 0 || (size_t)i > arr->length) {
-                    fprintf(stderr, "vm error: insert index %d out of bounds (length %zu)\n",
+                    vm_error(vm, "insert index %d out of bounds (length %zu)\n",
                             (int)i, arr->length);
                     return 1;
                 }
                 if (array_insert(arr, (size_t)i, vm->stack + f->base + c) != 0) {
-                    fprintf(stderr, "vm error: array insert failed\n");
+                    vm_error(vm, "array insert failed\n");
                     return 1;
                 }
                 break;
@@ -1377,21 +1454,21 @@ static int vm_execute(VM *vm, Function *program) {
                 size_t c = (size_t)OP_C(ins);
                 Array *arr = (Array *)read_pointer(vm->stack + f->base + a);
                 if (!arr) {
-                    fprintf(stderr, "vm error: remove from a non-array\n");
+                    vm_error(vm, "remove from a non-array\n");
                     return 1;
                 }
 
                 if (!(arr->base.flags & OBJ_F_OWNED)) {
-                    fprintf(stderr, "vm error: cannot grow a non-heap array\n");
+                    vm_error(vm, "cannot grow a non-heap array\n");
                     return 1;
                 }
                 if (arr->base.flags & OBJ_F_FIXED) {
-                    fprintf(stderr, "vm error: cannot resize a fixed-size array\n");
+                    vm_error(vm, "cannot resize a fixed-size array\n");
                     return 1;
                 }
                 int32_t i = read_int(KIND_INT32, vm->stack + f->base + b);
                 if (i < 0 || (size_t)i >= arr->length) {
-                    fprintf(stderr, "vm error: remove index %d out of bounds (length %zu)\n",
+                    vm_error(vm, "remove index %d out of bounds (length %zu)\n",
                             (int)i, arr->length);
                     return 1;
                 }
@@ -1414,24 +1491,24 @@ static int vm_execute(VM *vm, Function *program) {
                 size_t c = (size_t)OP_C(ins);
                 int64_t count = read_int(KIND_INT32, vm->stack + f->base + b);
                 if (count < 0) {
-                    fprintf(stderr, "vm error: repeat count is negative\n");
+                    vm_error(vm, "repeat count is negative\n");
                     return 1;
                 }
                 Array *arr = (Array *)read_pointer(vm->stack + f->base + a);
                 if (!arr) {
-                    fprintf(stderr, "vm error: append to a non-array\n");
+                    vm_error(vm, "append to a non-array\n");
                     return 1;
                 }
                 if (!(arr->base.flags & OBJ_F_OWNED)) {
-                    fprintf(stderr, "vm error: cannot grow a non-heap array\n");
+                    vm_error(vm, "cannot grow a non-heap array\n");
                     return 1;
                 }
                 if (arr->base.flags & OBJ_F_FIXED) {
-                    fprintf(stderr, "vm error: cannot resize a fixed-size array\n");
+                    vm_error(vm, "cannot resize a fixed-size array\n");
                     return 1;
                 }
                 if (count > 0 && array_reserve(arr, (size_t)count) != 0) {
-                    fprintf(stderr, "vm error: out of memory\n");
+                    vm_error(vm, "out of memory\n");
                     return 1;
                 }
                 for (int64_t i = 0; i < count; i++)
@@ -1450,19 +1527,19 @@ static int vm_execute(VM *vm, Function *program) {
                 } else if (callee && callee->kind == OBJ_FUNC) {
                     fn = (Function *)callee;
                 } else {
-                    fprintf(stderr, "vm error: attempt to call a non-function\n");
+                    vm_error(vm, "attempt to call a non-function\n");
                     return 1;
                 }
                 if (vm->frame_count >= VM_FRAMES_MAX) {
                     drop_call_arguments(vm, fn, f->base + a + sizeof(void *));
-                    fprintf(stderr, "vm error: call stack overflow\n");
+                    vm_error(vm, "call stack overflow\n");
                     return 1;
                 }
                 size_t source_base = f->base + a + sizeof(void *);
                 size_t base = fn->align_frame ? (source_base + 7u) & ~(size_t)7u : source_base;
                 if (!stack_ensure(vm, base + fn->frame_size + sizeof(void *))) {
                     drop_call_arguments(vm, fn, source_base);
-                    fprintf(stderr, "vm error: out of memory\n");
+                    vm_error(vm, "out of memory\n");
                     return 1;
                 }
                 if (base != source_base && fn->parameter_bytes)
@@ -1482,7 +1559,7 @@ static int vm_execute(VM *vm, Function *program) {
                 size_t b = (size_t)OP_B(ins);
                 size_t c = (size_t)OP_C(ins);
                 if (b >= f->fn->const_count || f->fn->consts[b].kind != CONST_FUNC) {
-                    fprintf(stderr, "vm error: bad closure constant\n");
+                    vm_error(vm, "bad closure constant\n");
                     return 1;
                 }
                 Function *cfn = f->fn->consts[b].as.fn;
@@ -1491,7 +1568,7 @@ static int vm_execute(VM *vm, Function *program) {
                 Closure *cl = closure_new(cfn, cfn->up_total);
                 if (own == OWN_ARENA) ob_set_arena(NULL);
                 if (cfn->up_total && !cl) {
-                    fprintf(stderr, "vm error: out of memory\n");
+                    vm_error(vm, "out of memory\n");
                     return 1;
                 }
                 /* The captured values sit in R[C..] in the function's own
@@ -1509,7 +1586,7 @@ static int vm_execute(VM *vm, Function *program) {
                 size_t b = (size_t)OP_B(ins);
                 size_t c = (size_t)OP_C(ins);
                 if (!f->closure || b >= f->fn->up_count) {
-                    fprintf(stderr, "vm error: no such upvalue\n");
+                    vm_error(vm, "no such upvalue\n");
                     return 1;
                 }
                 memcpy(vm->stack + f->base + a,
@@ -1522,19 +1599,20 @@ static int vm_execute(VM *vm, Function *program) {
                 int bx = (int)OP_B(ins);
                 int own = (int)OP_N(ins);
                 uint8_t *base = vm->stack + f->base + a;
+                Arena *previous_arena = ob_arena();
                 /* An arena call site: whatever the native allocates for its
                    result dies with the frame's region. */
                 if (own == OWN_ARENA) ob_set_arena(&vm->arena);
                 OBY_ALLOC_NATIVE();
                 if ((size_t)bx >= vm->binding_count || !vm->bindings[bx].invoke) {
-                    fprintf(stderr, "vm error: unbound native import %d\n", bx); return 1;
+                    vm_error(vm, "unbound native import %d\n", bx); return 1;
                 }
                 const char *error = vm->bindings[bx].invoke(&vm->bindings[bx], base, base);
+                ob_set_arena(previous_arena);
                 if (error) {
-                    fprintf(stderr, "vm error: %s\n", error);
+                    vm_error(vm, "%s\n", error);
                     return 1;
                 }
-                if (own == OWN_ARENA) ob_set_arena(NULL);
 
                 break;
             }
@@ -1577,9 +1655,8 @@ static int vm_execute(VM *vm, Function *program) {
 
             case OP_RETURN: {
                 size_t a = OP_A(ins), b = OP_B(ins);
-                if (b && vm->frame_count > 1)
-                    memmove(vm->stack + f->ret_base, vm->stack + f->base + a, b);
-                if (--vm->frame_count == 0) return 0;
+                int status = return_frame(vm, f, a, b, boundary);
+                if (status) return status == 2 ? 0 : 1;
                 f = &vm->frames[vm->frame_count - 1];
                 break;
             }
@@ -1588,12 +1665,12 @@ static int vm_execute(VM *vm, Function *program) {
                 /* Retain the compact jump table and its hot code layout. Wide
                    operations use the existing out-of-range dispatch path. */
                 if (opcode_is_wide(OP_GET(ins)) || OP_GET(ins) == OP_TEST_WIDE_SKIP) {
-                    int status = vm_execute_wide(vm,f,ins);
+                    int status = vm_execute_wide(vm,f,ins,boundary);
                     if (status) return status == 2 ? 0 : 1;
                     f = &vm->frames[vm->frame_count - 1];
                     break;
                 }
-                fprintf(stderr, "vm error: bad opcode %d\n", (int)OP_GET(ins));
+                vm_error(vm, "bad opcode %d\n", (int)OP_GET(ins));
                 return 1;
         }
     }
@@ -1602,32 +1679,160 @@ static int vm_execute(VM *vm, Function *program) {
 #undef R
 }
 
-int vm_run(VM *vm, Function *program) {
-    free(vm->bindings); vm->bindings = NULL; vm->binding_count = 0;
+static int prepare_program(VM *vm, Function *program) {
+    if (!program || program->base.kind != OBJ_FUNC || !program->code_len ||
+        program->frame_size > 65536 || !vm->globals) {
+        vm_error(vm, "invalid program or unallocated VM globals"); return 1;
+    }
+    if (vm->program == program) return 0;
+    if (vm->program) { vm_error(vm, "VM is already prepared for another program"); return 1; }
+    if (program->storage && bytecode_storage_global_size(program->storage) > vm->global_size) {
+        vm_error(vm, "VM global storage is too small for this program"); return 1;
+    }
+    BytecodeStorage *storage = bytecode_storage_retain(program->storage);
     NativeImports *imports = program->imports;
+    NativeBinding *bindings = NULL;
     if (imports && imports->count) {
         if (!vm->host.resolve) {
-            fprintf(stderr, "vm error: native host is required\n"); return 1;
+            vm_error(vm, "native host is required"); goto fail;
         }
-        vm->bindings = calloc(imports->count, sizeof *vm->bindings);
-        if (!vm->bindings) return 1;
+        bindings = calloc(imports->count, sizeof *bindings);
+        if (!bindings) { vm_error(vm, "out of memory preparing native imports"); goto fail; }
         for (size_t i = 0; i < imports->count; i++) {
-            vm->bindings[i] = vm->host.resolve(vm->host.context, &imports->items[i]);
-            if (!vm->bindings[i].invoke) {
-                fprintf(stderr, "vm error: missing or incompatible native '%s'\n", imports->items[i].name);
-                return 1;
+            bindings[i] = vm->host.resolve(vm->host.context, &imports->items[i]);
+            if (!bindings[i].invoke) {
+                vm_error(vm, "missing or incompatible native '%s'\n", imports->items[i].name);
+                goto fail;
             }
         }
-        vm->binding_count = imports->count;
     }
+    vm->bindings = bindings;
+    vm->binding_count = imports ? imports->count : 0;
+    vm->schema = drop_schema_retain(program->schema);
+    vm->storage = storage;
+    vm->program = program;
+    return 0;
+fail:
+    free(bindings);
+    bytecode_storage_release(storage);
+    return 1;
+}
 
-    Arena *previous_arena = ob_arena();
-    if (vm->schema != program->schema) {
-        drop_schema_release(vm->schema);
-        vm->schema = drop_schema_retain(program->schema);
+static int entry_rejected(VMError *error, const char *message) {
+    if (error) {
+        memset(error, 0, sizeof *error);
+        snprintf(error->message, sizeof error->message, "%s", message);
     }
-    int status = vm_execute(vm, program);
-    if (status) unwind_frames(vm);
-    ob_set_arena(previous_arena);
+    return 1;
+}
+
+int vm_prepare(VM *vm, Function *program, VMError *error) {
+    if (!enter_vm(vm, false)) return entry_rejected(error, "VM is busy on an active invocation");
+    vm->entry_depth++;
+    memset(&vm->error, 0, sizeof vm->error);
+    vm->active_error = &vm->error;
+    RuntimeContext *previous = runtime_context_exchange(&vm->runtime);
+    int status = prepare_program(vm, program);
+    runtime_context_exchange(previous);
+    vm->active_error = NULL;
+    if (error) *error = vm->error;
+    vm->entry_depth--;
+    leave_vm(vm);
     return status;
 }
+
+int vm_run(VM *vm, Function *program) {
+    if (!enter_vm(vm, false)) {
+        fprintf(stderr, "vm error: VM is busy on an active invocation\n"); return 1;
+    }
+    vm->entry_depth++;
+    memset(&vm->error, 0, sizeof vm->error);
+    vm->active_error = &vm->error;
+    RuntimeContext *previous = runtime_context_exchange(&vm->runtime);
+    ob_set_arena(NULL);
+    int status = prepare_program(vm, program);
+    if (!status && !stack_ensure(vm, program->frame_size + sizeof(void *))) {
+        vm_error(vm, "out of memory reserving VM stack"); status = 1;
+    }
+    if (!status) {
+        if (vm->root_ran) drop_globals(vm); /* preserve host-provided initial globals */
+        vm->root_ran = true;
+        memset(vm->stack, 0, program->frame_size);
+        vm->frames[0] = (Frame){.fn = program};
+        vm->frame_count = 1;
+        ExecutionBoundary boundary = {0};
+        status = vm_execute(vm, &boundary);
+        if (status) {
+            if (!vm->error.message[0]) vm_error(vm, "invalid runtime operation");
+            unwind_frames_to(vm, 0);
+        }
+    }
+    ob_set_arena(NULL);
+    runtime_context_exchange(previous);
+    vm->active_error = NULL;
+    vm->entry_depth--;
+    leave_vm(vm);
+    if (status) fprintf(stderr, "vm error: %s\n", vm->error.message);
+    return status;
+}
+
+int vm_call(VM *vm, Obj *callable, const void *arguments, size_t argument_bytes,
+             void *result, size_t result_capacity, VMError *error) {
+    if (!enter_vm(vm, true)) return entry_rejected(error, "VM is busy on another thread");
+    unsigned previous_depth = vm->entry_depth++;
+    VMError failure = {0}, *previous_error = vm->active_error;
+    vm->active_error = &failure;
+    RuntimeContext context;
+    runtime_context_init(&context);
+    RuntimeContext *previous_context = runtime_context_exchange(&context);
+    int stop = vm->frame_count, status = 1;
+    Closure *closure = callable && callable->kind == OBJ_CLOSURE ? (Closure *)callable : NULL;
+    Function *fn = closure ? closure->fn : callable && callable->kind == OBJ_FUNC ? (Function *)callable : NULL;
+    if (!vm->program) { vm_error(vm, "VM must be prepared before invoking a callable"); goto done; }
+    if (!fn || !fn->code_len) { vm_error(vm, "expected a non-null Function or Closure"); goto done; }
+    if (fn == vm->program) { vm_error(vm, "program entry is not a callback; use vm_run"); goto done; }
+    if (vm->storage ? !bytecode_storage_contains(vm->storage, fn)
+                    : fn->storage || fn->schema != vm->schema || fn->imports != vm->program->imports) {
+        vm_error(vm, "callable belongs to a different program"); goto done;
+    }
+    if (fn->up_count && (!closure || closure->up_total < fn->up_total)) {
+        vm_error(vm, "callable requires a valid closure environment"); goto done;
+    }
+    if (argument_bytes != fn->parameter_bytes || (argument_bytes && !arguments)) {
+        vm_error(vm, "callable argument size mismatch"); goto done;
+    }
+    if (fn->result_bytes > result_capacity || (fn->result_bytes && !result)) {
+        vm_error(vm, "callable result buffer is too small"); goto done;
+    }
+    if (stop >= VM_FRAMES_MAX || vm->entry_depth > VM_FRAMES_MAX) {
+        vm_error(vm, "call stack overflow"); goto done;
+    }
+    size_t base = stop ? vm->frames[stop - 1].base + vm->frames[stop - 1].fn->frame_size + 8 : 0;
+    base = (base + 7) & ~(size_t)7;
+    if (fn->parameter_bytes > fn->frame_size || fn->result_bytes > fn->frame_size || fn->frame_size > 65536 ||
+        !stack_ensure(vm, base + fn->frame_size + sizeof(void *))) {
+        vm_error(vm, "invalid callable frame or out of VM stack space"); goto done;
+    }
+    /* Preserve aliases into the suspended native call's frame. The VM reserves
+       its full stack address range once; this entry never reallocates it. */
+    memset(vm->stack + base, 0, fn->frame_size);
+    if (argument_bytes) memmove(vm->stack + base, arguments, argument_bytes);
+    vm->frames[vm->frame_count++] = (Frame){.fn = fn, .closure = closure, .base = base};
+    ExecutionBoundary boundary = {stop, result, result_capacity, true};
+    status = vm_execute(vm, &boundary);
+    if (status) {
+        if (!failure.message[0]) vm_error(vm, "invalid runtime operation");
+        unwind_frames_to(vm, stop);
+    }
+done:
+    runtime_context_dispose(&context);
+    runtime_context_exchange(previous_context);
+    vm->active_error = previous_error;
+    vm->entry_depth--;
+    if (!previous_depth) vm->error = failure;
+    if (error) *error = failure;
+    leave_vm(vm);
+    return status;
+}
+
+const VMError *vm_last_error(const VM *vm) { return &vm->error; }

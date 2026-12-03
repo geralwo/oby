@@ -160,6 +160,16 @@ static size_t reg_alloc(Codegen *cg, size_t size) {
     return off;
 }
 
+/* Supported native scalars/aggregates have at most 8-byte natural alignment.
+   Both the frame base and the argument block must honor it; aligning fields
+   relative to an unaligned register alone is insufficient for C dereferences. */
+static size_t native_regs(Codegen *cg, size_t size) {
+    size_t aligned = (cg->next_off + 7) & ~(size_t)7;
+    if (aligned > cg->next_off) reg_alloc(cg, aligned - cg->next_off);
+    cg->fn->align_frame = true;
+    return reg_alloc(cg, size);
+}
+
 static void release_regs(Codegen *cg, size_t lower, size_t upper);
 static void reg_free(Codegen *cg, size_t size) {
     release_regs(cg, cg->next_off - size, cg->next_off);
@@ -823,6 +833,9 @@ static Function *native_thunk(Codegen *cg, Symbol *symbol) {
     Type *type = symbol->type;
     Function *fn = function_new(symbol->name);
     fn->schema = cg->schema;
+    fn->result_bytes = type_size(type->ret);
+    fn->result_drop = drop_type(cg, type->ret);
+    fn->align_frame = true;
     fn->param_count = (int)type->param_count;
     size_t input_size = 0;
     for (size_t i = 0; i < type->param_count; i++) input_size += type_size(type->params[i]);
@@ -862,6 +875,9 @@ static Function *bound_thunk(Codegen *cg, Symbol *method) {
 
     Function *fn = function_new(method->name ? method->name : "method");
     fn->schema = cg->schema;
+    fn->result_bytes = type_size(mt->ret);
+    fn->result_drop = drop_type(cg, mt->ret);
+    fn->align_frame = true;
     array_push(cg->functions, &fn);
 
     /* The receiver is the thunk's one upvalue. `malloc`, not the arena:
@@ -886,7 +902,7 @@ static Function *bound_thunk(Codegen *cg, Symbol *method) {
     fn->param_count = (int)(mt->param_count - 1);
     fn->parameter_bytes = psize;
 
-    size_t block = psize;
+    size_t block = (psize + 7) & ~(size_t)7;
     Function *saved_fn = cg->fn;
     size_t saved_off = cg->next_off;
     size_t saved_frame = cg->frame_size;
@@ -930,7 +946,7 @@ static Function *bound_thunk(Codegen *cg, Symbol *method) {
         emit_n(cg, OP_CALL, block, mt->param_count,
                             CALL_RESULT_DEFAULT,
                             OWN_POOLED);
-        fn->frame_size = 2 * psize + VSLOT + receiver_size;
+        fn->frame_size = block + psize + VSLOT + receiver_size;
         if (block + type_size(mt->ret) > fn->frame_size)
             fn->frame_size = block + type_size(mt->ret);
     }
@@ -1197,7 +1213,8 @@ static void gen_call_to(Codegen *cg, ASTNode *node, size_t dest, CallResultConte
         off = (off + max_align - 1) & ~(max_align - 1);
         size_t need = off > node_size(node) ? off : node_size(node);
         if (need == 0) need = 1;
-        size_t base = reg_alloc(cg, need);
+        size_t saved = cg->next_off;
+        size_t base = native_regs(cg, need);
         for (size_t i = 0; i < argc; i++) {
             ASTNode *arg = *(ASTNode **)array_get(args, i);
             Type *pt = (ft && ft->kind == TYPE_FUNC && i < ft->param_count)
@@ -1212,7 +1229,8 @@ static void gen_call_to(Codegen *cg, ASTNode *node, size_t dest, CallResultConte
                             own_kind(cg, dest, node->type));
         if (node->type && node->type->kind != TYPE_VOID && base != dest)
             emit_n(cg, OP_MOVEN, dest, base, 0, node_size(node));
-        reg_free(cg, need);
+        release_regs(cg, saved, cg->next_off);
+        cg->next_off = saved;
         return;
     }
 
@@ -1313,7 +1331,9 @@ static void gen_call_to(Codegen *cg, ASTNode *node, size_t dest, CallResultConte
     Type *signature = callee->type;
     (void)contents;
     (void)signature;
-    release_regs(cg, base, base + node_size(node));
+    /* A callee may align and relocate its packed parameters. Preserve owned
+       borrowed arguments before entry, while their original slots are valid. */
+    release_regs(cg, base, cg->next_off);
     emit_n(cg, OP_CALL, base, argc,
                         CALL_RESULT_DEFAULT,
                         own_kind(cg, dest, node->type));
@@ -1716,7 +1736,7 @@ static void gen_expr_raw(Codegen *cg, ASTNode *node, size_t dest) {
                 rn->type == cg->sema->types.string) {
                 int concat_id = backend_native(cg, "str_concat");
                 size_t saved = cg->next_off;
-                size_t base = reg_alloc(cg, VSLOT);
+                size_t base = native_regs(cg, VSLOT);
                 reg_alloc(cg, VSLOT);
                 gen_expr_as_owned(cg, ln, base, cg->sema->types.string, true);
                 gen_expr_as_owned(cg, rn, base + VSLOT, cg->sema->types.string, true);
@@ -1976,7 +1996,8 @@ static void gen_expr_raw(Codegen *cg, ASTNode *node, size_t dest) {
             /* The `add` natives take the C-layout block, `{ byte[] buf;
                <part>; }`: the part sits right after the builder's pointer
                slot, converted to the native's parameter type. */
-            size_t builder = reg_alloc(cg, VSLOT + VSLOT);
+            size_t saved = cg->next_off;
+            size_t builder = native_regs(cg, VSLOT + VSLOT);
             /* The scratch builder is shared and not reentrant: a part that
                calls an OBY function can re-enter an interpolation and wipe
                what this one has built, so such a part gets a fresh builder. */
@@ -1986,7 +2007,7 @@ static void gen_expr_raw(Codegen *cg, ASTNode *node, size_t dest) {
             }
             if (scratch_ok) {
                 int scratch_id = backend_native(cg, "str_buf_scratch");
-                /* The scratch builder is process-global and reused: never
+                /* The scratch builder is execution-local and reused: never
                    pooled (N = 0). */
                 emit_abc(cg, OP_CALLNATIVE, builder, scratch_id, 0);
             } else {
@@ -2030,7 +2051,8 @@ static void gen_expr_raw(Codegen *cg, ASTNode *node, size_t dest) {
             emit_n(cg, OP_CALLNATIVE, builder, build_id, VSLOT,
                                 own_kind(cg, dest, node->type));
             if (builder != dest) emit_abc(cg, OP_MOVE, dest, builder, 0);
-            reg_free(cg, VSLOT + VSLOT);
+            release_regs(cg, saved, cg->next_off);
+            cg->next_off = saved;
             break;
         }
 
@@ -2067,6 +2089,8 @@ static Function *gen_function(Codegen *cg, ASTNode *func, const char *name) {
     }
     Function *fn = function_new(name);
     fn->schema = cg->schema;
+    fn->result_bytes = func->type ? type_size(func->type->ret) : 0;
+    fn->result_drop = func->type ? drop_type(cg, func->type->ret) : DROP_NONE;
     array_push(cg->functions, &fn);
     FnCacheEntry entry = { func, fn };
     array_push(cg->fn_cache, &entry);   /* before the body: a self-constructing body finds this entry */
@@ -2937,7 +2961,19 @@ BytecodeProgram *bytecode_generate(Sema *sema, Arena *arena) {
     array_destroy(cg.thunks);
     array_destroy(cg.drop_types);
 
-    BytecodeProgram *p = (BytecodeProgram *)malloc(sizeof(BytecodeProgram));
+    BytecodeProgram *p = (BytecodeProgram *)calloc(1, sizeof(BytecodeProgram));
+    if (!p) {
+        for (size_t i = 0; i < array_length(cg.functions); i++) {
+            Function *fn = *(Function **)array_get(cg.functions, i);
+            function_free(fn); ob_free((Obj *)fn);
+        }
+        array_destroy(cg.functions);
+        drop_schema_release(cg.schema);
+        sema->had_error = true;
+        diag_error(cg.diag, (Token){0}, "out of memory creating bytecode program");
+        ob_set_arena(previous_arena);
+        return NULL;
+    }
     p->main = main;
     p->global_size = sema->global_size;
     p->functions = cg.functions;
@@ -2962,6 +2998,14 @@ BytecodeProgram *bytecode_generate(Sema *sema, Arena *arena) {
     }
     if (sema->had_error) {
         bytecode_program_free(p);
+        ob_set_arena(previous_arena);
+        return NULL;
+    }
+    p->storage = bytecode_storage_create(p->functions->buffer, array_length(p->functions), p->global_size, p->schema, p->imports);
+    if (!p->storage) {
+        bytecode_program_free(p);
+        sema->had_error = true;
+        diag_error(cg.diag, (Token){0}, "out of memory retaining bytecode storage");
         ob_set_arena(previous_arena);
         return NULL;
     }

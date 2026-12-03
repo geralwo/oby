@@ -5,6 +5,7 @@ src/core/string.c
 src/core/alloc_stats.c
 src/core/numbers.c
 src/core/object.c
+src/core/context.c
 src/core/drop.c
 src/core/closure.c
 src/core/arena.c

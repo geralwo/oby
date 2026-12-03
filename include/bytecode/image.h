@@ -16,6 +16,7 @@ typedef struct {
     size_t     count;
     DropSchema *schema;
     NativeImports *imports;
+    BytecodeStorage *storage;
 } Image;
 
 /* Serialize `functions` (`entry_index` selects the entry) into a malloc'd

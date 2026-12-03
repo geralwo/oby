@@ -58,6 +58,7 @@ int main(void) {
     helper->param_count = 1;
     helper->frame_size = 16;
     helper->parameter_bytes = 4;
+    helper->result_bytes = 4;
     helper->align_frame = true;
     function_add_const(helper, const_int(-1));
     function_add_const(helper, const_string(string_new("")));
@@ -91,6 +92,7 @@ int main(void) {
                           m->code[1] == main_fn->code[1]);
         check("frame size", m->frame_size == 32 && h->frame_size == 16);
         check("param count", m->param_count == 0 && h->param_count == 1);
+        check("result metadata", h->result_bytes == 4 && h->result_drop == DROP_NONE);
         check("addressable frame metadata", h->parameter_bytes == 4 && h->align_frame && !m->align_frame);
         check("closure metadata",
               m->up_count == 2 && m->up_total == 8 && m->up_off[1] == 4 &&

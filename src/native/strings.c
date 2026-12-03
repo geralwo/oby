@@ -9,6 +9,7 @@
 #include "native/native.h"
 #include "core/string.h"
 #include "core/array.h"
+#include "core/context.h"
 #include "util.h"
 
 typedef struct { String *a, *b; } concat_args;
@@ -324,18 +325,20 @@ static void nat_str_buf_add_any(void *args, void *result) {
    for a nested one (`"a${"b${c}"}d"`) — so two live interpolations never
    share it. A run that ends mid-interpolation leaves it non-empty; the next
    `str_buf_scratch` empties it, so there is no state to corrupt. */
-static Array *g_scratch;
-
 /* str_buf_scratch() -> byte[] : the reusable builder, emptied. */
 static void nat_str_buf_scratch(void *args, void *result) {
     (void)args;
-    if (!g_scratch) {
-        g_scratch = array_new(1);
-        if (!g_scratch) { *(Array **)result = NULL; return; }
-        g_scratch->base.flags |= OBJ_F_SCRATCH;
+    RuntimeContext *context = runtime_context_current();
+    if (!context->string_scratch) {
+        Arena *previous = ob_arena();
+        ob_set_arena(NULL); /* the cache must never live in a caller's arena */
+        context->string_scratch = array_new(1);
+        ob_set_arena(previous);
+        if (!context->string_scratch) { *(Array **)result = NULL; return; }
+        context->string_scratch->base.flags |= OBJ_F_SCRATCH;
     }
-    g_scratch->length = 0;
-    *(Array **)result = g_scratch;
+    context->string_scratch->length = 0;
+    *(Array **)result = context->string_scratch;
 }
 
 /* str_buf_build(byte[]) -> String : copies the bytes out. The compiler's
