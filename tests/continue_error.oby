@@ -3,6 +3,6 @@
 continue
 
 // ... and cannot cross a function boundary.
-f = () {
+f := () {
 	continue
 }

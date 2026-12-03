@@ -1,0 +1,58 @@
+==================
+Typed reference construction
+==================
+reference := ref<int>(number)
+copy := ref<int>(reference)
+nested := ref<ref<int>>(reference)
+field := ref<int>(object.number)
+array := ref<int[]>(values)
+
+---
+
+(source_file
+  (assignment
+    (identifier)
+    (call_expression
+      (generic_expression
+        (identifier)
+        (type_arguments
+          (identifier)))
+      (identifier)))
+  (assignment
+    (identifier)
+    (call_expression
+      (generic_expression
+        (identifier)
+        (type_arguments
+          (identifier)))
+      (identifier)))
+  (assignment
+    (identifier)
+    (call_expression
+      (generic_expression
+        (identifier)
+        (type_arguments
+          (generic_expression
+            (identifier)
+            (type_arguments
+              (identifier)))))
+      (identifier)))
+  (assignment
+    (identifier)
+    (call_expression
+      (generic_expression
+        (identifier)
+        (type_arguments
+          (identifier)))
+      (member_expression
+        (identifier)
+        (identifier))))
+  (assignment
+    (identifier)
+    (call_expression
+      (generic_expression
+        (identifier)
+        (type_arguments
+          (array_type
+            (identifier))))
+      (identifier))))

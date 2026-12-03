@@ -13,6 +13,7 @@
    scopes and types, and the heap blocks that cannot bump-allocate (array
    buffers, imported sources); `frontend_free` releases it all. */
 typedef struct {
+    NativeCatalog natives; /* caller-owned declarations, required by extern */
     Diagnostics diag;
     Arena       arena;
     Sema        sema;
@@ -43,7 +44,7 @@ bool frontend_check(Frontend *fe, const char *label);
    frontend again. */
 bool frontend_run(Frontend *fe, const char *label, char *source);
 
-/* Release everything and return to the state `frontend_init` leaves. */
+/* Release compilation state; retain the caller-supplied native catalog for reuse. */
 void frontend_free(Frontend *fe);
 
 #endif // OBY_FRONTEND_H

@@ -1,0 +1,89 @@
+==================
+Native C declaration block
+==================
+extern "C" "lib/example.so" {
+    shift(Point point, int delta) -> Point
+    title() -> ref<byte>
+    close()
+}
+
+---
+
+(source_file
+  (extern_block
+    (string)
+    (string)
+    (extern_definition
+      (identifier)
+      (parameter
+        (identifier)
+        (identifier))
+      (parameter
+        (identifier)
+        (identifier))
+      (identifier))
+    (extern_definition
+      (identifier)
+      (generic_expression
+        (identifier)
+        (type_arguments
+          (identifier))))
+    (extern_definition
+      (identifier))))
+
+==================
+Named C namespace with struct types
+==================
+Raylib := extern "C" "lib/libraylib.so" {
+    Vector2 := struct { float x; float y }
+    type Count = int
+    InitWindow(int width, int height, ref<byte> title)
+    GetMousePosition() -> Vector2
+}
+Raylib::Vector2 mouse = Raylib::GetMousePosition()
+
+---
+
+(source_file
+  (extern_block
+    (identifier)
+    (string)
+    (string)
+    (assignment
+      (identifier)
+      (struct_literal
+        (struct_field
+          (identifier)
+          (identifier))
+        (struct_field
+          (identifier)
+          (identifier))))
+    (type_alias
+      (identifier)
+      (identifier))
+    (extern_definition
+      (identifier)
+      (parameter
+        (identifier)
+        (identifier))
+      (parameter
+        (identifier)
+        (identifier))
+      (parameter
+        (generic_expression
+          (identifier)
+          (type_arguments
+            (identifier)))
+        (identifier)))
+    (extern_definition
+      (identifier)
+      (identifier)))
+  (binding
+    (member_expression
+      (identifier)
+      (identifier))
+    (identifier)
+    (call_expression
+      (member_expression
+        (identifier)
+        (identifier)))))

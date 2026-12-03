@@ -1,0 +1,2 @@
+type First extends Second = {}
+type Second extends First = {}

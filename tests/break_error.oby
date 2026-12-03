@@ -1,7 +1,7 @@
 break
 
 while 1 {
-	f = () {
+	f := () {
 		break
 	}
 	break

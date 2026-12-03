@@ -3,5 +3,5 @@
 // type alias declared here must resolve in the importing file, generically too
 // (`plans/done/function_type_aliases.md`, Risks).
 
-SomeFn = (int, int) -> int
-Comparator<T> = (T, T) -> int
+SomeFn := (int, int) -> int
+Comparator<T> := (T, T) -> int

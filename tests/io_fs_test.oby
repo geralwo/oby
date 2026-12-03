@@ -2,7 +2,7 @@
 // read_dir — plus process context: cwd, getenv, last_error. Everything happens
 // under build/, cleaned up first so reruns work.
 
-check = (int cond) {
+check := (int cond) {
 	print(int::to_str(1 / cond))
 }
 
@@ -10,7 +10,7 @@ check = (int cond) {
 check(io::last_error() == 0)
 
 // The working directory: the harness runs from the repo root.
-here = io::cwd()
+here := io::cwd()
 check(here != null)
 check(here.length > 0)
 check(io::exists("src/prelude/core.oby") == 1)   // resolved against the cwd
@@ -19,9 +19,9 @@ check(io::exists("src/prelude/core.oby") == 1)   // resolved against the cwd
 check(io::getenv("PATH").length > 0)
 check(io::getenv("OBY_TEST_NO_SUCH_VARIABLE") == null)
 
-dir = "build/io_fs_test_dir"
-a = "build/io_fs_test_dir/a.txt"
-b = "build/io_fs_test_dir/b.txt"
+dir := "build/io_fs_test_dir"
+a := "build/io_fs_test_dir/a.txt"
+b := "build/io_fs_test_dir/b.txt"
 io::remove(a)
 io::remove(b)
 io::rmdir(dir)
@@ -41,7 +41,7 @@ check(io::rename(a, b) == 0)
 check(io::exists(a) == 0)
 check(io::exists(b) == 1)
 
-names = io::read_dir(dir)
+names := io::read_dir(dir)
 check(names != null)
 check(names.length == 1)
 check(names[0] == "b.txt")
@@ -56,10 +56,10 @@ check(io::size("build/definitely_missing.txt") == -1)
 check(io::read_dir("build/definitely_missing_dir") == null)
 
 // A failing call records errno; a later success does not clear it.
-fd = io::open("build/definitely_missing_open.txt", io::Open::READ)
+fd := io::open("build/definitely_missing_open.txt", io::Open::READ)
 check(fd == -1)
 check(io::last_error() == 2)          // ENOENT
-ok_fd = io::open("src/prelude/core.oby", io::Open::READ)
+ok_fd := io::open("src/prelude/core.oby", io::Open::READ)
 check(ok_fd >= 0)
 check(io::close(ok_fd) == 0)
 check(io::last_error() == 2)

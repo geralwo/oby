@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 
 #include "cli.h"
+#include "host/embedded_runner.h"
 #include "util.h"
 #include "core/alloc_stats.h"
 #include "core/bundle.h"
@@ -16,228 +17,177 @@
 #include "compiler/ast_emit.h"
 #include "compiler/ast_printer.h"
 #include "compiler/frontend.h"
-#include "compiler/codegen.h"
+#include "backend/bytecode.h"
 #include "lsp/server.h"
 #include "native/input.h"
-#include "vm/image.h"
+#include "native/native.h"
+#include "native/project.h"
+#include "native/source.h"
+#include "native/image.h"
+#include "bytecode/disasm.h"
+#include "bytecode/image.h"
 #include "vm/vm.h"
 
-/* Compile an in-memory source buffer and do what `mode` asks of it: run the
-   result, or stop after the frontend with the tree, the written source or
-   nothing. Takes ownership of `source`. Returns the process status.
-
-   `-emit` reads the tree the parser built, before checking annotates and
-   rewrites it (`i += 1` stays a compound assignment); every other mode wants
-   the checked program. */
-static int compile_source(const char *label, char *source, CliMode mode) {
-    Frontend fe;
-    frontend_init(&fe);
-
-    bool ok;
-    if (mode == CLI_MODE_EMIT) {
-        ok = frontend_parse(&fe, label, source);
-        if (ok) fputs(ast_emit(&fe.arena, fe.program), stdout);
-    } else {
-        ok = frontend_run(&fe, label, source);
-        if (ok && mode == CLI_MODE_PRINT_AST) print_ast(fe.program, 0);
-        if (ok && mode == CLI_MODE_PRINT_AST_ALL) print_ast_units(fe.sema.programs);
-    }
-    diag_summary(&fe.diag);
-
-    int status = 0;
-    if (!ok) {
-        status = 1;
-    } else if (mode == CLI_MODE_RUN) {
-        CompiledProgram *prog = codegen_run(&fe.sema, &fe.arena);
-        VM vm;
-        vm_init(&vm, prog->global_size);
-        alloc_stats_reset();
-        status = vm_run(&vm, prog->main);
-        alloc_stats_dump();
-        vm_free(&vm);
-        compiled_program_free(prog);
-    }
-
-    frontend_free(&fe);
-    return status;
-}
-
-/* The compile job, on the stack `stack_run` sizes from the source: parsing,
-   checking and codegen all recurse with the input's nesting. */
+/* Compilation owns and releases all frontend state on the compiler stack.
+   Only a self-contained bytecode artifact crosses back to the caller. */
 typedef struct {
     const char *label;
     char *source;
     CliMode mode;
+    NativeCatalog natives;
+    BytecodeProgram *program;
     int status;
+    NativeProject *project;
 } CompileJob;
 
 static void compile_job(void *raw) {
-    CompileJob *job = (CompileJob *)raw;
-    job->status = compile_source(job->label, job->source, job->mode);
-}
-
-/* Read `path` and compile it. Returns the process status. */
-static int compile_file(const char *path, CliMode mode) {
-    char *source = read_file(path);
-    if (!source) {
-        fprintf(stderr, "error: cannot read '%s'\n", path);
-        return 1;
-    }
-    CompileJob job = { path, source, mode, 0 };
-    stack_run(strlen(source), compile_job, &job);
-    return job.status;
-}
-
-/* Write `output` as a standalone executable: a copy of this binary, a bytecode
-   image of `entry` (prelude and imports included), and the footer. Nothing
-   but `oby` itself is needed at bundle time; the artifact carries the compiler
-   so that it needs no toolchain and no files. The pipeline runs on the stack
-   `stack_run` sizes from the source; the caller owns the file buffers. */
-static int bundle_build(const unsigned char *self_bytes, size_t self_len,
-                        const char *entry, char *source, const char *output) {
-    Frontend fe;
-    frontend_init(&fe);
-    bool checked = frontend_run(&fe, entry, source);
-    diag_summary(&fe.diag);
-    if (!checked) {
-        frontend_free(&fe);
-        return 1;
-    }
-
-    CompiledProgram *prog = codegen_run(&fe.sema, &fe.arena);
-    Function **functions = (Function **)array_data(prog->functions);
-    size_t count = array_length(prog->functions);
-    size_t entry_index = count;
-    for (size_t i = 0; i < count; i++) {
-        if (functions[i] == prog->main) {
-            entry_index = i;
-            break;
+    CompileJob *job = raw;
+    Frontend frontend;
+    frontend_init(&frontend);
+    frontend.natives = job->natives;
+    bool ok = job->mode == CLI_MODE_EMIT
+        ? frontend_parse(&frontend, job->label, job->source)
+        : frontend_run(&frontend, job->label, job->source);
+    if (ok) {
+        if (job->mode == CLI_MODE_EMIT) fputs(ast_emit(&frontend.arena, frontend.program), stdout);
+        else if (job->mode == CLI_MODE_PRINT_AST) print_ast(frontend.program, 0);
+        else if (job->mode == CLI_MODE_PRINT_AST_ALL) print_ast_units(frontend.sema.programs);
+        else if (job->mode != CLI_MODE_CHECK) {
+            job->program = bytecode_generate(&frontend.sema, &frontend.arena);
+            ok = job->program != NULL;
+            if (ok) {
+                char error[2048] = {0};
+                ok = native_source_attach(job->project, &frontend.sema, job->program->imports, error, sizeof error);
+                if (!ok) {
+                    diag_error(&frontend.diag, (Token){0}, "%s", error);
+                    bytecode_program_free(job->program); job->program = NULL;
+                }
+            }
         }
     }
-    if (entry_index == count) {
-        fprintf(stderr, "error: internal: the entry function is missing\n");
-        compiled_program_free(prog);
-        frontend_free(&fe);
-        return 1;
-    }
-
-    size_t image_len = 0;
-    unsigned char *image = image_write(functions, count, entry_index,
-                                       prog->global_size, &image_len);
-    compiled_program_free(prog);
-    frontend_free(&fe);
-
-    if (!image) {
-        fprintf(stderr, "error: cannot serialize '%s'\n", entry);
-        return 1;
-    }
-
-    FILE *out = fopen(output, "wb");
-    bool ok = out != NULL;
-    if (ok) {
-        ok = fwrite(self_bytes, 1, self_len, out) == self_len &&
-             fwrite(image, 1, image_len, out) == image_len &&
-             bundle_write_footer(out, image_len, OBY_BUNDLE_TYPE_IMAGE);
-        if (fclose(out) != 0) ok = false;
-    }
-    free(image);
-
-    if (!ok) {
-        fprintf(stderr, "error: cannot write '%s'\n", output);
-        remove(output);
-        return 1;
-    }
-
-    if (chmod(output, 0755) != 0)
-        fprintf(stderr, "warning: cannot make '%s' executable\n", output);
-    printf("%s: %zu bytes (oby %zu, image %zu)\n", output,
-           self_len + image_len + OBY_BUNDLE_FOOTER_SIZE, self_len, image_len);
-    return 0;
+    diag_summary(&frontend.diag);
+    job->status = ok ? 0 : 1;
+    frontend_free(&frontend);
 }
 
-typedef struct {
-    const unsigned char *self_bytes;
-    size_t self_len;
-    const char *entry;
-    char *source;
-    const char *output;
-    int status;
-} BundleJob;
-
-static void bundle_job(void *raw) {
-    BundleJob *job = (BundleJob *)raw;
-    job->status = bundle_build(job->self_bytes, job->self_len, job->entry,
-                               job->source, job->output);
-}
-
-static int bundle_command(const char *argv0, const char *entry, const char *output) {
-    char self[4096];
-    if (!os_get_executable_path(argv0, self, sizeof self)) {
-        fprintf(stderr, "error: cannot find this binary's own path\n");
-        return 1;
+static int prepare_file(const char *path, CliMode mode, NativeProject *project, BytecodeProgram **program) {
+    *program = NULL;
+    char *source = read_file(path);
+    if (!source) { fprintf(stderr, "error: cannot read '%s'\n", path); return 1; }
+    CompileJob job = {path, source, mode, native_project_catalog(project), NULL, 0, project};
+    stack_run(strlen(source), compile_job, &job);
+    *program = job.program;
+    char error[2048];
+    if (*program && !native_project_attach(project, (*program)->imports, error, sizeof error)) {
+        fprintf(stderr, "error: %s\n", error);
+        bytecode_program_free(*program); *program = NULL; return 1;
     }
-    size_t self_len = 0;
-    unsigned char *self_bytes = read_file_sized(self, &self_len);
-    if (!self_bytes) {
-        fprintf(stderr, "error: cannot read '%s'\n", self);
-        return 1;
-    }
-
-    char *source = read_file(entry);
-    if (!source) {
-        fprintf(stderr, "error: cannot read '%s'\n", entry);
-        free(self_bytes);
-        return 1;
-    }
-
-    BundleJob job = { self_bytes, self_len, entry, source, output, 0 };
-    stack_run(strlen(source), bundle_job, &job);
-    free(self_bytes);
     return job.status;
 }
 
-/* Run the payload of a bundled bytecode image. */
-static int run_image_payload(FILE *file, const BundleFooter *footer) {
-    unsigned char *payload = bundle_read_payload(file, footer);
-    if (!payload) {
-        fprintf(stderr, "error: cannot read the bundle payload\n");
-        return 1;
+static int compile_file(const char *path, CliMode mode, const char *override) {
+    char error[2048];
+    NativeProject *project = native_project_read(path, override, error, sizeof error);
+    if (!project) { fprintf(stderr, "error: %s\n", error); return 1; }
+    BytecodeProgram *program;
+    int status = prepare_file(path, mode, project, &program);
+    if (program) {
+        if (mode == CLI_MODE_DISASM) {
+            for (size_t i = 0; i < array_length(program->functions); i++)
+                disasm_function(stdout, *(Function **)array_get(program->functions, i));
+        } else if (mode == CLI_MODE_RUN) {
+            /* Application execution and native calls stay on the caller/main thread. */
+            if (!native_project_load(project, program->imports, error, sizeof error)) {
+                fprintf(stderr, "error: %s\n", error); status = 1;
+            } else {
+                VM vm;
+                vm_init(&vm, program->global_size, native_project_host(project));
+                alloc_stats_reset();
+                status = vm_run(&vm, program->main);
+                alloc_stats_dump();
+                vm_free(&vm);
+            }
+        }
+        bytecode_program_free(program);
     }
-    int status = image_run(payload, (size_t)footer->payload_len);
-    free(payload);
-    if (status < 0) {
-        fprintf(stderr,
-                "error: cannot load the bundle image; was it built by a different\n"
-                "       build of oby?\n");
-        return 1;
-    }
+    native_project_free(project);
     return status;
 }
 
-/* A bundled binary carries its own script: when this executable has a payload,
-   run it and report the status through `*status`. False means there is no
-   bundle and the command line applies. */
-static bool try_run_bundle(const char *argv0, int *status) {
-    char path[4096];
-    if (!os_get_executable_path(argv0, path, sizeof path)) return false;
-
-    FILE *file = fopen(path, "rb");
-    if (!file) return false;
-
-    BundleFooter footer;
-    bool bundled = bundle_read_footer(file, &footer);
-    if (bundled) {
-        if (footer.payload_type == OBY_BUNDLE_TYPE_IMAGE) {
-            *status = run_image_payload(file, &footer);
-        } else {
-            fprintf(stderr, "error: unknown bundle payload type %u\n",
-                    footer.payload_type);
-            *status = 1;
-        }
+static unsigned char *compile_image(const char *entry, const char *output,
+    const char *override, size_t *length) {
+    char error[2048];
+    NativeProject *project = native_project_read(entry, override, error, sizeof error);
+    if (!project) { fprintf(stderr, "error: %s\n", error); return NULL; }
+    BytecodeProgram *program;
+    if (prepare_file(entry, CLI_MODE_COMPILE, project, &program)) { native_project_free(project); return NULL; }
+    unsigned char *image = image_write((Function **)array_data(program->functions),
+        array_length(program->functions), 0, program->global_size, length);
+    if (image && !native_project_deploy(project, program->imports, output, error, sizeof error)) {
+        fprintf(stderr, "error: %s\n", error); free(image); image = NULL;
     }
+    bytecode_program_free(program);
+    native_project_free(project);
+    if (!image) fprintf(stderr, "error: cannot create artifact for '%s'\n", entry);
+    return image;
+}
 
-    fclose(file);
-    return bundled;
+static int image_command(const char *entry, const char *output, const char *project) {
+    size_t length;
+    unsigned char *image = compile_image(entry, output, project, &length);
+    if (!image) return 1;
+    FILE *file = fopen(output, "wb");
+    bool ok = file != NULL;
+    if (ok) { ok = fwrite(image, 1, length, file) == length; if (fclose(file)) ok = false; }
+    free(image);
+    if (!ok) { fprintf(stderr, "error: cannot write '%s'\n", output); if (file) remove(output); return 1; }
+    return 0;
+}
+
+static int bundle_command(const char *entry, const char *output, const char *project) {
+    const unsigned char *runner_bytes = oby_embedded_runner;
+    size_t runner_length = oby_embedded_runner_size;
+    unsigned char *external_runner = NULL;
+    const char *configured = getenv("OBY_RUNNER");
+    if (configured && *configured) {
+        external_runner = read_file_sized(configured, &runner_length);
+        if (!external_runner) {
+            fprintf(stderr, "error: cannot read runner override '%s'\n", configured); return 1;
+        }
+        runner_bytes = external_runner;
+    }
+    if (runner_length < 4 || memcmp(runner_bytes, "\177ELF", 4)) {
+        fprintf(stderr, "error: runner template is not an ELF executable\n");
+        free(external_runner); return 1;
+    }
+    size_t image_length;
+    unsigned char *image = compile_image(entry, output, project, &image_length);
+    if (!image) { free(external_runner); return 1; }
+    FILE *out = fopen(output, "wb");
+    bool ok = out != NULL;
+    if (ok) {
+        ok = fwrite(runner_bytes, 1, runner_length, out) == runner_length &&
+            fwrite(image, 1, image_length, out) == image_length &&
+            bundle_write_footer(out, image_length, OBY_BUNDLE_TYPE_IMAGE);
+        if (fclose(out)) ok = false;
+    }
+    free(external_runner); free(image);
+    if (!ok) { fprintf(stderr, "error: cannot write '%s'\n", output); if (out) remove(output); return 1; }
+    if (chmod(output, 0755)) fprintf(stderr, "warning: cannot make '%s' executable\n", output);
+    printf("%s: %zu bytes (runner %zu, image %zu)\n", output,
+        runner_length + image_length + OBY_BUNDLE_FOOTER_SIZE, runner_length, image_length);
+    return 0;
+}
+
+static int run_bytecode_file(const char *path, const char *project) {
+    size_t length = 0;
+    unsigned char *bytes = read_file_sized(path, &length);
+    if (!bytes) { fprintf(stderr, "error: cannot read bytecode '%s'\n", path); return 1; }
+    int status = native_run_image(bytes, length, path, project);
+    free(bytes);
+    input_shutdown();
+    if (status < 0) { fprintf(stderr, "error: invalid or incompatible bytecode artifact\n"); return 1; }
+    return status;
 }
 
 int main(int argc, char *argv[]) {
@@ -245,12 +195,6 @@ int main(int argc, char *argv[]) {
        invoked — the interpreter, or the executable itself when bundled — then
        the script (if any) and its arguments. Nothing here interprets them. */
     os_args_init(argc, argv);
-
-    int bundle_status = 0;
-    if (try_run_bundle(argv[0], &bundle_status)) {
-        input_shutdown();
-        return bundle_status;
-    }
 
     CliOptions opts;
     switch (cli_parse(argc, argv, &opts)) {
@@ -271,22 +215,29 @@ int main(int argc, char *argv[]) {
         /* `--lsp` is a mode, not a compile: framed messages in on stdin,
            framed messages out on stdout, no script involved. */
         case CLI_MODE_LSP:
-            return lsp_server_run(stdin, stdout);
+            return lsp_server_run_project(stdin, stdout, opts.project);
+
+        case CLI_MODE_RUN_BYTECODE:
+            return run_bytecode_file(opts.input, opts.project);
+
+        case CLI_MODE_COMPILE:
+            return image_command(opts.input, opts.output, opts.project);
 
         case CLI_MODE_BUNDLE:
-            return bundle_command(argv[0], opts.input, opts.output);
+            return bundle_command(opts.input, opts.output, opts.project);
 
-        /* `-check`, `-printast`, `-printast-all` and `-emit` stop after the
-           frontend; the default mode runs the compiled bytecode. */
+        /* `-check`, `-printast`, `-printast-all`, `-emit` and `-disasm` stop
+           after their stage; the default mode runs the compiled bytecode. */
         case CLI_MODE_RUN:
         case CLI_MODE_CHECK:
         case CLI_MODE_PRINT_AST:
         case CLI_MODE_PRINT_AST_ALL:
         case CLI_MODE_EMIT:
+        case CLI_MODE_DISASM:
             break;
     }
 
-    int status = compile_file(opts.input, opts.mode);
+    int status = compile_file(opts.input, opts.mode, opts.project);
     /* The script may have read keys; the text buffer is ours to release. */
     input_shutdown();
     return status;

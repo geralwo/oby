@@ -1,2 +1,2 @@
 // error: expected 'name = value' or 'Type name = value' in a table member
-Holder = type { x y }
+Holder := type { x y }

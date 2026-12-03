@@ -1,0 +1,57 @@
+// Generated from raylib.h for x86_64-linux-gnu; raw pointers require explicit lifetimes and release.
+// C bool results are represented as byte (0 or 1).
+Raylib := extern "C" "lib/libraylib.so.6.2.0" {
+    Color := struct {
+        byte r
+        byte g
+        byte b
+        byte a
+        ::new := (byte red, byte green, byte blue, byte alpha) -> Color {
+         	return [red,green,blue,alpha]
+        }
+    }
+
+    Vector2 := struct {
+        float x
+        float y
+    }
+
+    Rectangle := struct {
+        float x
+        float y
+        float width
+        float height
+        ::new := (float posx, float posy, float width, float height) -> Rectangle{
+        	return [posx,posy,width,height]
+        }
+    }
+
+    InitWindow(int width, int height, ref<byte> title)
+    CloseWindow()
+    WindowShouldClose() -> byte
+    IsWindowReady() -> byte
+    SetWindowMinSize(int width, int height)
+    GetScreenWidth() -> int
+    GetScreenHeight() -> int
+    ClearBackground(Color color)
+    BeginDrawing()
+    EndDrawing()
+    SetTargetFPS(int fps)
+    GetFrameTime() -> float
+    TakeScreenshot(ref<byte> fileName)
+    SetConfigFlags(uint flags)
+    SetTraceLogLevel(int logLevel)
+    IsKeyPressed(int key) -> byte
+    IsKeyDown(int key) -> byte
+    IsMouseButtonDown(int button) -> byte
+    GetMousePosition() -> Vector2
+    DrawLine(int startPosX, int startPosY, int endPosX, int endPosY, Color color)
+    DrawLineEx(Vector2 startPos, Vector2 endPos, float thick, Color color)
+    DrawRectangleRounded(Rectangle rec, float roundness, int segments, Color color)
+    DrawRectangle(int posX, int posY, int width, int height, Color color)
+    DrawCircleV(Vector2 center, float radius, Color color)
+    DrawCircleLinesV(Vector2 center, float radius, Color color)
+    CheckCollisionPointCircle(Vector2 point, Vector2 center, float radius) -> byte
+    DrawFPS(int posX, int posY)
+    DrawText(ref<byte> text, int posX, int posY, int fontSize, Color color)
+}

@@ -1,0 +1,61 @@
+#include <limits.h>
+#include "interface/native_abi.h"
+static uint64_t word(uint64_t hash, uint64_t value) {
+    for (unsigned i = 0; i < 8; i++) { hash ^= (unsigned char)(value >> (8 * i)); hash *= UINT64_C(0x100000001b3); }
+    return hash;
+}
+static uint64_t type_hash(uint64_t hash, const NativeAbiType *type, unsigned depth) {
+    if (!type || depth > 64 || type->kind > NATIVE_ABI_REFERENCE || !type->alignment ||
+        (type->alignment & (type->alignment - 1))) return 0;
+    if (type->kind == NATIVE_ABI_VOID) {
+        if (type->size || type->alignment != 1) return 0;
+    } else if (!type->size || type->size % type->alignment) return 0;
+    if ((type->kind == NATIVE_ABI_REFERENCE || type->kind == NATIVE_ABI_STRING ||
+         type->kind == NATIVE_ABI_ARRAY || type->kind == NATIVE_ABI_OBJECT ||
+         type->kind == NATIVE_ABI_FUNCTION) &&
+        (type->size != sizeof(void *) || type->alignment != _Alignof(void *))) return 0;
+    hash = word(word(word(hash, type->kind), type->size), type->alignment);
+    if (type->kind == NATIVE_ABI_ARRAY || type->kind == NATIVE_ABI_REFERENCE) {
+        hash = word(hash, type->count);
+        return type_hash(hash, type->element, depth + 1);
+    }
+    if (type->kind == NATIVE_ABI_STRUCT) {
+        if (!type->count || !type->fields) return 0;
+        hash = word(hash, type->count);
+        size_t end = 0;
+        for (size_t i = 0; i < type->count; i++) {
+            const NativeAbiField *field = &type->fields[i];
+            if (!field->type || field->offset < end || field->offset > type->size ||
+                field->type->size > type->size - field->offset || !field->type->alignment ||
+                field->offset % field->type->alignment ||
+                type->alignment < field->type->alignment) return 0;
+            end = field->offset + field->type->size;
+            hash = type_hash(word(hash, field->offset), field->type, depth + 1);
+            if (!hash) return 0;
+        }
+    }
+    return hash;
+}
+uint64_t native_abi_hash(const NativeAbiFunction *function) {
+    if (!function || (function->count && !function->parameters)) return 0;
+    uint64_t hash = word(UINT64_C(0xcbf29ce484222325), 1); /* descriptor format */
+    hash = word(hash, CHAR_BIT);
+    hash = word(hash, sizeof(void *));
+    uint32_t endian = 1;
+    hash = word(hash, *(unsigned char *)&endian);
+    hash = word(hash, function->count);
+    size_t offset = 0, alignment = 1;
+    for (size_t i = 0; i < function->count; i++) {
+        const NativeAbiType *type = function->parameters[i];
+        if (!type || type->kind == NATIVE_ABI_VOID || !type->alignment ||
+            type->alignment > SIZE_MAX - offset) return 0;
+        offset = (offset + type->alignment - 1) / type->alignment * type->alignment;
+        hash = type_hash(word(hash, offset), type, 0);
+        if (!hash || type->size > SIZE_MAX - offset) return 0;
+        offset += type->size;
+        if (type->alignment > alignment) alignment = type->alignment;
+    }
+    if (alignment > SIZE_MAX - offset) return 0;
+    offset = (offset + alignment - 1) / alignment * alignment;
+    return type_hash(word(hash, offset), function->result, 0);
+}

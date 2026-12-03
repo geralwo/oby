@@ -1,0 +1,120 @@
+==================
+Private declarations and typed statics
+==================
+Counter := type {
+    private Counter ::instance = null
+    private ref<Counter> ::borrow = null
+    private (int) -> int ::callback_static = null
+    private Counter[] ::cache = []
+    private value := 0
+    private ::helper := () -> int { return 1 }
+    private (int) -> int callback = null
+    private Kind := enum { ZERO = 0 }
+}
+private Counter.extra := () -> int { return self.value }
+Sample := struct {
+    private int x
+    int y
+    private int ::count = 0
+    ::answer := () -> int { return Sample::count }
+}
+private := 1
+
+---
+
+(source_file
+  (assignment
+    (identifier)
+    (type_literal
+      (table_literal
+        (private_declaration
+          (static_member
+            (identifier)
+            (identifier)
+            (null)))
+        (private_declaration
+          (static_member
+            (generic_expression
+              (identifier)
+              (type_arguments
+                (identifier)))
+            (identifier)
+            (null)))
+        (private_declaration
+          (assignment
+            (function_type
+              (identifier)
+              (member_expression
+                (identifier)
+                (identifier)))
+            (null)))
+        (private_declaration
+          (static_member
+            (array_type
+              (identifier))
+            (identifier)
+            (array_literal)))
+        (private_declaration
+          (assignment
+            (identifier)
+            (number)))
+        (private_declaration
+          (static_member
+            (identifier)
+            (function_literal
+              (identifier)
+              (block
+                (return_statement
+                  (number))))))
+        (private_declaration
+          (binding
+            (function_type
+              (identifier)
+              (identifier))
+            (identifier)
+            (null)))
+        (private_declaration
+          (assignment
+            (identifier)
+            (enum_literal
+              (enum_item
+                (identifier)
+                (number))))))))
+  (private_declaration
+    (assignment
+      (member_expression
+        (identifier)
+        (identifier))
+      (function_literal
+        (identifier)
+        (block
+          (return_statement
+            (member_expression
+              (identifier)
+              (identifier)))))))
+  (assignment
+    (identifier)
+    (struct_literal
+      (struct_field
+        (identifier)
+        (identifier))
+      (struct_field
+        (identifier)
+        (identifier))
+      (private_declaration
+        (static_member
+          (identifier)
+          (identifier)
+          (number)))
+      (static_member
+        (identifier)
+        (function_literal
+          (identifier)
+          (block
+            (return_statement
+              (member_expression
+                (identifier)
+                (identifier))))))))
+  (assignment
+    (identifier)
+    (number)))

@@ -15,6 +15,8 @@
  *
  *   term_raw_mode(int on) -> void       keys arrive immediately, no echo
  *   term_mouse_mode(int on) -> void     SGR mouse reporting on/off
+ *   term_alt_screen(int on) -> void     the alternate screen buffer (vim's)
+ *   term_no_wrap(int on) -> void        line wrap off/on
  *   term_restore() -> void              undo all of it; also runs at exit
  *   io_print is in io.c: the buffered stdout belongs there
  *   (the flush is `io_flush`, in io.c: the buffer belongs to io)
@@ -35,6 +37,8 @@
 static struct termios g_saved;
 static int g_raw = 0;
 static int g_mouse = 0;
+static int g_alt = 0;      /* the alternate screen buffer is active */
+static int g_no_wrap = 0;  /* line wrap is disabled */
 static int g_atexit = 0;
 
 static void emit(const char *buf, int n) {
@@ -55,6 +59,17 @@ static void terminal_restore(void) {
     if (g_mouse) {
         emit_str("\x1b[?1006l\x1b[?1002l");
         g_mouse = 0;
+    }
+    if (g_no_wrap) {
+        emit_str("\x1b[?7h");
+        g_no_wrap = 0;
+    }
+    /* Leave the alternate screen before the reset below, so the reset applies
+       to the screen the user returns to — a game that died mid-frame must not
+       leave the shell with its colours. */
+    if (g_alt) {
+        emit_str("\x1b[?1049l");
+        g_alt = 0;
     }
     /* Leave the terminal usable even if the program died mid-frame. */
     emit_str("\x1b[0m\x1b[?25h");
@@ -113,6 +128,37 @@ static void nat_restore(void *args, void *result) {
     terminal_restore();
 }
 
+/* The alternate screen buffer: what a full-screen program (vim, less) uses so
+   the shell's scrollback and prompt come back untouched. 1049 saves the cursor
+   and switches; leaving restores both. */
+static void nat_alt_screen(void *args, void *result) {
+    (void)result;
+    mode_args *a = args;
+    if (a->on && !g_alt) {
+        emit_str("\x1b[?1049h");
+        g_alt = 1;
+        ensure_restore_at_exit();
+    } else if (!a->on && g_alt) {
+        emit_str("\x1b[?1049l");
+        g_alt = 0;
+    }
+}
+
+/* Line wrap off. A full-screen redraw writes the bottom-right cell, and with
+   wrap on that scrolls the screen by a line — which shifts the whole frame. */
+static void nat_no_wrap(void *args, void *result) {
+    (void)result;
+    mode_args *a = args;
+    if (a->on && !g_no_wrap) {
+        emit_str("\x1b[?7l");
+        g_no_wrap = 1;
+        ensure_restore_at_exit();
+    } else if (!a->on && g_no_wrap) {
+        emit_str("\x1b[?7h");
+        g_no_wrap = 0;
+    }
+}
+
 static void nat_width(void *args, void *result) {
     (void)args;
     struct winsize ws;
@@ -147,6 +193,8 @@ static void nat_set_color(void *args, void *result) {
 void terminal_register_natives(void) {
     native_add("term_raw_mode", nat_raw_mode, "(int) -> void");
     native_add("term_mouse_mode", nat_mouse_mode, "(int) -> void");
+    native_add("term_alt_screen", nat_alt_screen, "(int) -> void");
+    native_add("term_no_wrap", nat_no_wrap, "(int) -> void");
     native_add("term_restore", nat_restore, "() -> void");
     native_add("term_width", nat_width, "() -> int");
     native_add("term_height", nat_height, "() -> int");

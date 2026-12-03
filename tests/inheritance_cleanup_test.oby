@@ -1,0 +1,25 @@
+type Parent = {
+    owned := [1, 2, 3]
+    make := () -> int[] { return [1, 2] }
+    borrow := () -> ref<int[]> { return self.owned }
+}
+type Child extends Parent = {
+    extra := [4, 5, 6]
+    label := "child ${42}"
+    override make := () -> int[] { return [7, 8, 9] }
+    override borrow := () -> ref<int[]> { return self.extra }
+}
+exercise := (int early) -> int {
+    Child child = {}
+    ref<Parent> base = child
+    result := base.make()
+    callback := base.make
+    other := callback()
+    assert(other.length == 3)
+    assert(base.borrow()[0] == 4)
+    if early { return result[0] }
+    return result[1]
+}
+assert(exercise(1) == 7)
+assert(exercise(0) == 8)
+print("inheritance cleanup ok\n")

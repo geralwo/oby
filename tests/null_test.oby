@@ -1,6 +1,6 @@
 // The `null` literal: a value of any tagged type, and of nothing else.
 
-check = (int cond) {
+check := (int cond) {
 	print(int::to_str(1 / cond))
 }
 
@@ -24,21 +24,21 @@ check(s != null)
 check(s.length == 2)
 
 // Null is falsey.
-truthy = 0
+truthy := 0
 String maybe = null
 if maybe { truthy = 1 }
 check(truthy == 0)
 
 // Null reaches a native as null and prints as "null".
 print("<${o}>\n")
-object::free(o)
+free(o)
 
 // A declared member may be null; construction also leaves it null.
-Thing = type {
+Thing := type {
 	String s = null
-	::new = () -> Thing { return {} }
+	::new := () -> Thing { return {} }
 }
-t = Thing()
+t := Thing()
 check(t.s == null)
 t.s = "x"
 check(t.s != null)

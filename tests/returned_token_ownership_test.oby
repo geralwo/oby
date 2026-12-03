@@ -1,0 +1,75 @@
+use "../examples/lexer/lexer.oby"
+
+make_tokens := (int n) -> Token[] {
+    Token[] tokens = []
+    tokens.push({ lexeme = "token ${n}" })
+    tokens.push({ lexeme = "token ${n + 1}" })
+    return tokens
+}
+
+forward_tokens := (int n) -> Token[] {
+    return make_tokens(n)
+}
+
+make_literal := () -> Token[] {
+    return [{ lexeme = "token ${5}" }]
+}
+
+take_last := () -> Token {
+    tokens := forward_tokens(1)
+    first := tokens[0].lexeme
+    assert(first == "token 1")
+    return tokens.pop()
+}
+
+take_first := () -> Token {
+    tokens := make_tokens(3)
+    return tokens.remove(0)
+}
+
+copy_taken_text := () -> String {
+    token := take_last()
+    lexeme := token.lexeme
+    return lexeme.slice(0, lexeme.length)
+}
+
+scan_two := () -> Token[] {
+    lexer := Lexer::from_source("first second")
+    Token[] tokens = []
+    tokens.push(lexer.next_token())
+    tokens.push(lexer.next_token())
+    return tokens
+}
+
+run := () {
+    tokens := make_tokens(0)
+    assert(tokens.length == 2)
+    popped := tokens.remove(0)
+    assert(popped.lexeme == "token 0")
+    assert(tokens.length == 1)
+
+    literal := make_literal()
+    literal_token := literal.pop()
+    literal_text := literal_token.lexeme
+    assert(literal_text == "token 5")
+
+    detached := take_last()
+    last := detached.lexeme
+    assert(last == "token 2")
+
+    taken := take_first()
+    assert(taken.lexeme == "token 3")
+
+    text := copy_taken_text()
+    assert(text == "token 2")
+
+    scanned := scan_two()
+    second := scanned.pop()
+    token := second
+    assert(token.lexeme == "second")
+    first_text := scanned[0].lexeme
+    assert(first_text == "first")
+}
+
+run()
+print("returned token ownership ok\n")

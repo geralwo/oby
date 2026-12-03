@@ -1,0 +1,4 @@
+type Base = { number := 1 }
+type Child extends Base = { inventory := [1, 2, 3] }
+Child::new := () -> Child { return {} }
+Base owner = Child()

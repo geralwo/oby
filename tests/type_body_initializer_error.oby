@@ -1,0 +1,12 @@
+// An initializer in a table body must start at a member of the object under
+// construction: that is what keeps a table body a declaration list rather than
+// a statement list. A global's member is a side effect at construction time,
+// not an initializer.
+
+g := { x := 0 }
+
+Box := type {
+	::new := () -> Box { return {} }
+	n := 0
+	g.x = 1
+}

@@ -10,7 +10,7 @@ int[] a = ["x"]
 byte[] nb = [1, 300]
 
 // A non-literal element is not narrowed: an `int` variable needs `byte(n)`.
-n = 1
+n := 1
 byte[] nv = [n]
 
 // A repeat count must match too.

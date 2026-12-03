@@ -4,10 +4,9 @@
 #include <stddef.h>
 #include <stdio.h>
 
-/* json.h's parse error codes rendered for people. The scripts' Json natives
-   and the language server are the two reporters of these; the mapping lives
-   here so both read the same. The numbers are `json_parse_error_e` from
-   vendor/json.h, named in the comments. */
+/* json.h parse error codes rendered for language-server protocol errors.
+   Script Json parsing reports its own errors entirely in Oby. Numbers here
+   are json_parse_error_e from vendor/json.h, named in the comments. */
 
 static inline const char *oby_json_error_text(size_t code) {
     switch ((int)code) {

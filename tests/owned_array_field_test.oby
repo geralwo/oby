@@ -1,0 +1,38 @@
+Bucket := type<T> {
+    T[] entries = []
+
+    ::new := () -> Bucket { return {} }
+
+    add := (move T item) {
+        self.entries.push(item)
+    }
+
+    replace := (int index, move T item) {
+        self.entries[index] = item
+    }
+
+    first := () -> ref<T> { return self.entries[0] }
+
+    take := () -> T {
+        return self.entries.pop()
+    }
+}
+
+run := () {
+    bucket := Bucket<String>::new()
+    item := "original ${1}"
+    bucket.add(item)
+    view := bucket.first()
+    assert(view.length == 10)
+    bucket.replace(0, "updated ${2}")
+    assert(bucket.take().length == 9)
+    bucket.add("retained ${3}")
+
+    numbers := Bucket<int>::new()
+    numbers.add(7)
+    numbers.replace(0, 8)
+    assert(numbers.take() == 8)
+}
+
+run()
+print("owned array fields ok\n")

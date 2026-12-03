@@ -1,0 +1,56 @@
+Block := struct int[256]
+Mixed := struct { byte tag; Block data; double tail }
+HugePadding := struct byte[70000]
+HugeView := struct { HugePadding padding; int tail }
+read_huge := (ref<HugeView> view) -> int {
+    if view == null { return 42 }
+    return view.tail
+}
+make := () -> Block { return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
+identity := (Block value) -> Block { return value }
+set_last := (ref<Block> value) { value[255] = 99 }
+Maker := type { Block data = make(); read := () -> Block { return self.data } }
+Block global = make()
+run := () {
+    a := make()
+    a[0] = 7
+    a[255] = 42
+    b := a
+    assert(b[255] == 42 and a == b)
+    b[255] = 43
+    assert(a != b and a[255] == 42)
+    $global = a
+    assert($global == a)
+    returned := identity(a)
+    assert(returned == a)
+    ref<Block> pointer = a
+    pointed := pointer
+    set_last(a)
+    assert(a[255] == 99)
+    Block loaded = pointer
+    assert(loaded[255] == 99)
+    pointer = b
+    assert(a[255] == 43)
+    Mixed mixed = [1, a, 3.5]
+    Mixed copy = mixed
+    assert(copy == mixed and copy.data[255] == 43)
+    holder := { payload = mixed }
+    assert(holder.payload == mixed)
+    holder.payload = copy
+    values := [a, b]
+    values.push($global)
+    assert(values[0][255] == 43 and values[2][255] == 42)
+    popped := values.pop()
+    assert(popped == $global)
+    list := List<Block>::new()
+    list.push(a)
+    assert(list.at(0)[255] == 43)
+    closure := () -> Block { return b }
+    assert(closure()[255] == 43)
+    Maker maker = {}
+    method := maker.read
+    assert(method()[255] == 0)
+    assert(read_huge(null) == 42)
+    print("large structs ok\n")
+}
+run()

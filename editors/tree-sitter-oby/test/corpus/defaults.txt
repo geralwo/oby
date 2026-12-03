@@ -1,0 +1,42 @@
+==================
+Trailing parameter defaults
+==================
+greet := (String name = "world", int n = -1) -> String { return name }
+Counter := type { bump := (int n = 2) { self.n += n } }
+------------------
+
+(source_file
+  (assignment
+    (identifier)
+    (function_literal
+      (parameter
+        (identifier)
+        (identifier)
+        (string))
+      (parameter
+        (identifier)
+        (identifier)
+        (unary_expression
+          (number)))
+      (identifier)
+      (block
+        (return_statement
+          (identifier)))))
+  (assignment
+    (identifier)
+    (type_literal
+      (table_literal
+        (assignment
+          (identifier)
+          (function_literal
+            (parameter
+              (identifier)
+              (identifier)
+              (number))
+            (block
+              (compound_assignment
+                (member_expression
+                  (identifier)
+                  (identifier))
+                (compound_operator)
+                (identifier)))))))))

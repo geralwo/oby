@@ -1,0 +1,39 @@
+Node := type {
+    value := 0
+    ref<Node> parent = null
+    Node[] children = []
+}
+
+identity := (Node node) -> ref<Node> { return node }
+make := (int number) -> Node { return { value = number } }
+manual := () -> Node { node := malloc<Node>(); node.value = 99; return move node }
+
+exercise := () {
+    Node[] values = []
+    ref<Node>[] references = []
+    node := make(7)
+    alias := node
+    references.push(node)
+    values.push(node)
+    assert(alias.value == 7)
+    assert(identity(node).value == 7)
+    free(references)
+    assert(node.value == 7)
+    extracted := values.pop()
+    free(values)
+    assert(extracted.value == 7)
+
+    Node root = { value = 1 }
+    child := make(2)
+    child.parent = root
+    root.children.push(child)
+    assert(child.parent.value == 1)
+    assert(root.children[0].value == 2)
+    free(root)
+}
+
+for (i := 0; i < 100; i += 1) { exercise() }
+kept := manual()
+assert(kept.value == 99)
+free(kept)
+print("simple ownership ok\n")

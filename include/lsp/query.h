@@ -76,8 +76,8 @@ typedef struct {
 LspCompletion lsp_completion_at(const char *source, size_t source_len, size_t offset);
 
 /* The bindings a bare name at `offset` can mean beyond the globals: the
-   enclosing function's parameters and the binds written before the cursor (or
-   the top-level binds before it). Appends `Symbol*`, in declaration order. */
+   enclosing function's parameters, locals and unshadowed receiver members (or
+   the top-level binds before it). Appends `Symbol*`, with the nearest binding of each name first. */
 void lsp_visible_bindings(ASTNode *program, const char *source, size_t source_len,
                           size_t offset, Array *out);
 

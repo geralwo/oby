@@ -1,0 +1,28 @@
+visit := ((String) -> void fn) {
+    fn("item")
+}
+
+inspect := (String item) {
+    assert(item.length == 4)
+    print(item)
+}
+
+use_owner := ((String) -> void fn) {
+    fn("owned ${1}")
+}
+
+make_owner := () -> (String) -> void {
+    return (String item) { assert(item.length == 7) }
+}
+
+run := () {
+    visit((String item) {
+        name := item
+        inspect(name)
+    })
+    assert("x".slice(9, 20) == "")
+    use_owner(make_owner())
+}
+
+run()
+print("\n")

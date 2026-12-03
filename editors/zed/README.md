@@ -40,10 +40,11 @@ bash compile.sh          # -> build/oby
 | file | what it is |
 | ---- | ---------- |
 | `extension.toml` | the manifest: the grammar, and the server name |
-| `languages/oby/config.toml` | `Oby` = `*.oby`, with grammar `oby` |
+| `languages/oby/config.toml` | `oby` = `*.oby`, with grammar `oby` |
 | `extension.wasm` | the stub that registers the server name (sha256 `ec9df651072fcf8e57e9ddeeaac1d4eef2f31a8ac78339493798f5378bfa3914`) |
 | `grammars/oby.wasm` | the compiled grammar, built from this repository |
 | `languages/oby/*.scm` | the queries Zed colours with — `highlights`, `brackets`, `indents`, `outline` |
+| `languages/oby/semantic_token_rules.json` | how the server's semantic tokens are drawn — a member takes the theme's member/`attribute` style, when semantic tokens are on |
 
 Zed reads a language's queries from the language folder, not from the grammar,
 so those four files live here as well as in `editors/tree-sitter-oby/queries/`.
@@ -117,13 +118,84 @@ up — no shell, no path mangling. On a native build it's just
 
 Run `zed: extensions` from the command palette (or just restart Zed), then open
 any `.oby` file. Diagnostics, hover, completion, and the outline come from
-`oby --lsp`, and the colours come from the grammar.
+`oby --lsp`, and the colours come from the grammar — plus, when switched on,
+from the server's semantic tokens (next section).
 
 Zed fetches the grammar from `https://github.com/geralwo/oby` at the revision
 `extension.toml` names, and builds the copy in `editors/tree-sitter-oby/` that
 that revision holds. After changing the grammar, commit it and bump `rev`, or
 Zed keeps building the old one. (The repository has to be public for Zed to
 clone it, or the clone needs credentials.)
+
+## Semantic tokens
+
+`oby --lsp` answers `textDocument/semanticTokens/full`: whole-file, identifiers
+only, typed by the checker — `type`, `function`, `method`, `property` (a
+member), `enumMember`, `variable`, `parameter` — with the `declaration`,
+`static` and `defaultLibrary` modifiers. Zed asks for them only when a setting
+says so; by default every language is grammar-only. For oby:
+
+```json
+"languages": {
+  "oby": {
+    "semantic_tokens": "combined"
+  }
+}
+```
+
+(`"semantic_tokens": "combined"` at the top level turns every language on.)
+`combined` keeps the grammar's colours as the base and lays the server's
+classification over the identifiers the grammar can only guess at — a type
+reads as a type, a member as a member, a prelude function as a builtin — and
+where both colour the same span, the server wins. `"full"` is the wrong mode
+for oby: it drops tree-sitter entirely, and the server colours identifiers
+only, so keywords, strings, numbers, comments and punctuation would all go
+plain. A mode change may want `editor: restart language server` to bite.
+
+The colours themselves are Zed's: its built-in semantic token rules map the
+types above onto the active theme's styles, and the one rule the addon adds —
+`languages/oby/semantic_token_rules.json` — says only where to find those
+styles. It points the `property` type (a value that belongs to a type or an
+object) at the theme's member style, `attribute` in most themes, falling back
+to the `property` style Zed's defaults would have used; so what a member looks
+like is still the theme's choice, just not the same style as plain text.
+Everything else is the stock mapping. A user can override any of it with
+`global_lsp_settings.semantic_token_rules` in settings.json.
+`dev: open highlights tree view` shows the style every piece of text actually
+got, for when one surprises.
+
+## On a remote project (SSH or WSL)
+
+The server runs on the host that holds the files, and that host has its own
+settings file: Zed calls it the *server settings*, and it is merged on top of
+your user settings. On a WSL connection that file is
+`~/.config/zed/settings.json` **inside the distribution** (on any Linux or
+macOS host, the same path); a Windows-side `"lsp"` entry is not what starts
+the server there. The command is the host's spelling — no `wsl.exe` wrapper,
+which only exists on the Windows side:
+
+```json
+"lsp": {
+  "oby": {
+    "binary": {
+      "path": "/mnt/c/Users/user/oby/build/oby",
+      "arguments": ["--lsp"]
+    }
+  }
+}
+```
+
+The extension has to be on the remote too. Zed keeps the installed extensions
+per host — on Linux, `~/.local/share/zed/remote_extensions/<id>/` — as a copy
+of what the client has installed, so `install.ps1` on the Windows side is what
+keeps both in step; reconnecting the project (or reloading extensions) is what
+picks a change up.
+
+A Zed *running inside* WSL is a third place, not the remote-server case: it
+reads its own `~/.config/zed/settings.json` (the same file, as user settings)
+and looks for extensions in `~/.local/share/zed/extensions/installed/`, where a
+hand-placed `lspaddon/` is what gives it the language at all — without it,
+`.oby` files there are plain text and no server is ever considered.
 
 ## Optional — jump into the prelude
 
@@ -160,12 +232,22 @@ holds `core.oby`, and you fall back to the embedded copy.
 - **The addon doesn't show up in `zed: extensions`** — Zed also keeps a registry
   in `extensions/index.json`. We haven't needed to touch it, but that's the next
   place to look.
-- **`failed to load language Oby: The system cannot find the path specified`**
+- **`failed to load language oby: The system cannot find the path specified`**
   in `zed: open log` — `grammars\oby.wasm` is missing from the installed addon.
   Zed does not compile a grammar for an extension it treats as prebuilt, and it
   drops the whole language when the blob is not there, which takes the server
   down with it. The copy in this repository has the blob; rebuilding it after a
   grammar change is the recipe in `editors/tree-sitter-oby/README.md`.
+- **Colours work, but hover, completion and definition do nothing** — the
+  server never started. Zed attaches a server to a language by *name*, and says
+  nothing when the names differ: `extension.toml`'s `language`/`languages` must
+  match `languages/oby/config.toml`'s `name` (both are `oby`). `zed: open log`
+  shows a `[lsp] starting language server process` line for a server that did
+  start; if there is none for `oby`, compare those two names first.
+- **The server never starts on a remote project** — on an SSH or WSL project
+the command comes from that host's own settings file (the *server settings*,
+`~/.config/zed/settings.json` there), not from the Windows one. See "On a
+remote project" above.
 
 ## The other routes
 

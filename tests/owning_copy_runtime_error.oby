@@ -1,0 +1,7 @@
+Item := type { value := 0 }
+run := () {
+    items := List<Item>()
+    items.push({ value = 1 })
+    items.clone()
+}
+run()

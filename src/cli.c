@@ -19,6 +19,8 @@ typedef struct {
 } CliOption;
 
 static const CliOption OPTIONS[] = {
+    { { "--project", NULL }, false, CLI_MODE_RUN, CLI_PARSE_OK,
+      "--project <file>", "use an explicit native package project manifest" },
     { { "-check", NULL }, true, CLI_MODE_CHECK, CLI_PARSE_OK,
       "-check", "check the script for errors (parse + typecheck)" },
     { { "-printast", NULL }, true, CLI_MODE_PRINT_AST, CLI_PARSE_OK,
@@ -27,8 +29,14 @@ static const CliOption OPTIONS[] = {
       "-printast-all", "print the typed AST of the prelude, imports and script" },
     { { "-emit", NULL }, true, CLI_MODE_EMIT, CLI_PARSE_OK,
       "-emit", "write the parsed script back out as OBY" },
+    { { "-disasm", NULL }, true, CLI_MODE_DISASM, CLI_PARSE_OK,
+      "-disasm", "compile and print the bytecode listing" },
     { { "--lsp", NULL }, true, CLI_MODE_LSP, CLI_PARSE_OK,
       "--lsp", "run as a language server, speaking LSP on stdio" },
+    { { "--run-bytecode", NULL }, true, CLI_MODE_RUN_BYTECODE, CLI_PARSE_OK,
+      "--run-bytecode <program.obc>", "run bytecode without invoking the compiler" },
+    { { "--compile", NULL }, true, CLI_MODE_COMPILE, CLI_PARSE_OK,
+      "--compile <script.oby> <output>", "write a bytecode artifact for oby-run" },
     { { "--bundle", NULL }, true, CLI_MODE_BUNDLE, CLI_PARSE_OK,
       "--bundle <script.oby> <output>", "create a standalone executable <output>" },
     { { "--", NULL }, false, CLI_MODE_RUN, CLI_PARSE_OK,
@@ -68,6 +76,7 @@ CliParseResult cli_parse(int argc, char **argv, CliOptions *opts) {
     opts->mode = CLI_MODE_RUN;
     opts->input = NULL;
     opts->output = NULL;
+    opts->project = NULL;
 
     bool options_on = true;
     const CliOption *first_mode = NULL;
@@ -88,6 +97,13 @@ CliParseResult cli_parse(int argc, char **argv, CliOptions *opts) {
                 return CLI_PARSE_ERROR;
             }
             if (opt->answer != CLI_PARSE_OK) return opt->answer;
+            if (!strcmp(arg, "--project")) {
+                if (i + 1 >= argc || !argv[i + 1][0] || argv[i + 1][0] == '-') {
+                    fprintf(stderr, "error: --project needs a manifest path\n"); return CLI_PARSE_ERROR;
+                }
+                opts->project = argv[++i];
+                continue;
+            }
             if (opt->is_mode) {
                 if (!first_mode) {
                     first_mode = opt;
@@ -100,17 +116,17 @@ CliParseResult cli_parse(int argc, char **argv, CliOptions *opts) {
             continue;
         }
 
-        /* A positional: the script, or --bundle's output. Options are only
+        /* A positional: the script, or --bundle/--compile output. Options are only
            recognized before the first one, so a later `-h` is the script's. */
         options_on = false;
         if (!opts->input) {
             opts->input = arg;
-        } else if (opts->mode == CLI_MODE_BUNDLE) {
+        } else if ((opts->mode == CLI_MODE_BUNDLE || opts->mode == CLI_MODE_COMPILE)) {
             if (!opts->output) {
                 opts->output = arg;
             } else {
-                fprintf(stderr, "error: --bundle takes an entry script and an "
-                                "output path, not '%s'\n", arg);
+                fprintf(stderr, "error: %s takes an entry script and an "
+                                "output path, not '%s'\n", opts->mode == CLI_MODE_BUNDLE ? "--bundle" : "--compile", arg);
                 return CLI_PARSE_ERROR;
             }
         } else {
@@ -127,8 +143,9 @@ CliParseResult cli_parse(int argc, char **argv, CliOptions *opts) {
         fprintf(stderr, "error: --lsp takes no script or arguments\n");
         return CLI_PARSE_ERROR;
     }
-    if (opts->mode == CLI_MODE_BUNDLE && !opts->output) {
-        fprintf(stderr, "error: --bundle needs an entry script and an output path\n");
+    if ((opts->mode == CLI_MODE_BUNDLE || opts->mode == CLI_MODE_COMPILE) && !opts->output) {
+        fprintf(stderr, "error: %s needs an entry script and an output path\n",
+                opts->mode == CLI_MODE_BUNDLE ? "--bundle" : "--compile");
         return CLI_PARSE_ERROR;
     }
     if (opts->mode != CLI_MODE_LSP && !opts->input) {

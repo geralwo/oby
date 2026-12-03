@@ -2,23 +2,23 @@
 // a parse error would stop the check before sema runs.
 
 // The declared type is checked against the value.
-Beta = type {
+Beta := type {
 	int n = "not an int"
 }
 
 // `local` has no meaning in a table member.
-f = () -> int {
-	local b = { local x = 1 }
+f := () -> int {
+	b := { x := 1 }
 	return 0
 }
 
 // A member default may read members declared before it, never itself and
 // never a member declared later (the object is built in declaration order).
-Delta = type {
-	c = c + 1
+Delta := type {
+	c := c + 1
 }
 
-Epsilon = type {
-	d = e + 1
-	e = 1
+Epsilon := type {
+	d := e + 1
+	e := 1
 }

@@ -1,0 +1,7 @@
+// A generic type cannot be declared as a member yet
+// (`plans/issues/language/13-qualified-generic-types.md`).
+
+Outer := type {}
+Outer::Box := type<T> {
+	T[] items = []
+}

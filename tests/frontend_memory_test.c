@@ -17,23 +17,23 @@
 /* Enough shapes to allocate names, lists, scopes and the prelude's imports. */
 static const char *kScript =
     "// locals, a function, a loop, an object and a generic call\n"
-    "sum = (int n) -> int {\n"
-    "\tlocal total = 0\n"
-    "\tfor (local i = 0; i < n; i += 1) {\n"
-    "\t\ttotal += i\n"
-    "\t}\n"
-    "\treturn total\n"
-    "}\n"
-    "Counter = type {\n"
-    "\tn = 0\n"
-    "\tbump = () { n += 1 }\n"
-    "\t::new = () -> Counter { return {} }\n"
-    "}\n"
-    "c = Counter()\n"
-    "c.bump()\n"
-    "xs = List<int>()\n"
-    "xs.push(sum(10))\n"
-    "print(\"${c.n} ${xs.at(0)}\\n\")\n";
+        "sum := (int n) -> int {\n"
+        "\ttotal := 0\n"
+        "\tfor (i := 0; i < n; i += 1) {\n"
+        "\t\ttotal += i\n"
+        "\t}\n"
+        "\treturn total\n"
+        "}\n"
+        "Counter := type {\n"
+        "\tn := 0\n"
+        "\tbump := () { self.n += 1 }\n"
+        "\t::new := () -> Counter { return {} }\n"
+        "}\n"
+        "c := Counter()\n"
+        "c.bump()\n"
+        "xs := List<int>()\n"
+        "xs.push(sum(10))\n"
+        "print(\"${c.n} ${xs.at(0)}\\n\")\n";
 
 static size_t heap_used(void) {
     struct mallinfo2 mi = mallinfo2();
@@ -43,6 +43,7 @@ static size_t heap_used(void) {
 static void cycle(void) {
     Frontend fe;
     frontend_init(&fe);
+    fe.natives = native_catalog();
     frontend_run(&fe, "memory_test.oby", strdup(kScript));
     frontend_free(&fe);
 }

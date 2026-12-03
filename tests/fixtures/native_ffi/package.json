@@ -1,0 +1,335 @@
+{
+  "schema": 1,
+  "sdk": 1,
+  "backend": "libffi",
+  "id": "fixture-ffi",
+  "version": "1.0.0",
+  "target": "x86_64-linux-gnu",
+  "source": "bindings.oby",
+  "library": "lib/libfixture.so",
+  "files": [],
+  "types": {
+    "FixturePoint": {
+      "size": 16,
+      "alignment": 8,
+      "fields": [
+        {
+          "type": "int",
+          "offset": 0
+        },
+        {
+          "type": "double",
+          "offset": 8
+        }
+      ]
+    },
+    "FixtureStats": {
+      "size": 24,
+      "alignment": 4,
+      "fields": [
+        {
+          "type": "int",
+          "offset": 0
+        },
+        {
+          "type": "int",
+          "offset": 4
+        },
+        {
+          "type": "int",
+          "offset": 8
+        },
+        {
+          "type": "int",
+          "offset": 12
+        },
+        {
+          "type": "int",
+          "offset": 16
+        },
+        {
+          "type": "int",
+          "offset": 20
+        }
+      ]
+    },
+    "FixtureNested": {
+      "size": 24,
+      "alignment": 8,
+      "fields": [
+        {
+          "type": "FixturePoint",
+          "offset": 0
+        },
+        {
+          "type": "uint64",
+          "offset": 16
+        }
+      ]
+    }
+  },
+  "exports": [
+    {
+      "name": "fixture_session_create",
+      "symbol": "fixture_session_create",
+      "signature": "() -> ref<void>",
+      "parameters": [],
+      "result": "ref<void>",
+      "borrows_arguments": true,
+      "returns_owned": false
+    },
+    {
+      "name": "fixture_session_destroy",
+      "symbol": "fixture_session_destroy",
+      "signature": "(ref<void>) -> void",
+      "parameters": [
+        "ref<void>"
+      ],
+      "result": "void",
+      "borrows_arguments": true,
+      "returns_owned": false
+    },
+    {
+      "name": "fixture_sessions_alive",
+      "symbol": "fixture_sessions_alive",
+      "signature": "() -> int",
+      "parameters": [],
+      "result": "int",
+      "borrows_arguments": true,
+      "returns_owned": false
+    },
+    {
+      "name": "fixture_shift",
+      "symbol": "fixture_shift",
+      "signature": "(FixturePoint, int) -> FixturePoint",
+      "parameters": [
+        "FixturePoint",
+        "int"
+      ],
+      "result": "FixturePoint",
+      "borrows_arguments": true,
+      "returns_owned": false
+    },
+    {
+      "name": "fixture_widget_create",
+      "symbol": "fixture_widget_create",
+      "signature": "(ref<void>, int) -> ref<void>",
+      "parameters": [
+        "ref<void>",
+        "int"
+      ],
+      "result": "ref<void>",
+      "borrows_arguments": true,
+      "returns_owned": false
+    },
+    {
+      "name": "fixture_widget_value",
+      "symbol": "fixture_widget_value",
+      "signature": "(ref<void>) -> int",
+      "parameters": [
+        "ref<void>"
+      ],
+      "result": "int",
+      "borrows_arguments": true,
+      "returns_owned": false
+    },
+    {
+      "name": "fixture_widget_destroy",
+      "symbol": "fixture_widget_destroy",
+      "signature": "(ref<void>) -> void",
+      "parameters": [
+        "ref<void>"
+      ],
+      "result": "void",
+      "borrows_arguments": true,
+      "returns_owned": false
+    },
+    {
+      "name": "fixture_label",
+      "symbol": "fixture_label",
+      "signature": "(ref<void>, String, int) -> String",
+      "parameters": [
+        "ref<void>",
+        "String",
+        "int"
+      ],
+      "result": "String",
+      "borrows_arguments": true,
+      "returns_owned": true,
+      "release": {
+        "symbol": "fixture_label_release",
+        "context": 0
+      }
+    },
+    {
+      "name": "fixture_label_release",
+      "symbol": "fixture_label_release",
+      "signature": "(ref<void>, ref<byte>) -> void",
+      "parameters": [
+        "ref<void>",
+        "ref<byte>"
+      ],
+      "result": "void",
+      "borrows_arguments": true,
+      "returns_owned": false
+    },
+    {
+      "name": "fixture_sum",
+      "symbol": "fixture_sum",
+      "signature": "(byte[]) -> int64",
+      "parameters": [
+        {
+          "type": "byte[]",
+          "access": "read"
+        }
+      ],
+      "result": "int64",
+      "borrows_arguments": true,
+      "returns_owned": false
+    },
+    {
+      "name": "fixture_invert",
+      "symbol": "fixture_invert",
+      "signature": "(byte[]) -> void",
+      "parameters": [
+        {
+          "type": "byte[]",
+          "access": "write"
+        }
+      ],
+      "result": "void",
+      "borrows_arguments": true,
+      "returns_owned": false
+    },
+    {
+      "name": "fixture_stats",
+      "symbol": "fixture_stats",
+      "signature": "(ref<void>) -> FixtureStats",
+      "parameters": [
+        "ref<void>"
+      ],
+      "result": "FixtureStats",
+      "borrows_arguments": true,
+      "returns_owned": false
+    },
+    {
+      "name": "fixture_failure",
+      "symbol": "fixture_failure",
+      "signature": "(ref<void>) -> String",
+      "parameters": [
+        "ref<void>"
+      ],
+      "result": "String",
+      "borrows_arguments": true,
+      "returns_owned": true
+    },
+    {
+      "name": "fixture_nested",
+      "symbol": "fixture_nested",
+      "signature": "(FixtureNested, double, uint64) -> FixtureNested",
+      "parameters": [
+        "FixtureNested",
+        "double",
+        "uint64"
+      ],
+      "result": "FixtureNested",
+      "borrows_arguments": true,
+      "returns_owned": false
+    },
+    {
+      "name": "fixture_mix",
+      "symbol": "fixture_mix",
+      "signature": "(int, double, uint64, float, byte) -> int64",
+      "parameters": [
+        "int",
+        "double",
+        "uint64",
+        "float",
+        "byte"
+      ],
+      "result": "int64",
+      "borrows_arguments": true,
+      "returns_owned": false
+    },
+    {
+      "name": "fixture_store",
+      "symbol": "fixture_store",
+      "signature": "(ref<int>, int) -> void",
+      "parameters": [
+        "ref<int>",
+        "int"
+      ],
+      "result": "void",
+      "borrows_arguments": true,
+      "returns_owned": false
+    },
+    {
+      "name": "fixture_rebind",
+      "symbol": "fixture_rebind",
+      "signature": "(ref<ref<int>>, ref<int>) -> void",
+      "parameters": [
+        "ref<ref<int>>",
+        "ref<int>"
+      ],
+      "result": "void",
+      "borrows_arguments": true,
+      "returns_owned": false
+    },
+    {
+      "name": "fixture_small",
+      "symbol": "fixture_small",
+      "signature": "(byte) -> byte",
+      "parameters": [
+        "byte"
+      ],
+      "result": "byte",
+      "borrows_arguments": true,
+      "returns_owned": false
+    },
+    {
+      "name": "fixture_float",
+      "symbol": "fixture_float",
+      "signature": "(float) -> float",
+      "parameters": [
+        "float"
+      ],
+      "result": "float",
+      "borrows_arguments": true,
+      "returns_owned": false
+    },
+    {
+      "name": "fixture_null_string",
+      "symbol": "fixture_null_string",
+      "signature": "() -> String",
+      "parameters": [],
+      "result": "String",
+      "borrows_arguments": true,
+      "returns_owned": true
+    },
+    {
+      "name": "fixture_text",
+      "symbol": "fixture_text",
+      "signature": "(String) -> String",
+      "parameters": [
+        "String"
+      ],
+      "result": "String",
+      "borrows_arguments": true,
+      "returns_owned": true,
+      "release": {
+        "symbol": "fixture_text_release"
+      }
+    },
+    {
+      "name": "fixture_text_release",
+      "symbol": "fixture_text_release",
+      "signature": "(ref<byte>) -> void",
+      "parameters": [
+        "ref<byte>"
+      ],
+      "result": "void",
+      "borrows_arguments": true,
+      "returns_owned": false
+    }
+  ]
+}

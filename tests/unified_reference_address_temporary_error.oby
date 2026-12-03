@@ -1,0 +1,3 @@
+PairValue := struct { int x; int y }
+make := () -> PairValue { return [1, 2] }
+ref<int> p = make().x

@@ -4,56 +4,56 @@
 // the type for a generic instantiation (`Map<String, Doc>`), and name enum
 // items through it (`Doc::Kind::LEAF`) inside a switch.
 
-check = (int cond) {
+check := (int cond) {
 	print(int::to_str(1 / cond))
 }
 
 // --- a tree that builds itself and walks itself ---
-Node = type {
-	value = 0
+Node := type {
+	value := 0
 	Node[] children = []
 
-	::new = () -> Node { return {} }
+	::new := () -> Node { return {} }
 
-	add = (Node c) {
-		children.push(c)
+	add := (move Node c) {
+		self.children.push(c)
 	}
 
-	sum = () -> int {
-		local total = value
-		for (local i = 0; i < children.length; i += 1) {
-			total += children[i].sum()
+	sum := () -> int {
+		total := self.value
+		for (i := 0; i < self.children.length; i += 1) {
+			total += self.children[i].sum()
 		}
 		return total
 	}
 
-	build = (int depth) -> Node {
-		local n = Node()
+	build := (int depth) -> Node {
+		n := Node()
 		n.value = depth
 		if depth > 0 {
-			n.add(build(depth - 1))
-			n.add(build(depth - 1))
+			n.add(self.build(depth - 1))
+			n.add(self.build(depth - 1))
 		}
 		return n
 	}
 }
 
-root = Node()
-tree = root.build(3)
+root := Node()
+tree := root.build(3)
 print("${tree.sum()}\n")
 check(tree.children.length == 2)
 check(tree.children[0].sum() == 4)
 
 // --- a linked list through a direct self field ---
-Link = type {
-	n = 0
+Link := type {
+	n := 0
 	Link next = null
 
-	::new = () -> Link { return {} }
+	::new := () -> Link { return {} }
 
-	length = () -> int {
-		local l = 1
-		local p = next
+	length := () -> int {
+		l := 1
+		p := self.next
 		while p != null {
 			l += 1
 			p = p.next
@@ -62,39 +62,39 @@ Link = type {
 	}
 }
 
-a = Link()
-b = Link()
-c = Link()
+a := Link()
+b := Link()
+c := Link()
 a.n = 1
 b.n = 2
 c.n = 3
-a.next = b
-b.next = c
+b.next = move c
+a.next = move b
 check(a.length() == 3)
-print("${c.length()} ${a.next.next.n}\n")
+print("${a.next.next.length()} ${a.next.next.n}\n")
 
 // --- the enclosing type named for a generic instantiation, and its enum ---
-Doc = type {
-	kind = 0
+Doc := type {
+	kind := 0
 	Map<String, Doc> members = null
 
-	::new = () -> Doc { return {} }
+	::new := () -> Doc { return {} }
 
-	make_object = () {
-		kind = Doc::Kind::BRANCH
-		members = Map<String, Doc>::new()
+	make_object := () {
+		self.kind = Doc::Kind::BRANCH
+		self.members = Map<String, Doc>::new()
 	}
 
-	set = (String key, Doc v) {
-		members.set(key, v)
+	set := (move String key, move Doc v) {
+		self.members.set(key, v)
 	}
 
-	get = (String key) -> Doc {
-		return members.get(key, null)
+	get := (String key) -> ref<Doc> {
+		return self.members.get(key, null)
 	}
 
-	describe = () -> String {
-		switch kind {
+	describe := () -> String {
+		switch self.kind {
 		case Doc::Kind::LEAF {
 			return "leaf"
 		}
@@ -106,12 +106,12 @@ Doc = type {
 	}
 }
 
-Doc::Kind = enum {
+Doc::Kind := enum {
 	LEAF = 0
 	BRANCH = 1
 }
 
-d = Doc()
+d := Doc()
 check(d.describe() == "leaf")
 d.make_object()
 check(d.describe() == "branch")
@@ -121,14 +121,14 @@ check(d.get("x").kind == Doc::Kind::LEAF)
 check(d.get("missing") == null)
 
 // --- a generic recursive type: a self-referential instance ---
-Box = type<T> {
+Box := type<T> {
 	T value = T()
 	Box<T> next = null
 
-	::new = () -> Box { return {} }
+	::new := () -> Box { return {} }
 
-	push = (T v) {
-		local tail = Box
+	push := (T v) {
+		tail := self
 		while tail.next != null {
 			tail = tail.next
 		}
@@ -137,7 +137,7 @@ Box = type<T> {
 	}
 }
 
-xs = Box<int>()
+xs := Box<int>()
 xs.push(7)
 xs.push(9)
 check(xs.next.value == 7)

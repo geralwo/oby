@@ -1,6 +1,6 @@
 // Wrong argument counts and element types for array growth methods.
 
-a = [1, 2, 3]
+a := [1, 2, 3]
 
 // push takes exactly one (value).
 a.push()

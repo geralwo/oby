@@ -1,0 +1,4 @@
+ImportedVault := type {
+    private value := 23
+    get := () -> int { return self.value }
+}

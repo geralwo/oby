@@ -3,17 +3,39 @@
 // `io` is a type used as a namespace, like `Terminal` and `Input`. It is the
 // one lowercase namespace, kept because `io::write` reads well.
 
-io = type {}
+io := type {}
 
-io::stdin = 0
-io::stdout = 1
-io::stderr = 2
+io::stdin := 0
+io::stdout := 1
+io::stderr := 2
+
+// Named process statuses. Codes 64–78 follow the BSD sysexits convention.
+io::ExitStatus := enum {
+	SUCCESS = 0
+	ERROR = 1
+	USAGE = 64
+	DATA_ERROR = 65
+	NO_INPUT = 66
+	NO_USER = 67
+	NO_HOST = 68
+	UNAVAILABLE = 69
+	SOFTWARE_ERROR = 70
+	ASSERTION_FAILED = 70
+	OS_ERROR = 71
+	OS_FILE = 72
+	CANNOT_CREATE = 73
+	IO_ERROR = 74
+	TEMPORARY_FAILURE = 75
+	PROTOCOL_ERROR = 76
+	NO_PERMISSION = 77
+	CONFIG_ERROR = 78
+}
 
 // Open flags. The low two bits are the access mode and match open(2) on Linux;
 // the rest combine with `|`:
 //
 //   io::open(path, io::Open::WRITE | io::Open::CREATE | io::Open::TRUNCATE)
-io::Open = enum {
+io::Open := enum {
 	READ = 0
 	WRITE = 1
 	READ_WRITE = 2
@@ -24,66 +46,66 @@ io::Open = enum {
 }
 
 // `whence` for `io::seek`; values match lseek(2).
-io::Seek = enum {
+io::Seek := enum {
 	SET = 0
 	CUR = 1
 	END = 2
 }
 
-io::open  = extern io_open(String path, io::Open flags) -> int
-io::close = extern io_close(int fd) -> int
+io::open  := extern io_open(String path, io::Open flags) -> int
+io::close := extern io_close(int fd) -> int
 
 // `read` is read(2): it may return fewer bytes than asked (a short read is
 // normal on pipes). `read_full` fills the buffer and stops early only at the
 // end of the file; `read_string`/`read_bytes` are the same read into a fresh
 // value, which is what `File::read` uses (a `[T; n]` literal needs a constant
 // count, so a runtime-sized read cannot build its buffer in OBY).
-io::read        = extern read(int fd, byte[] buf, int count) -> int
-io::read_full   = extern io_read_full(int fd, byte[] buf, int count) -> int
-io::read_string = extern io_read_string(int fd, int count) -> String
-io::read_bytes  = extern io_read_bytes(int fd, int count) -> byte[]
-io::write       = extern write(int fd, byte[] buf, int count) -> int
+io::read        := extern read(int fd, byte[] buf, int count) -> int
+io::read_full   := extern io_read_full(int fd, byte[] buf, int count) -> int
+io::read_string := extern io_read_string(int fd, int count) -> String
+io::read_bytes  := extern io_read_bytes(int fd, int count) -> byte[]
+io::write       := extern write(int fd, byte[] buf, int count) -> int
 
 // The buffered stdout write: `print` (top level) and `Terminal::print` are
 // aliases. The buffer and its line-flushing policy live here, so this is the
 // name to use; `io::write` stays the raw `write(2)`.
-io::print = extern io_print(String s) -> void
+io::print := extern io_print(String s) -> void
 
 // Make everything `print` has buffered visible now. The buffer belongs to io,
 // so this is the name to use; `Terminal::flush` is an alias for it.
-io::flush = extern io_flush() -> void
+io::flush := extern io_flush() -> void
 
 // Readers. `read_line` gives the line *including* its newline — the raw bytes,
 // so `write` gives them back unchanged — and `null` at the end of the file;
 // `read_char` gives one byte or `-1` at the end. Interpreting line endings is
 // `String::lines`/`String::chomp`'s business, not io's. They share one read
 // buffer per handle with `read`.
-io::read_line = extern io_read_line(int fd) -> String
-io::read_char = extern io_read_char(int fd) -> int
-io::read_all  = extern io_read_all(int fd) -> String
+io::read_line := extern io_read_line(int fd) -> String
+io::read_char := extern io_read_char(int fd) -> int
+io::read_all  := extern io_read_all(int fd) -> String
 
 // Seeking. Both account for bytes the readers have buffered, so a mixed
 // handle still reports and seeks to the logical position.
-io::seek = extern io_seek(int fd, int64 offset, io::Seek whence) -> int64
-io::tell = extern io_tell(int fd) -> int64
+io::seek := extern io_seek(int fd, int64 offset, io::Seek whence) -> int64
+io::tell := extern io_tell(int fd) -> int64
 
 // Filesystem queries and changes. `io::size` is the size of a path or an open
 // descriptor, whichever argument it is given.
-io::size    = extern io_size(String path) -> int64
-io::size    = extern io_fd_size(int fd) -> int64
-io::exists  = extern io_exists(String path) -> int
-io::is_dir  = extern io_is_dir(String path) -> int
-io::is_tty  = extern io_is_tty(int fd) -> int
-io::remove  = extern io_remove(String path) -> int       // unlink
-io::rename  = extern io_rename(String from, String to) -> int
-io::mkdir   = extern io_mkdir(String path) -> int        // one directory, 0755
-io::rmdir   = extern io_rmdir(String path) -> int        // must be empty
-io::read_dir = extern io_read_dir(String path) -> String[]
+io::size    := extern io_size(String path) -> int64
+io::size    := extern io_fd_size(int fd) -> int64
+io::exists  := extern io_exists(String path) -> int
+io::is_dir  := extern io_is_dir(String path) -> int
+io::is_tty  := extern io_is_tty(int fd) -> int
+io::remove  := extern io_remove(String path) -> int       // unlink
+io::rename  := extern io_rename(String from, String to) -> int
+io::mkdir   := extern io_mkdir(String path) -> int        // one directory, 0755
+io::rmdir   := extern io_rmdir(String path) -> int        // must be empty
+io::read_dir := extern io_read_dir(String path) -> String[]
 
 // Process context. `io::getenv` gives null for an unset variable (an empty
 // value is ""); `io::last_error` is the errno of the most recent io call that
 // reported failure (-1 or null) — 0 before any failure, and not cleared by
 // later successes, like C's errno.
-io::cwd        = extern io_cwd() -> String
-io::getenv     = extern io_getenv(String name) -> String
-io::last_error = extern io_last_error() -> int
+io::cwd        := extern io_cwd() -> String
+io::getenv     := extern io_getenv(String name) -> String
+io::last_error := extern io_last_error() -> int

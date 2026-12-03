@@ -1,6 +1,6 @@
 // Digit separators: `_` between digits, in literals and in text parsing.
 
-check = (int cond) {
+check := (int cond) {
 	print(int::to_str(1 / cond))
 }
 
@@ -17,7 +17,7 @@ check(1_0.0_5 == 10.05)
 check(1e1_0 == 10000000000.0)
 
 // The same text in a type context and an enum item.
-Amounts = enum {
+Amounts := enum {
 	X = 1_000
 }
 check(Amounts::X == 1000)

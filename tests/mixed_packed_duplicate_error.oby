@@ -1,0 +1,1 @@
+Bad := struct { int id; float id }

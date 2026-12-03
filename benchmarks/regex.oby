@@ -1,0 +1,16 @@
+// Reuse compiled patterns; select input size with `oby benchmarks/regex.oby N`.
+// Measure N, 2N, 4N externally; no wall-clock assertions in correctness tests.
+arguments := args()
+size := 4000
+if arguments.length > 1 {
+    requested := arguments[arguments.length - 1].to_int()
+    if requested > 0 { size = requested }
+}
+builder := StringBuilder::new()
+for (i := 0; i < size; i += 1) { builder.append("a") }
+text := builder.to_string()
+nested := /(a+)+b/
+optional := /(?:a?)*b/
+if nested.is_match(text) or optional.is_match(text) { panic("unexpected regex match") }
+capture := /(a+)(a*)/.find(text)
+if size > 0 and (capture == null or capture.end() != size) { panic("bad capture") }

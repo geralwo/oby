@@ -1,0 +1,21 @@
+==================
+Mixed inline fields
+==================
+
+Vertex := struct { byte tag; int id; double weight }
+
+---
+
+(source_file
+  (assignment
+    (identifier)
+    (struct_literal
+      (struct_field
+        (identifier)
+        (identifier))
+      (struct_field
+        (identifier)
+        (identifier))
+      (struct_field
+        (identifier)
+        (identifier)))))

@@ -61,6 +61,16 @@ static void run(const Case *c) {
 
 int main(void) {
     static const Case cases[] = {
+        { "run bytecode", {"oby", "--run-bytecode", "app.obc", "argument", NULL},
+          CLI_PARSE_OK, CLI_MODE_RUN_BYTECODE, "app.obc", NULL },
+        { "run bytecode needs an artifact", {"oby", "--run-bytecode", NULL},
+          CLI_PARSE_ERROR, CLI_MODE_RUN_BYTECODE, NULL, NULL },
+        { "compile artifact", {"oby", "--compile", "in.oby", "out.obc", NULL},
+          CLI_PARSE_OK, CLI_MODE_COMPILE, "in.oby", "out.obc" },
+        { "compile needs output", {"oby", "--compile", "in.oby", NULL},
+          CLI_PARSE_ERROR, CLI_MODE_COMPILE, NULL, NULL },
+        { "compile conflicts with run modes", {"oby", "--compile", "-check", "in.oby", "out.obc", NULL},
+          CLI_PARSE_ERROR, CLI_MODE_COMPILE, NULL, NULL },
         /* A script is required, except for --lsp. */
         { "bare", { "oby", NULL }, CLI_PARSE_ERROR, CLI_MODE_RUN, NULL, NULL },
         { "-check without a script", { "oby", "-check", NULL },
@@ -103,6 +113,10 @@ int main(void) {
           CLI_PARSE_OK, CLI_MODE_PRINT_AST_ALL, "s.oby", NULL },
         { "-emit", { "oby", "-emit", "s.oby", NULL },
           CLI_PARSE_OK, CLI_MODE_EMIT, "s.oby", NULL },
+        { "-disasm", { "oby", "-disasm", "s.oby", NULL },
+          CLI_PARSE_OK, CLI_MODE_DISASM, "s.oby", NULL },
+        { "-disasm takes script arguments", { "oby", "-disasm", "s.oby", "a", NULL },
+          CLI_PARSE_OK, CLI_MODE_DISASM, "s.oby", NULL },
         { "-check -check repeats fine", { "oby", "-check", "-check", "s.oby", NULL },
           CLI_PARSE_OK, CLI_MODE_CHECK, "s.oby", NULL },
 
@@ -116,6 +130,8 @@ int main(void) {
         { "--lsp --bundle", { "oby", "--lsp", "--bundle", "in", "out", NULL },
           CLI_PARSE_ERROR, CLI_MODE_RUN, NULL, NULL },
         { "-emit -check", { "oby", "-emit", "-check", "s.oby", NULL },
+          CLI_PARSE_ERROR, CLI_MODE_RUN, NULL, NULL },
+        { "-disasm -emit", { "oby", "-disasm", "-emit", "s.oby", NULL },
           CLI_PARSE_ERROR, CLI_MODE_RUN, NULL, NULL },
 
         /* --lsp takes no script and no arguments. */
@@ -148,6 +164,13 @@ int main(void) {
     size_t n = sizeof cases / sizeof cases[0];
     for (size_t i = 0; i < n; i++) run(&cases[i]);
 
+    const char *project_args[] = {"oby", "--project", "custom.json", "-check", "s.oby"};
+    CliOptions project_options;
+    if (cli_parse(5, (char **)(void *)project_args, &project_options) != CLI_PARSE_OK ||
+        !project_options.project || strcmp(project_options.project, "custom.json") ||
+        project_options.mode != CLI_MODE_CHECK) failures++;
+    const char *missing_project[] = {"oby", "--project"};
+    if (cli_parse(2, (char **)(void *)missing_project, &project_options) != CLI_PARSE_ERROR) failures++;
     if (failures) {
         printf("%d failure(s)\n", failures);
         return 1;

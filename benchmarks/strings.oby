@@ -1,0 +1,54 @@
+// Strings: interpolation, `+`, the StringBuilder kit, and the prelude's
+// scanning helpers. The shapes that allocate, and the ones that only read.
+
+interp := (int n) -> int {
+	total := 0
+	for (i := 0; i < n; i += 1) {
+		total += "${i}".length
+	}
+	return total
+}
+
+concat := (int n) -> int {
+	total := 0
+	for (i := 0; i < n; i += 1) {
+		total += ("a" + "b").length
+	}
+	return total
+}
+
+builder := (int n) -> int {
+	sb := StringBuilder::new()
+	for (i := 0; i < n; i += 1) {
+		sb.append_int(i)
+	}
+	return sb.length()
+}
+
+scan := (int n) -> int {
+	s := "  hello world  "
+	total := 0
+	for (i := 0; i < n; i += 1) {
+		total += s.trim().length
+		total += s.to_upper().length
+		total += s.find("world")
+	}
+	return total
+}
+
+slice := (int n) -> int {
+	s := "abcdefghijklmnopqrstuvwxyz"
+	total := 0
+	for (i := 0; i < n; i += 1) {
+		total += s.slice(0, 10).length
+		total += s.slice(10, 20).length
+	}
+	return total
+}
+
+total := interp(100000)
+total += concat(100000)
+total += builder(100000)
+total += scan(50000)
+total += slice(100000)
+print(int::to_str(total))

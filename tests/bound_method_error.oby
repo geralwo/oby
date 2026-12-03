@@ -1,0 +1,12 @@
+// A method value read from a receiver is bound, so it cannot pick an overload:
+// a value read has no arguments to choose by. (A *call* still resolves by its
+// arguments — `c.bump(1)` is fine.)
+
+Ctrl := type {
+	n := 0
+	bump := () -> int { self.n += 1  return self.n }
+	bump := (int by) -> int { self.n += by  return self.n }
+	::new := () -> Ctrl { return {} }
+}
+c := Ctrl()
+f := c.bump

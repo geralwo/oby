@@ -1,0 +1,11 @@
+// The modifier does not reserve identifiers or qualified receiver names.
+private := struct int[1]
+private::helper := () -> int { return 5 }
+Container := struct { private value }
+Container c = [[7]]
+assert(c.value[0] == 7)
+assert(private::helper() == 5)
+Holder := type { private value = [9] }
+Holder h = {}
+assert(h.value[0] == 9)
+print("contextual private ok\n")

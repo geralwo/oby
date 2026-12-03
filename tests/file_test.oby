@@ -1,24 +1,24 @@
 // File handles: write, read back, appending, seeking, and the failure cases.
 
-check = (int cond) {
+check := (int cond) {
 	print(int::to_str(1 / cond))
 }
 
-path = "build/file_test_tmp.txt"
-w = write_file(path, "one\ntwo\n")
+path := "build/file_test_tmp.txt"
+w := write_file(path, "one\ntwo\n")
 check(w == 8)
 
-contents = read_file(path)
+contents := read_file(path)
 check(contents != null)
 check(contents.length == 8)
 check(contents.slice(0, 3) == "one")
 
 // A file that cannot be opened is null, not an error.
-gone = read_file("build/definitely_missing.txt")
+gone := read_file("build/definitely_missing.txt")
 check(gone == null)
 
 // A handle reads in pieces and reports end of file as an empty string.
-f = File::open_read(path)
+f := File::open_read(path)
 check(f.is_open() == 1)
 check(f.read(4) == "one\n")
 check(f.read(100) == "two\n")
@@ -28,25 +28,25 @@ check(f.fd == -1)
 check(f.is_open() == 0)
 
 // Reads larger than one 4 KiB buffer come back whole.
-big = [byte(0); 5000]
-i = 0
+big := [byte(0); 5000]
+i := 0
 while i < 5000 {
 	big[i] = byte(65 + i % 26)
 	i += 1
 }
-text = String::from_bytes(big, 0, 5000)
+text := String::from_bytes(big, 0, 5000)
 write_file("build/file_test_big.txt", text)
-r = File::open_read("build/file_test_big.txt")
+r := File::open_read("build/file_test_big.txt")
 check(r.is_open() == 1)
-whole = r.read(5000)
+whole := r.read(5000)
 check(whole.length == 5000)
 check(whole == text)
 r.close()
 
 // write truncates; append preserves.
-app = "build/file_test_append.txt"
+app := "build/file_test_append.txt"
 write_file(app, "one\n")
-a = File::open_append(app)
+a := File::open_append(app)
 check(a.is_open() == 1)
 check(a.write("two\n") == 4)
 a.close()
@@ -56,7 +56,7 @@ check(read_file(app) == "x")
 
 // Lines, characters, and plain reads share one buffered handle, so `tell`
 // accounts for what has been read ahead.
-m = File::open_read(path)
+m := File::open_read(path)
 check(m.read_line() == "one\n")
 check(m.tell() == 4)
 check(m.read_char() == 't')
@@ -77,9 +77,9 @@ check(f.read(4) == null)
 check(f.read_line() == null)
 
 // size() on a handle, and reads as bytes.
-z = File::open_read(path)
+z := File::open_read(path)
 check(z.size() == 8)
-b = z.read_bytes(3)
+b := z.read_bytes(3)
 check(b.length == 3)
 check(b[0] == 'o')
 check(b[2] == 'e')

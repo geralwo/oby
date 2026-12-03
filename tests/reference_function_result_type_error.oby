@@ -1,0 +1,4 @@
+Node := type { value := 0 }
+identity := (Node node) -> ref<Node> { return node }
+type Factory = (Node) -> Node
+Factory factory = identity

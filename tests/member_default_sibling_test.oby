@@ -2,17 +2,17 @@
 // in declaration order. Self-check: `1 / cond` is a runtime error when the
 // condition is false.
 
-check = (int cond) {
+check := (int cond) {
 	print(int::to_str(1 / cond))
 }
 
-Box = type {
-	a = 1
-	b = a + 1
-	c = a + b          // two earlier members
-	name = "x"
-	greeting = "hello ${name}"
-	::new = () -> Box { return {} }
+Box := type {
+	a := 1
+	b := a + 1
+	c := a + b          // two earlier members
+	name := "x"
+	greeting := "hello ${name}"
+	::new := () -> Box { return {} }
 }
 
 Box box = Box::new()
@@ -26,26 +26,26 @@ check(box.greeting.length == 7)
 Box x = {}
 check(x.a == 1 and x.b == 2 and x.c == 3)
 
-Box y = { a = 10 }
+Box y = { a := 10 }
 check(y.a == 10)
 check(y.b == 11)
 check(y.c == 21)
 
 // A written member can read an earlier one.
-Box z = { b = a + 100 }
+Box z = { b := a + 100 }
 check(z.a == 1)
 check(z.b == 101)
 
 // A default may read a packed member's field.
-pair = packed int[2] {
-	x = pair[0]
-	y = pair[1]
+pair := struct int[2] {
+	x := pair[0]
+	y := pair[1]
 }
-pair::new = (int x, int y) -> pair { return [x, y] }
+pair::new := (int x, int y) -> pair { return [x, y] }
 
-Vec = type {
-	p = pair(1, 2)
-	n = p.x + 10
+Vec := type {
+	p := pair(1, 2)
+	n := p.x + 10
 }
 Vec v = {}
 check(v.p.x == 1)
@@ -53,23 +53,23 @@ check(v.n == 11)
 
 // A nested literal's defaults read its own earlier members, not the outer
 // object's: each literal is built against its own object.
-Inner = type {
-	m = 5
-	n = m * 2
+Inner := type {
+	m := 5
+	n := m * 2
 }
-Outer = type {
-	a = 1
-	Inner inner = { m = 3 }
+Outer := type {
+	a := 1
+	Inner inner = { m := 3 }
 }
 Outer o = {}
 check(o.inner.m == 3)
 check(o.inner.n == 6)
 
 // A method reads any member through the receiver, as before.
-Counter = type {
-	n = 0
-	next = () -> int { return n + 1 }
-	::new = () -> Counter { return {} }
+Counter := type {
+	n := 0
+	next := () -> int { return self.n + 1 }
+	::new := () -> Counter { return {} }
 }
 Counter c = Counter::new()
 check(c.next() == 1)

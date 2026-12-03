@@ -24,6 +24,10 @@
         "named": true
       },
       {
+        "type": "conditional_expression",
+        "named": true
+      },
+      {
         "type": "enum_literal",
         "named": true
       },
@@ -68,15 +72,19 @@
         "named": true
       },
       {
-        "type": "packed_literal",
-        "named": true
-      },
-      {
         "type": "parenthesized_expression",
         "named": true
       },
       {
+        "type": "regex_literal",
+        "named": true
+      },
+      {
         "type": "string",
+        "named": true
+      },
+      {
+        "type": "struct_literal",
         "named": true
       },
       {
@@ -149,6 +157,20 @@
     "type": "assignment",
     "named": true,
     "fields": {
+      "operator": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": ":=",
+            "named": false
+          },
+          {
+            "type": "=",
+            "named": false
+          }
+        ]
+      },
       "target": {
         "multiple": false,
         "required": true,
@@ -231,6 +253,10 @@
           },
           {
             "type": "==",
+            "named": false
+          },
+          {
+            "type": "=~",
             "named": false
           },
           {
@@ -344,6 +370,10 @@
           "named": true
         },
         {
+          "type": "extern_block",
+          "named": true
+        },
+        {
           "type": "for_statement",
           "named": true
         },
@@ -352,7 +382,15 @@
           "named": true
         },
         {
-          "type": "local_binding",
+          "type": "index_method",
+          "named": true
+        },
+        {
+          "type": "override_declaration",
+          "named": true
+        },
+        {
+          "type": "private_declaration",
           "named": true
         },
         {
@@ -365,6 +403,10 @@
         },
         {
           "type": "switch_statement",
+          "named": true
+        },
+        {
+          "type": "type_alias",
           "named": true
         },
         {
@@ -392,7 +434,91 @@
         "required": true,
         "types": [
           {
-            "type": "_expression",
+            "type": "array_literal",
+            "named": true
+          },
+          {
+            "type": "array_type",
+            "named": true
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "call_expression",
+            "named": true
+          },
+          {
+            "type": "char_literal",
+            "named": true
+          },
+          {
+            "type": "enum_literal",
+            "named": true
+          },
+          {
+            "type": "extern_definition",
+            "named": true
+          },
+          {
+            "type": "function_type",
+            "named": true
+          },
+          {
+            "type": "generic_expression",
+            "named": true
+          },
+          {
+            "type": "global_variable",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "index_expression",
+            "named": true
+          },
+          {
+            "type": "member_expression",
+            "named": true
+          },
+          {
+            "type": "null",
+            "named": true
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "regex_literal",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "struct_literal",
+            "named": true
+          },
+          {
+            "type": "table_literal",
+            "named": true
+          },
+          {
+            "type": "type_literal",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
             "named": true
           }
         ]
@@ -404,6 +530,21 @@
       "types": [
         {
           "type": "_expression",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "capture_list",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "identifier",
           "named": true
         }
       ]
@@ -451,6 +592,42 @@
     "fields": {}
   },
   {
+    "type": "conditional_expression",
+    "named": true,
+    "fields": {
+      "alternative": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      },
+      "condition": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      },
+      "consequence": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "continue_statement",
     "named": true,
     "fields": {}
@@ -491,6 +668,60 @@
       "types": [
         {
           "type": "enum_item",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "extern_block",
+    "named": true,
+    "fields": {
+      "abi": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "string",
+            "named": true
+          }
+        ]
+      },
+      "library": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "string",
+            "named": true
+          }
+        ]
+      },
+      "name": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "assignment",
+          "named": true
+        },
+        {
+          "type": "extern_definition",
+          "named": true
+        },
+        {
+          "type": "type_alias",
           "named": true
         }
       ]
@@ -548,7 +779,7 @@
       },
       "condition": {
         "multiple": false,
-        "required": true,
+        "required": false,
         "types": [
           {
             "type": "_expression",
@@ -558,7 +789,7 @@
       },
       "initializer": {
         "multiple": false,
-        "required": true,
+        "required": false,
         "types": [
           {
             "type": "_expression",
@@ -575,16 +806,12 @@
           {
             "type": "compound_assignment",
             "named": true
-          },
-          {
-            "type": "local_binding",
-            "named": true
           }
         ]
       },
       "step": {
         "multiple": false,
-        "required": true,
+        "required": false,
         "types": [
           {
             "type": "_expression",
@@ -631,6 +858,10 @@
       "multiple": true,
       "required": false,
       "types": [
+        {
+          "type": "capture_list",
+          "named": true
+        },
         {
           "type": "parameter",
           "named": true
@@ -710,6 +941,11 @@
     }
   },
   {
+    "type": "identifier",
+    "named": true,
+    "fields": {}
+  },
+  {
     "type": "if_statement",
     "named": true,
     "fields": {
@@ -776,6 +1012,38 @@
     }
   },
   {
+    "type": "index_method",
+    "named": true,
+    "fields": {
+      "value": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "inheritance_clause",
+    "named": true,
+    "fields": {
+      "base": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "interpolation",
     "named": true,
     "fields": {},
@@ -791,42 +1059,6 @@
     }
   },
   {
-    "type": "local_binding",
-    "named": true,
-    "fields": {
-      "name": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "identifier",
-            "named": true
-          }
-        ]
-      },
-      "type": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "_expression",
-            "named": true
-          }
-        ]
-      },
-      "value": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "_expression",
-            "named": true
-          }
-        ]
-      }
-    }
-  },
-  {
     "type": "member_expression",
     "named": true,
     "fields": {
@@ -835,7 +1067,91 @@
         "required": true,
         "types": [
           {
-            "type": "_expression",
+            "type": "array_literal",
+            "named": true
+          },
+          {
+            "type": "array_type",
+            "named": true
+          },
+          {
+            "type": "binary_expression",
+            "named": true
+          },
+          {
+            "type": "call_expression",
+            "named": true
+          },
+          {
+            "type": "char_literal",
+            "named": true
+          },
+          {
+            "type": "enum_literal",
+            "named": true
+          },
+          {
+            "type": "extern_definition",
+            "named": true
+          },
+          {
+            "type": "function_type",
+            "named": true
+          },
+          {
+            "type": "generic_expression",
+            "named": true
+          },
+          {
+            "type": "global_variable",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "index_expression",
+            "named": true
+          },
+          {
+            "type": "member_expression",
+            "named": true
+          },
+          {
+            "type": "null",
+            "named": true
+          },
+          {
+            "type": "number",
+            "named": true
+          },
+          {
+            "type": "parenthesized_expression",
+            "named": true
+          },
+          {
+            "type": "regex_literal",
+            "named": true
+          },
+          {
+            "type": "string",
+            "named": true
+          },
+          {
+            "type": "struct_literal",
+            "named": true
+          },
+          {
+            "type": "table_literal",
+            "named": true
+          },
+          {
+            "type": "type_literal",
+            "named": true
+          },
+          {
+            "type": "unary_expression",
             "named": true
           }
         ]
@@ -855,7 +1171,7 @@
         ]
       },
       "property": {
-        "multiple": false,
+        "multiple": true,
         "required": true,
         "types": [
           {
@@ -915,6 +1231,14 @@
             "named": false
           },
           {
+            "type": "[",
+            "named": false
+          },
+          {
+            "type": "]",
+            "named": false
+          },
+          {
             "type": "^",
             "named": false
           },
@@ -963,10 +1287,6 @@
             "named": false
           },
           {
-            "type": "local",
-            "named": false
-          },
-          {
             "type": "not",
             "named": false
           },
@@ -979,11 +1299,11 @@
             "named": false
           },
           {
-            "type": "packed",
+            "type": "return",
             "named": false
           },
           {
-            "type": "return",
+            "type": "struct",
             "named": false
           },
           {
@@ -1030,35 +1350,38 @@
     "fields": {}
   },
   {
-    "type": "packed_literal",
+    "type": "override_declaration",
     "named": true,
-    "fields": {
-      "body": {
-        "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "table_literal",
-            "named": true
-          }
-        ]
-      },
-      "element": {
-        "multiple": false,
-        "required": true,
-        "types": [
-          {
-            "type": "_expression",
-            "named": true
-          }
-        ]
-      }
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "assignment",
+          "named": true
+        },
+        {
+          "type": "index_method",
+          "named": true
+        }
+      ]
     }
   },
   {
     "type": "parameter",
     "named": true,
     "fields": {
+      "default": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      },
       "name": {
         "multiple": false,
         "required": false,
@@ -1091,6 +1414,41 @@
       "types": [
         {
           "type": "_expression",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "private_declaration",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "assignment",
+          "named": true
+        },
+        {
+          "type": "binding",
+          "named": true
+        },
+        {
+          "type": "index_method",
+          "named": true
+        },
+        {
+          "type": "override_declaration",
+          "named": true
+        },
+        {
+          "type": "static_member",
+          "named": true
+        },
+        {
+          "type": "type_alias",
           "named": true
         }
       ]
@@ -1145,6 +1503,10 @@
           "named": true
         },
         {
+          "type": "extern_block",
+          "named": true
+        },
+        {
           "type": "for_statement",
           "named": true
         },
@@ -1153,7 +1515,15 @@
           "named": true
         },
         {
-          "type": "local_binding",
+          "type": "index_method",
+          "named": true
+        },
+        {
+          "type": "override_declaration",
+          "named": true
+        },
+        {
+          "type": "private_declaration",
           "named": true
         },
         {
@@ -1166,6 +1536,10 @@
         },
         {
           "type": "switch_statement",
+          "named": true
+        },
+        {
+          "type": "type_alias",
           "named": true
         },
         {
@@ -1184,7 +1558,7 @@
     "named": true,
     "fields": {
       "name": {
-        "multiple": false,
+        "multiple": true,
         "required": true,
         "types": [
           {
@@ -1244,6 +1618,14 @@
             "named": false
           },
           {
+            "type": "[",
+            "named": false
+          },
+          {
+            "type": "]",
+            "named": false
+          },
+          {
             "type": "^",
             "named": false
           },
@@ -1292,10 +1674,6 @@
             "named": false
           },
           {
-            "type": "local",
-            "named": false
-          },
-          {
             "type": "not",
             "named": false
           },
@@ -1308,11 +1686,11 @@
             "named": false
           },
           {
-            "type": "packed",
+            "type": "return",
             "named": false
           },
           {
-            "type": "return",
+            "type": "struct",
             "named": false
           },
           {
@@ -1338,6 +1716,32 @@
           {
             "type": "~",
             "named": false
+          }
+        ]
+      },
+      "type": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "array_type",
+            "named": true
+          },
+          {
+            "type": "function_type",
+            "named": true
+          },
+          {
+            "type": "generic_expression",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "member_expression",
+            "named": true
           }
         ]
       },
@@ -1367,6 +1771,76 @@
         },
         {
           "type": "interpolation",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "struct_field",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "type": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "struct_literal",
+    "named": true,
+    "fields": {
+      "body": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "table_literal",
+            "named": true
+          }
+        ]
+      },
+      "element": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "private_declaration",
+          "named": true
+        },
+        {
+          "type": "static_member",
+          "named": true
+        },
+        {
+          "type": "struct_field",
           "named": true
         }
       ]
@@ -1497,6 +1971,10 @@
           "named": true
         },
         {
+          "type": "extern_block",
+          "named": true
+        },
+        {
           "type": "for_statement",
           "named": true
         },
@@ -1505,7 +1983,15 @@
           "named": true
         },
         {
-          "type": "local_binding",
+          "type": "index_method",
+          "named": true
+        },
+        {
+          "type": "override_declaration",
+          "named": true
+        },
+        {
+          "type": "private_declaration",
           "named": true
         },
         {
@@ -1521,11 +2007,55 @@
           "named": true
         },
         {
+          "type": "type_alias",
+          "named": true
+        },
+        {
           "type": "use_statement",
           "named": true
         },
         {
           "type": "while_statement",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "type_alias",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "_expression",
+            "named": true
+          }
+        ]
+      }
+    },
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "inheritance_clause",
+          "named": true
+        },
+        {
+          "type": "type_parameters",
           "named": true
         }
       ]
@@ -1582,9 +2112,13 @@
       }
     },
     "children": {
-      "multiple": false,
+      "multiple": true,
       "required": false,
       "types": [
+        {
+          "type": "inheritance_clause",
+          "named": true
+        },
         {
           "type": "type_parameters",
           "named": true
@@ -1630,7 +2164,15 @@
             "named": false
           },
           {
+            "type": "move",
+            "named": false
+          },
+          {
             "type": "not",
+            "named": false
+          },
+          {
+            "type": "ref",
             "named": false
           },
           {
@@ -1771,7 +2313,15 @@
     "named": false
   },
   {
+    "type": ":",
+    "named": false
+  },
+  {
     "type": "::",
+    "named": false
+  },
+  {
+    "type": ":=",
     "named": false
   },
   {
@@ -1803,6 +2353,10 @@
     "named": false
   },
   {
+    "type": "=~",
+    "named": false
+  },
+  {
     "type": ">",
     "named": false
   },
@@ -1816,6 +2370,10 @@
   },
   {
     "type": ">>=",
+    "named": false
+  },
+  {
+    "type": "?",
     "named": false
   },
   {
@@ -1876,6 +2434,10 @@
     "named": true
   },
   {
+    "type": "extends",
+    "named": false
+  },
+  {
     "type": "extern",
     "named": false
   },
@@ -1884,15 +2446,11 @@
     "named": false
   },
   {
-    "type": "identifier",
-    "named": true
-  },
-  {
     "type": "if",
     "named": false
   },
   {
-    "type": "local",
+    "type": "move",
     "named": false
   },
   {
@@ -1912,11 +2470,27 @@
     "named": false
   },
   {
-    "type": "packed",
+    "type": "override",
     "named": false
   },
   {
+    "type": "private",
+    "named": false
+  },
+  {
+    "type": "ref",
+    "named": false
+  },
+  {
+    "type": "regex_literal",
+    "named": true
+  },
+  {
     "type": "return",
+    "named": false
+  },
+  {
+    "type": "struct",
     "named": false
   },
   {

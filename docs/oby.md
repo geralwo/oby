@@ -25,7 +25,7 @@ implemented are listed in [§13](#13-not-yet-implemented).
   ```
   foo(1,
       2)
-  a = 1 +
+  a := 1 +
       2
   ```
 
@@ -65,12 +65,13 @@ Notes:
   (`010` is ten).
 - A `_` between two digits is a **digit separator**: `1_000_000`, `0xFF_FF`,
   `1_000.5`, `1e1_0`. Anywhere else it is an error (`1_`, `1__000`, `0x_FF`),
-  and `String::to_int` / `String::to_float` apply the same rule.
+  and `String.to_int` / `String.to_float` apply the same rule.
 - A `//` starts a comment that runs to the end of the line.
 - **Character literals** are one `byte`: `'A'`, `'\n'`, `'\''`, `'\x41'`. They use
   the same escapes as strings and hold exactly one character (`'ab'` is an
-  error). They compare directly with a string's bytes: `s.buffer[i] == 'A'`.
-  A character literal cannot span a line.
+  error). They compare directly with a string's bytes: `s.buffer[i] == 'A'`,
+  and `String::from_byte` turns one back into text. A character literal cannot
+  span a line.
 - **Strings support escapes and interpolation.** The escapes `\\`, `\"`, `\$`,
   `\n`, `\t`, `\r`, `\0`, `\e` and `\xHH` are expanded, and `${expr}` embeds
   an expression (see [§2.3](#23-string-literals)).
@@ -109,7 +110,7 @@ string. The value is formatted as text (`int`, `float`, `bool`) or used as-is
 (`String`):
 
 ```
-name = "oby"
+name := "oby"
 print("hello ${name}!")
 ```
 
@@ -140,35 +141,23 @@ test::new
 The first segment is resolved in the current scope; each following segment is
 resolved as a member of the previous one.
 
-**Globals are explicit: `$name`.** A path may start with `$`, which resolves the
-name in the **global scope only** — from anywhere, including inside a function:
+**Globals are explicit: `$name`.** At file scope, `score := 0` declares a
+global value. Inside a function, read it as `$score` and update it as
+`$score = value` or `$score += value`. `$` always selects the global scope,
+even when a local shadows the name. An update cannot create a missing global.
+Types and named global functions remain accessible without `$`.
 
+```oby
+score := 0
+bump := () { $score += 1 }
+read_score := () -> int { return $score }
 ```
-score = 0                  // a global
-bump  = () { $score += 1 } // writes it
-show  = () -> int { return $score }
-$score += 1                // works at file scope too (the `$` is redundant there)
-```
 
-Inside a function a bare name **never** reaches a global *variable*: it is a
-local, a parameter, or a global *function*. So `score = 1` in a function creates
-a local `score` and leaves the global alone; reading `score` there is an error
-(`'score' is a global; inside a function read it as '$score'`). Functions stay
-visible bare, since calling one is not touching state. Write `local` when a
-function introduces a new binding ([§5](#5-bindings)): assigning to an
-undeclared name still declares a local, but warns.
-
-`$x = value` **declares** the global when it does not exist yet, the same way
-`x = value` does at file scope; reading a `$name` that was never assigned is an
-error (`unknown global`). A type is not a value, so `$String` is rejected.
-
-`::` is a **static-access operator only**. There is no relative form: to name a
-static member you always write the full path (`Type::member`). Inside a type
-body, `::name = value` is a shorthand for declaring `Type::name = value` (see
-[§7](#7-statements)). A `::` path and a type position both mean the **type**:
-inside a method, where the receiver is bound under the type's own name
-([§6](#6-functions)), `Counter::new(...)` and a `Counter` parameter type name
-the type, while `Counter.n` names the receiver.
+`score := 1` inside a function declares a local. `score = 1` updates an
+existing local; it is an error if only a global of that name exists.
+`::` selects static members (`Type::function`); `.` selects instance members
+(`value.method`). Within a type body, `::name := value` declares a static.
+The type's name always denotes the type, and `self` denotes the instance.
 
 A segment in a **type** position may carry type arguments, `Name<...>` — that is
 how a generic type is written ([§4.7](#47-generic-types)):
@@ -199,7 +188,7 @@ A **single uppercase letter** is reserved for generic parameters (`Box<T>`,
 
 | Kind | Examples | Meaning |
 |------|----------|---------|
-| Packed | `byte`, `int`, `uint`, `int64`, `uint64`, `float`, `double`, `packed` types | Fixed-width value, stored inline on the stack |
+| Packed | `byte`, `int`, `uint`, `int64`, `uint64`, `float`, `double`, `struct` types | Fixed-width value, stored inline on the stack |
 | Object | `object`, `type { ... }` types | Heap value, reference semantics |
 | String | `String` | Built-in string primitive, reference semantics |
 | Array | `int[8]`, `byte[]` | Fixed or growable sequence |
@@ -211,7 +200,7 @@ A **single uppercase letter** is reserved for generic parameters (`Box<T>`,
 
 The native numeric types are built in so the compiler knows their
 representation. `float` (4 bytes) and `double` (8 bytes) additionally carry
-floating-point semantics that a `packed` declaration cannot express. A float
+floating-point semantics that a `struct` declaration cannot express. A float
 literal is a `float`; to build a `double`, name the type — `double d = 1.5`
 (the literal takes it whole) or `double(x)`. The prelude attaches their
 constructors and methods (see [§11](#11-standard-library)).
@@ -219,18 +208,19 @@ constructors and methods (see [§11](#11-standard-library)).
 ### 4.1 Packed types
 
 ```
-vec2i = packed int[2] {
-    x = vec2i[0]
-    y = vec2i[1]
+vec2i := struct int[2] {
+    x := vec2i[0]
+    y := vec2i[1]
 }
 ```
 
-`NAME = packed BASE[N]` declares `NAME` as a packed type: `N` elements of
+`NAME = struct BASE[N]` declares `NAME` as a struct type: `N` elements of
 `BASE`, byte-tight. A packed value is fixed inline storage, not a heap object.
-`packed` is a contextual keyword.
+`struct` is a contextual keyword.
 
-- The element type must itself be packed (`byte`, `int`, ..., or another packed
-  type), and the whole type must fit in 255 bytes.
+- The element type must itself be inline (`byte`, `int`, ..., or another struct
+  type). Structs may exceed 255 bytes; layout arithmetic is checked, and the
+  bytecode target diagnoses values/functions that exceed its address ranges.
 - The body is optional. Each entry maps a member name to an element index, so
   `v.x` and `v[0]` are the same access.
 - Indexing a packed value requires a **constant** index; the compiler turns it
@@ -243,13 +233,13 @@ vec2i = packed int[2] {
   it the way C would), but it cannot be interpolated into a string yet.
 
 ```
-vec2i::new = (int x, int y) -> vec2i {
+vec2i::new := (int x, int y) -> vec2i {
     return [x, y]
 }
 
-v = vec2i(3, 4)
+v := vec2i(3, 4)
 v.x = 10
-zero = vec2i()      // (0, 0)
+zero := vec2i()      // (0, 0)
 ```
 
 The native types `byte`, `int`, `uint`, `int64`, `uint64`, `float`, `double`
@@ -258,15 +248,19 @@ are already built in; this form is for defining new ones.
 ### 4.2 Object types
 
 ```
-test = type {
-    name  = "test"
-    count = 0
-    ::new = () -> test { return {} }
+test := type {
+    name  := "test"
+    count := 0
+    ::new := () -> test { return {} }
 }
 ```
 
-`NAME = type { ... }` defines a **nominal** object type. A type is declared at
-the top level of a file — `type`, `packed`, `enum` and `extern` are not allowed
+`Name := type { ... }` or `type Name = { ... }` defines a **nominal** object type.
+The two forms have identical members, constructors, ownership, and scope rules.
+Generic forms are `Box := type<T> { ... }` and `type Box<T> = { ... }`.
+`type Name = OtherType` continues to declare an alias rather than a new nominal type.
+A type is declared at
+the top level of a file — `type`, `struct`, `enum` and `extern` are not allowed
 in a block (a function body, an `if`/`for` body). The body is a list of members:
 
 - `member = value` — an instance member; its type is inferred from the value.
@@ -279,6 +273,27 @@ in a block (a function body, an `if`/`for` body). The body is a list of members:
 Every member has an initializer: `Type member` (no `=`) is an error, and any
 other entry in the body (`String s` without a value, a stray expression) is
 reported rather than silently dropped from the type.
+
+A declaration may also be **qualified**, which is how a type doubles as a
+namespace (§3): `Type::Name = type { ... }` defines a static member type of
+`Type`, at any depth (`A::B::C`), and the prefix must name a type declared
+before it. The simple name does not leak — `Name` is only reachable as
+`Type::Name` — and everything else reads like a top-level type's: methods get
+the receiver, `Type::Name` is usable in type position, and `::new` plus
+`Type::Name(...)` construct. A qualified declaration cannot be generic yet
+(`Type::Name = type<T>` is an error). `struct` and `enum` take the same form.
+
+```
+Shapes := type {}
+Shapes::Box := type {
+    items := List<String>()
+    ::new := () -> Box { return {} }                     // `Box` means the member type
+    push := (String s) { self.items.push(s) }                 // an implicit receiver
+}
+b := Shapes::Box()                    // the constructor
+Shapes::Box d = {}                   // type position; the type's defaults apply
+d.push("x")
+```
 
 By convention, **object types and namespaces are PascalCase** (`File`, `Terminal`,
 `Input`) and **built-in primitives and packed types are lowercase** (`int`,
@@ -296,12 +311,13 @@ A bare `{ ... }` (not preceded by `type`) is a **dynamic object** value. Each
 members can be added and read statically:
 
 ```
-test = { name = "test" }
+test := { name := "test" }
 test.count = 1        // adds a member
 test.count            // int
 ```
 
-Only `type { ... }` defines a **nominal** type; `{ ... }` is structural, and two
+Named declarations using `Name := type { ... }` or `type Name = { ... }` define
+**nominal** types. An ordinary `{ ... }` expression is structural, and two
 objects with the same members are still distinct types.
 
 **Constructing a nominal type.** When a `{}` literal's expected type is a
@@ -309,9 +325,9 @@ nominal object, the literal takes that type and is built with its layout, so no
 conversion is needed at runtime:
 
 ```
-test t = { name = "x" }     // a `test`, not a structural object
-return { count = 1 }        // from a function returning `test`
-f({ name = "x" })           // a `test` argument
+test t = { name := "x" }     // a `test`, not a structural object
+return { count := 1 }        // from a function returning `test`
+f({ name := "x" })           // a `test` argument
 ```
 
 - Every member the literal writes must exist in the target, with an assignable
@@ -335,6 +351,39 @@ f({ name = "x" })           // a `test` argument
 - A `::name = value` entry in a type body is a **static** — initialized once, not
   per construction — and one inside a `{}` literal refers to a **static** of the
   target.
+- A table body **declares members**; an entry that is not a declaration is an
+  **initializer statement**: `member.member = value` runs on every construction,
+  after every member is built, in source order. The target must start at a
+  member of the object under construction — that is what keeps a table body a
+  declaration list rather than a statement list (`go.pos = ...` qualifies;
+  `global.x = 1` and `f().x = 1` are errors).
+
+  ```oby
+  Ctrl := type {
+      go := GameObject()
+      go.pos = vec2i(1, 2)      // runs after `go` is built
+      go.speed = 5
+  }
+  ```
+
+  Because the object is already built, an initializer may read a member
+  declared *after* it (a default may not), and it may read a sibling by bare
+  name. A `{}` literal takes them too, and a declared type's own run for every
+  literal of that type. Wiring a nested object up with a *method* is one
+  assignment, because a method value read from a receiver is bound
+  ([§6](#6-functions)):
+
+  ```oby
+  Ctrl := type {
+      go := GameObject()
+      update := (float dt) -> void { self.go.pos -= vec2i(0,-1) }   // a method
+      go.update = update                                       // bound to this
+  }
+  ```
+
+  A member *declared* with a plain function type is a plain function instead,
+  and can be assigned directly too — but it has no receiver, so its body cannot
+  read a sibling.
 - Nested literals coerce recursively.
 
 A `{}` literal with **no** expected type keeps its own structural type, as does
@@ -345,9 +394,9 @@ alignment and pads the object to its own, so a packed member (`vec2i`, `int`,
 ...) is stored inline with no boxing and the fields are readable as a C struct:
 
 ```
-player = {
-    pos  = vec2i(1, 2)     // 8 bytes inline
-    name = "oby"           // a pointer to the String
+player := {
+    pos  := vec2i(1, 2)     // 8 bytes inline
+    name := "oby"           // a pointer to the String
 }
 player.pos.x = 9           // writes 4 bytes; `y` is untouched
 ```
@@ -396,15 +445,16 @@ only if they are the same array (`==` is identity, not element-wise). Elements
 are stored byte-tight, so `int[8]` is 32 bytes of `int` and `vec2i[4]` is 32
 bytes of raw `vec2i` (no per-element boxing).
 
-**Memory is manual.** There is no GC: free a heap value with `object::free`
-when you are done with it (see [§11](#11-prelude)).
+**Local array storage can be scoped.** The compiler releases array storage
+when it can prove the local owns it. Other arrays may still need
+`free` (see [§11](#11-prelude)).
 
 ```
-nums = [1, 2, 3]
+nums := [1, 2, 3]
 print(int::to_str(nums[1]))    // 2
 nums[1] = 20
 print(int::to_str(nums.length))  // 3
-object::free(nums)
+free(nums)
 ```
 
 Growth mutates the heap array in place: `push`/`insert` reallocate the buffer
@@ -426,11 +476,11 @@ A function type may appear wherever a type can. Function values are
 first-class: they can be passed as arguments, returned, and stored in members.
 
 ```
-apply = ((int) -> int f, int x) -> int { return f(x) }
-inc   = (int x) -> int { return x + 1 }
+apply := ((int) -> int f, int x) -> int { return f(x) }
+inc   := (int x) -> int { return x + 1 }
 apply(inc, 4)                 // 5
 
-pick = () -> (int) -> int { return inc }
+pick := () -> (int) -> int { return inc }
 pick()(9)                     // 10
 ```
 
@@ -444,8 +494,8 @@ A **function-type alias** names a function type once, so a parameter can be
 written in the uniform `Type name` form instead of spelling the type inline:
 
 ```
-SomeFn = (int, int) -> int
-apply  = (SomeFn fn, int x) -> int { return fn(x, x) }
+SomeFn := (int, int) -> int
+apply  := (SomeFn fn, int x) -> int { return fn(x, x) }
 SomeFn g = inc
 ```
 
@@ -457,7 +507,7 @@ function-only because any other type expression (`Bytes = byte[]`,
 
 ```
 type Bytes = byte[]
-type Word  = packed int[2]      // a definition, like `Word = packed int[2]`
+type Word  = struct int[2]      // a definition, like `Word = struct int[2]`
 type CB    = (int, int) -> int  // the same alias as the keyword-free form
 ```
 
@@ -469,11 +519,11 @@ list (each instantiation is the one interned function type for those
 arguments):
 
 ```
-Comparator<T> = (T, T) -> int
-take = (Comparator<int> cmp) -> int { return cmp(1, 2) }
+Comparator<T> := (T, T) -> int
+take := (Comparator<int> cmp) -> int { return cmp(1, 2) }
 
-Bag = type<T> {
-    sort_by = (Comparator<T> cmp) -> void { ... }
+Bag := type<T> {
+    sort_by := (Comparator<T> cmp) -> void { ... }
 }
 ```
 
@@ -494,7 +544,7 @@ the list belongs to the parameter:
 ```
 // One parameter, `cmp`; the parameter list's own `)` is the one after the
 // name. `(T, T)` closes itself, `-> int` belongs to the parameter's type.
-sort_by = ((T, T) -> int cmp) -> void {
+sort_by := ((T, T) -> int cmp) -> void {
     if cmp(a, b) > 0 { ... }
 }
 ```
@@ -502,7 +552,7 @@ sort_by = ((T, T) -> int cmp) -> void {
 ### 4.5 Enums
 
 ```
-Color = enum {
+Color := enum {
     RED
     GREEN
     BLUE
@@ -528,13 +578,13 @@ constructor call, a string) is a static with storage: it is initialized in
 declaration order at the enum's definition, and reading it is an ordinary load.
 
 ```
-e = enum {
+e := enum {
     GOOD = "good"
     BAD  = "bad"
 }
 String s = e::GOOD
 
-Flags = enum {
+Flags := enum {
     A = uint(1)
     B = 2
     C = 4
@@ -562,7 +612,7 @@ Because a tagged value may be null, the type checker no longer promises that a
 `null` cannot supply an inferred type, so a declaration has to name one:
 
 - `x = null` — error (`cannot infer a type from 'null'; write 'Type name = null'`)
-- `local x = null` — error
+- `x := null` — error
 - a member `s = null` with no declared type — error
 - `[null, null]` with no declared element type — error
 
@@ -582,11 +632,11 @@ be a single uppercase letter (`A = type { ... }` is an error, [§4](#4-types)),
 and a parameter cannot reuse an existing type's name:
 
 ```
-Box  = type<T>    { T[] items = [] }
-Pair = type<K, V> { K[] keys = []  V[] values = [] }
+Box  := type<T>    { T[] items = [] }
+Pair := type<K, V> { K[] keys = []  V[] values = [] }
 
 Box<int> b = {}
-c = Box<int>()                  // the constructor call, as for any type
+c := Box<int>()                  // the constructor call, as for any type
 Box<String> s = {}
 ```
 
@@ -609,7 +659,7 @@ replaced by its argument, and compiled concretely. So:
   a note:
 
 ```
-Opt = type<T> { T v = null }    // `null` fits String (tagged), not int
+Opt := type<T> { T v = null }    // `null` fits String (tagged), not int
 Opt<String> s = {}
 Opt<int> i = {}                 // error: cannot bind 'null' to 'int'
                                 //   note: in 'Opt<int>' (src.oby:1)
@@ -618,7 +668,8 @@ Opt<int> i = {}                 // error: cannot bind 'null' to 'int'
 **Inside the body** the type's own name means *this* instantiation (a return
 type can say `-> Box`), the parameters are ordinary type names, and members
 behave as in any nominal type ([§4.2](#42-object-types)): a function member is a
-method with its receiver implicit.
+method with its receiver implicit, unless its declared type is a plain function
+type ([§6](#6-functions)).
 
 Notes:
 
@@ -627,8 +678,11 @@ Notes:
 - A body may use whatever its parameters offer (`xs[i] < x`, `k == key`,
   `x.burn()`); using a type the body does not hold for is an error at that
   instantiation — the whole body is checked there, so it is an error even if
-  the offending member is never called (`List<object>` fails at
-  `List<object>()`, not at `sort`). There are no bounds to declare yet.
+  the offending member is never called (`Opt<int>` fails at `Opt<int> i = {}`
+  when the body binds `null` to `T`, not at a later read of `v`). There are no
+  bounds to declare yet, so a member that needs something of `T` forces it on
+  every instantiation — the prelude's `<`-based sort is a free function
+  (`sort_list`), not a member, for that reason.
 - A member of a parameter type needs a default valid for **every** argument, so
   container members are arrays (`T[] items = []`), which work for all `T`.
 - Instantiation is capped (64 levels of nesting), so a type whose arguments grow
@@ -646,50 +700,25 @@ Notes:
 
 ## 5. Bindings
 
-- **Inferred:** `name = value` — the binding takes the value's type.
-- **Explicit:** `Type name = value` — the value must be assignable to `Type`.
-- **Local:** `local name = value` or `local Type name = value` — declares a new
-  binding in the current block, shadowing any enclosing binding of that name.
+```oby
+count := 0             // inferred declaration
+int limit = 10        // typed declaration
+count = 1             // update an existing binding
+```
 
-At file scope a binding is a global; inside a function it is a local slot. Plain
-`name = value` **reuses** an existing binding of that name from any enclosing
-scope **of the same function**, so a block can update a variable declared
-earlier in the function body. It never reaches a *global variable*: inside a
-function a bare name is a local, a parameter, or a (global) function, and globals
-are written and read as `$name` ([§3](#3-names-and-paths)). `local` is the
-explicit way to force a fresh binding, shadowing even a binding of the same name
-in an enclosing block; the binding ends with its block, and `local` is only
-allowed inside a function.
-
-A declared binding (`Type name = value`) declares a **variable**. A later
-`name = <function literal>` therefore writes that variable instead of adding
-another overload; overloads come from repeated `name = (params) { ... }`
-definitions with no declared binding.
-
-A fresh binding should be declared with `local`. `name = value` writing a name
-that is not already bound declares a local too (inside a function), but the
-compiler warns — `'n' is undeclared; the assignment declares a new local (write
-'local n = ...')` — because the reader cannot otherwise tell a new binding from
-an update. At file scope the same form simply declares a global and does not
-warn.
-
-A binding may not reuse a **type** name — `int`, `String`, or a user type:
-`int int = 2` is an error (`cannot reuse the type name 'int' as a variable`),
-because it would hide the type. The check looks at the types **the file can
-see** (its own declarations and the files it `use`s), so a binding in one file
-never collides with a type another file declares: the prelude's `local i` is
-not disturbed by a script that declares `i = type { ... }`. The one exception
-is a **receiver** parameter (`(vec2i) -> ...`), which binds the type's name on
-purpose. Member names are unaffected.
-
-A type name is not itself a value: using one in an expression — `x = int` — is
-an error (`'int' is a type, not a value`). It can still head a `::` path
-(`int::to_str`) or name a constructor (`vec2i(1, 2)`).
+Declarations introduce names in the current lexical scope. An inner declaration
+may shadow an outer one; duplicate declarations in the same scope are errors.
+Named functions may overload with different parameter types. A loop header
+introduces a scope, so `for (i := 0; i < 10; i += 1)` keeps `i` inside the loop.
+The legacy `local` keyword is removed. `=` never implicitly declares a variable.
+In object literals, `field = value` initializes a named field rather than
+declaring a lexical variable. Type bodies use `field := default` or a typed
+field declaration such as `int field = 0`.
 
 ## 6. Functions
 
 ```
-add = (int a, int b) -> int {
+add := (int a, int b) -> int {
     return a + b
 }
 ```
@@ -704,10 +733,10 @@ closure is created — and **read-only**: assigning to a captured name is an
 error.
 
 ```
-make_adder = (int n) -> (int) -> int {
+make_adder := (int n) -> (int) -> int {
     return (int x) -> int { return x + n }
 }
-add5 = make_adder(5)
+add5 := make_adder(5)
 add5(3)                 // 8
 ```
 
@@ -716,97 +745,60 @@ is not seen by the closure. To keep mutable state, capture a reference value and
 mutate *that*:
 
 ```
-make_counter = () -> () -> int {
-    state = { n = 0 }
-    return () -> int { state.n += 1; return state.n }
+make_counter := () -> () -> int {
+    state := { n := 0 }
+    return () [move state] -> int { state.n += 1; return state.n }
 }
 ```
 
-A closure is a heap value: free it with `object::free`, like an array or object.
+A closure is a heap value: free it with `free`, like an array or object.
 
-**Closures and ownership.** A capture is a copy, so it does not take ownership of
-what it points at. A closure that *creates* its own heap state and hands back
-only itself leaves that state reachable from nothing:
+**Closures and ownership.** Ordinary heap captures reference their source;
+explicit `[move state]` captures transfer ownership to the closure. Inline
+captures copy. Bound methods reference their receiver. Fresh closures receive
+automatic cleanup like other heap values. Keep all reference captures alive.
 
-```
-make_counter = () -> () -> int {
-    state = { n = 0 }          // only the closure knows this object
-    return () -> int { state.n += 1; return state.n }
+Ordinary parameters reference their arguments; `move T name` parameters take
+ownership. Results use `T` for ownership and `ref<T>` for references. See
+[the memory guide](memory.md) and [0.9 migration guide](migration-0.9.md).
+
+Parameters in function literals and native declarations must have both a
+type and a name, for example `(int count, String text)`. Function types keep
+their unnamed argument types: `(int, String) -> int`. A bare type-name receiver
+parameter is no longer supported.
+
+**Instance methods use `self`.** An inferred function member in a nominal type
+body receives `self` implicitly. Use `self.field` and `self.method()` for
+instance access; bare sibling names and `Type.field` do not mean the receiver.
+
+```oby
+Counter := type {
+    int n = 0
+    bump := (int by) { self.n += by }
+    ::new := () -> Counter { return {} }
 }
+Counter.reset := () { self.n = 0 }
+c := Counter()
+c.bump(2)
+c.reset()
 ```
 
-Freeing the closure strands `state` (there is no GC), so it leaks. Prefer
-capturing values the caller owns, or keep mutable state in a type with methods
-and pass the instance in. Lifting the read-only restriction on captures (shared
-cells) would make this automatic, and is in the backlog.
+`Type.method := ...` extends an existing type with an instance method. A
+static function uses `Type::function := ...` and is called with `::`, even if
+its first parameter happens to have the owner's type. Static functions receive
+only their explicitly named parameters; parameter types never enable dot calls.
 
-Parameters may be written:
+**Method values remember the receiver.** `action := c.bump` creates a bound
+function; `action(2)` updates `c`. A direct method call passes its receiver
+once without constructing a closure. Overloaded method values require an
+unambiguous method. Nested functions can capture `self` through the usual
+closure rules.
 
-| Form | Meaning |
-|------|---------|
-| `Type name` | typed parameter |
-| `Type` | the **receiver** |
-
-Every parameter has a type. A lone identifier is the receiver form, so it must
-name a type; a lone identifier that is not a type is an error. A function
-parameter takes its signature inline — `((int) -> int fn, int x)` — and a
-generic one takes `<T>` (`apply = <T, U>((T) -> U f, T x) -> U`). `object` is
-the type for "any tagged value".
-
-```
-vec2i::length2 = (vec2i) -> int {
-    return vec2i.x * vec2i.x + vec2i.y * vec2i.y
-}
-```
-
-With the bare form the receiver is bound under the type's name, so the body
-reads `vec2i.x`; with a named receiver it reads `v.x`. Both reach the type's
-statics (`vec2i::new(...)`) — so the choice is style: the bare form keeps small
-arithmetic-like bodies short (`vec2i.x += b.x`), while naming the receiver
-(`(vec2i v)`) reads better once the body also constructs values, or when `v`
-says more than the type name. The prelude's `vec.oby` uses the bare form
-throughout ([`prelude.md`](prelude.md)).
-
-**Calling a method.** `value.method(args)` is sugar for
-`Type::method(value, args)`: when `value`'s type has a function member `method`
-whose first parameter is the receiver, the receiver is passed as the first
-argument.
-
-```
-v = vec2i(3, 4)
-v.length2()          // same as vec2i::length2(v)
-c.bump()             // mutates `c` through its receiver
-```
-
-Overloads are resolved with the receiver as the first argument. If no method
-overload matches, the call is an error (`no matching method 'm' for 'T'`); the
-explicit `Type::method(value, args)` form always works.
-
-**Inside a method, a bare instance member is `self.name`.** A function member of
-a nominal `type { ... }` body gets the receiver as an implicit first parameter,
-named after the type: `bump = () { n += 1 }` means `self.n += 1`, and the
-receiver is also reachable by the type's name (`Counter.n`). A parameter that
-names the owner's type is an ordinary parameter, so a method may take its own
-type: `add = (Counter other) { n += other.n }` is called `c.add(d)`. To write
-the receiver out instead, define the function as a static — `Counter::bump =
-(Counter c) { c.n += 1 }` — which works inside or outside the body and is
-still called `c.bump()`.
-
-```
-Counter = type {
-    n = 0
-    bump = () { n += 1 }            // implicit receiver
-    value = () -> int { return n }
-    ::new = () -> Counter { return {} }
-}
-c = Counter()
-c.bump()                            // same as Counter::bump(c)
-```
-
-A function member of a `{}` literal is **not** a method: it is a plain value (a
-callback), so `box.op(21)` passes exactly `21`. A `{}` literal's structural type
-has no name, so its function members cannot take a receiver at all — put shared
-state in a nominal type, or pass the object in.
+**Typed function fields are callbacks.** `Fn cb = (int x) -> int { ... }`
+stores a plain function value and does not inject a receiver, regardless of
+the parameter types in `Fn`. Functions in structural object literals are also
+plain values. To declare a method, use `name := (params) { ... }` in a nominal
+type body, or `Type.name := ...` outside it.
 
 `extern` declares a native function implemented in C:
 
@@ -843,14 +835,14 @@ named `+`, `-`, `*`, `/`, `&`, `|`, `^`, `<<`, `>>`, and the compound-assignment
 operators as `+=`, `-=`, `*=`, `/=`, `&=`, `|=`, `^=`, `<<=`, `>>=`:
 
 ```
-vec2i::+ = (vec2i, vec2i b) -> vec2i {
-    vec2i.x += b.x
-    vec2i.y += b.y
-    return vec2i
+vec2i::+ := (vec2i value, vec2i b) -> vec2i {
+    value.x += b.x
+    value.y += b.y
+    return value
 }
 ```
 
-The first parameter is the receiver (a bare type name), the second the right
+The first parameter is the explicitly named left operand, the second the right
 operand. `a + b` calls `T::+` when the **left** operand's type defines it;
 otherwise the built-in operator applies. `a += b` calls `T::+=` when defined,
 else falls back to `a = a + b` (which may itself call `T::+`).
@@ -859,15 +851,35 @@ else falls back to `a = a + b` (which may itself call `T::+`).
 > `=`: `vec2i::+ = ...` defines the binary `+`, while `vec2i::+= = ...` (no
 > space) defines the compound `+=`. The same holds for `-`, `*`, `/`.
 
+**Read-only indexing.** `value[key]` calls an overload named `[]` on the
+receiver's type. The key and return types are chosen by the overload:
+
+```
+String.[] := (int i) -> byte { return self.buffer[i] }
+
+Bag := type<T> {
+    T[] items = []
+    [] := (int i) -> T { return self.items[i] }
+}
+```
+
+A static overload takes the receiver explicitly; an instance method in a type
+body receives it implicitly. Overloads use the usual exact-match-first call
+rules, and the receiver and key are each evaluated once, receiver first.
+`String` provides the overload above in the prelude: offsets and results are
+bytes, and out-of-range reads are runtime errors. `value[key] = x` and
+`value[key] += x` cannot write through an overload; no setter operator is
+defined. Arrays and structs retain their intrinsic indexing rules.
+
 **Generic functions.** A function declaration may take **type parameters**, and
 each call instantiates it for the argument types ([§4.7](#47-generic-types)):
 
 ```
-identity = <T>(T x) -> T {
+identity := <T>(T x) -> T {
     return x
 }
 
-max_of = <T>(T a, T b) -> T {
+max_of := <T>(T a, T b) -> T {
     if a < b {
         return b
     }
@@ -886,7 +898,7 @@ through its signature. A parameter that determines nothing has to be named at
 the call:
 
 ```
-pick = <T>(int n) -> int { return n }
+pick := <T>(int n) -> int { return n }
 pick(9)          // error: cannot infer type parameter 'T' for 'pick'
 pick<int>(9)     // ok
 ```
@@ -912,12 +924,10 @@ when a name has several; a generic member is the fallback.
 - `while expr block`
 - `for (init; cond; step) block` — C-style `for`. Every header part is
   optional: `for (;;)` runs until a `break`, and a missing `cond` is always
-  true. `init` and `step` are statements (typically `local i = 0` and
+  true. `init` and `step` are statements (typically `i := 0` and
   `i += 1`); `cond` is an expression. `init` runs once, then `cond` is tested,
   the body runs, `step` runs, and it repeats. `continue` runs `step` before
-  re-testing `cond`. Declaring the counter with `local` in `init` keeps it
-  inside the loop — `local` is allowed in the `for` initializer even at file
-  scope, where it would otherwise be rejected.
+  re-testing `cond`. A declaration in `init` belongs to the loop scope.
 - `break` — leave the innermost loop
 - `continue` — skip to the next iteration of the innermost loop
 - `switch` — match one value against a list of cases, first match wins:
@@ -948,7 +958,7 @@ when a name has several; a generic member is the fallback.
   A case may add a **guard** (`case value if cond`): it matches only when the
   condition holds too, so a guarded case is a narrower reading of the same
   value. A case may also be a **range**, `case lo..hi` — half-open like
-  `String::slice`: `lo` is included, `hi` is not. Both bounds must be constant
+  `String.slice`: `lo` is included, `hi` is not. Both bounds must be constant
   integers (enum items count), and the switch value must be an integer kind or
   an enum. A value can match several cases; the first one wins.
 
@@ -958,8 +968,8 @@ when a name has several; a generic member is the fallback.
   When every item is covered, the switch cannot fall through — a function can
   end with it and needs no trailing `return`.
 - `return [expr]`
-- `name = value` and `Type name = value`
-- `local name = value` and `local Type name = value` — declare in the current block
+- `name := value` and `Type name = value` declare in the current scope
+- `name = value` updates an existing binding
 - `target.member = value` and `target::member = value`
 - `::member = value` — declares a static member of the enclosing type
 - `target op= value` — compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`, `&=`,
@@ -1005,7 +1015,7 @@ yield `int` (`0` or `1`); strings compare bytewise. Integer division truncates
 and `%` is the remainder; both need integer operands, and a zero divisor is a
 runtime error. `+` on two `String`s concatenates (`a + b`, `a += b`); a String
 with a non-String operand is an error — there is no implicit `to_str`, so write
-`n.to_str()` or interpolate (`"n = ${n}"`).
+`int::to_str(n)` or interpolate (`"n = ${n}"`).
 
 Unary `-` negates; it widens `byte` to `int`, and negating an unsigned value is
 an error (convert to a signed type first). Unary `+` is **not** part of the
@@ -1099,15 +1109,15 @@ prelude type like `vec2i`, or an earlier one of your own — is an error
 - **A nominal type can define its own comparisons**: `::==` and `::<` take two of
   the type and return `int` (0/1), and the other four operators follow from them
   (`a != b` is `not T::==(a, b)`, `a > b` is `T::<(b, a)`, and so on). They apply
-  when both operands have that type, so `List::sort` (which uses `<=`), `Map`
+  when both operands have that type, so `sort_list` (which uses `<=`), `Map`
   keys (which use `==`) and `switch` cases all follow the type's own rule:
 
   ```
-  Vec = type {
-  	x = 0
-  	y = 0
-  	::== = (Vec a, Vec b) -> int { return a.x == b.x and a.y == b.y }
-  	::< = (Vec a, Vec b) -> int { return a.x < b.x or (a.x == b.x and a.y < b.y) }
+  Vec := type {
+    x := 0
+    y := 0
+    ::== := (Vec a, Vec b) -> int { return a.x == b.x and a.y == b.y }
+    ::< := (Vec a, Vec b) -> int { return a.x < b.x or (a.x == b.x and a.y < b.y) }
   }
   ```
 
@@ -1126,23 +1136,23 @@ prelude is one file plus its imports. The directory comes from
 baked into the binary at build time (see [`prelude.md`](prelude.md)), so the
 compiler and any binary built from it work from any working directory.
 
-`core.oby` attaches the native numeric types' constructors (`int::new`,
-`uint::new`, ...), defines `print` and `args`, and declares `object::free`:
+`core.oby` attaches the native numeric constructors, `print` and `args`.
+`malloc<T>()` and `free(value)` are compiler primitives: initialized manual
+allocation and concrete typed destruction. `free` on an owning binding cancels
+its cleanup. An arbitrary alias release cannot cancel a different owner's
+cleanup. Constants are program-owned and ignored; string-buffer views remain
+non-owning. See [memory](memory.md) for the full contract.
 
-```
-`object::free = extern ob_free(object o) -> void
-```
-
-`object::free(v)` frees a heap value (array, string, or `{}` object). There is no
-GC, so this is how memory is reclaimed. The value must not be used afterwards,
-and must not be freed twice or through an alias. Values that are not heap
-allocated (numbers, functions) are ignored, and so is a string constant (a
-literal): the program owns it, not the script. A view such as `s.buffer` is
-owned by its string and is not freed.
+An ordinary local can own a freshly created string, array, object, or closure
+with a statically tracked owning binding. Its block releases the allocation,
+including on early exit. `dst := move src` transfers cleanup to another local
+in the same block, and returning an owner transfers it to the caller.
+References stored inside a container or closure have separate lifetimes.
+See the [grammar](grammar.md) for the supported uses.
 
 A value the script never stored anywhere is reclaimed by the VM itself: an
 unnamed temporary (the result of `"${x}"` or `s.trim()`) at the next loop head
-or return, and a `local`'s value at the frame's end — or as soon as the local
+or return, and a local binding's value at the frame's end — or as soon as the local
 is overwritten. A value that escapes (stored in a global, a field, an array
 element, a closure, or returned) is the script's, exactly as before: free it,
 or leak it. Freeing a frame-owned value by hand is allowed and is applied at
@@ -1162,7 +1172,7 @@ system never narrows implicitly. The signed ↔ unsigned constructors
 crossing signedness is always explicit (see §10). `uint::to_str` and
 `uint64::to_str` format unsigned values (`int::to_str` takes a signed argument).
 
-`vec.oby` defines the packed vector types `vec2i`, `vec3i` (int components) and
+`vec.oby` defines the struct vector types `vec2i`, `vec3i` (int components) and
 `vec2`, `vec3` (float components), each with `::new`, the binary operators, and
 `::to_str`.
 
@@ -1195,19 +1205,22 @@ The rest of the prelude (see `prelude.md`):
 - `List.oby`, `Map.oby`, `Set.oby`, `Pair.oby` — the generic containers
   ([§4.7](#47-generic-types)): `List<T>` (a growable `T[]` with
   `push`/`pop`/`at`/`set`/`insert`/`remove`/`index_of`/`contains`/`clone`/
-  `clear`, plus `sort`/`sort_by`/`sorted` and `map`/`filter`/`fold`),
-  `Map<K, V>` and `Set<T>` (linear scans over parallel arrays), and
-  `Pair<A, B>`. They are ordinary generic types written in OBY — a script's own
-  have the same power — and their names are the prelude's, so a script cannot
-  declare its own `List`/`Map`/`Set`/`Pair`.
+  `clear`, plus `sort_by` and `map`/`filter`/`fold`; the `<`-based sort is the
+  free functions `sort_list`/`sorted_list`, since a member's body is checked
+  when the type is instantiated), `Map<K, V>` and `Set<T>` (linear scans over
+  parallel arrays), and `Pair<A, B>`. They are ordinary generic types written
+  in OBY — a script's own have the same power — and their names are the
+  prelude's, so a script cannot declare its own `List`/`Map`/`Set`/`Pair`.
 - `Json.oby` — JSON as a tagged tree: leaves (`NULL`, `BOOL`, `INT`, `FLOAT`,
   `STRING`) and containers (`ARRAY`, `OBJECT`). `Json::parse` reads text
   (`Json::last_error` says why when it is not JSON; a failed parse gives
   `null`), `kind`/`length`/`has`/`get`/`at`/`key_at`/`value_at` walk it, the
   `as_*` readers read values, `set`/`push`/`remove` and the `of_*`/`Object`/`Array`
   constructors build, `to_string`/`to_pretty` write text back, and `Json::free`
-  gives the tree back. Parsing is the vendored public-domain `json.h` (see
-  `vendor/README.md`); everything else is OBY.
+  gives the tree back early (ordinary roots also receive automatic cleanup).
+  Parsing, UTF-8/escape handling and serialization are all Oby, with explicit
+  traversal stacks and generic string/numeric primitives. See the prelude guide
+  for numeric range and nesting limits.
 
 ## 12. Standalone executables
 
@@ -1219,19 +1232,24 @@ oby --bundle game/main.oby game
 ./game
 ```
 
-The output is **a copy of `oby` with the compiled program appended**, so it
-needs no OBY installation, no `src/prelude/`, no script files and no toolchain:
-it compiles nothing at startup. Delete the sources and it still runs with its own
-command line: `args()` is the executable followed by whatever it was given.
-Imports are baked in at bundle time, so a `use` of something that does not exist
-is a bundle-time error like any other diagnostic.
+The output is a copy of the compiler-free `oby-run` runner with the bytecode
+artifact appended. It needs no Oby installation, source files or toolchain at
+startup. The compiler, bytecode generator, LSP and prelude source are excluded.
+`args()` is the application executable followed by its own arguments.
 
-Because the artifact carries the toolchain, it is about **256 KB plus the
-program** — the compiled prelude alone is ~17 KB, a small game ~30 KB — rather
-than a few tens of KB. That is the price of needing nothing else: `oby` alone
-bundles, and the result is one file. An image is tied to the build that
-produced it: if the native library changes, an old bundle refuses to run rather
-than calling into the wrong function. `chmod 0755` is applied on Unix.
+For bundling, distribute just `oby`; it carries the runtime template inside.
+`OBY_RUNNER` optionally selects a custom compatible template. Imports are compiled at bundle time. The current implementation
+produces Linux ELF executables and applies `chmod 0755`.
+
+To keep compilation and execution separate, use:
+
+```sh
+oby --compile game/main.oby game.obc
+oby --run-bytecode game.obc
+```
+
+See [backends](backends.md) and [0.10 migration](migration-0.10.md) for the artifact
+and host interfaces.
 
 ## 13. Not yet implemented
 

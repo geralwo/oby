@@ -194,6 +194,7 @@ static void scan(ASTNode *node, const char *source, size_t source_len,
             scan(node->as.compound.value, source, source_len, offset, hit);
             break;
         case AST_MEMBER_ASSIGN:
+            scan(node->as.member_assign.declared_type, source, source_len, offset, hit);
             scan(node->as.member_assign.target, source, source_len, offset, hit);
             scan(node->as.member_assign.value, source, source_len, offset, hit);
             break;
@@ -201,8 +202,10 @@ static void scan(ASTNode *node, const char *source, size_t source_len,
             scan(node->as.member_access.object, source, source_len, offset, hit);
             break;
         case AST_CALL:
-            scan(node->as.call.callee, source, source_len, offset, hit);
-            scan_list(node->as.call.args, source, source_len, offset, hit);
+            if (node->token.kind != TOKEN_REGEX && node->token.kind != TOKEN_REGEX_MATCH)
+                scan(node->as.call.callee, source, source_len, offset, hit);
+            if (node->token.kind != TOKEN_REGEX)
+                scan_list(node->as.call.args, source, source_len, offset, hit);
             break;
         case AST_INDEX:
             scan(node->as.index.target, source, source_len, offset, hit);
@@ -222,6 +225,11 @@ static void scan(ASTNode *node, const char *source, size_t source_len,
             scan(node->as.binary.right, source, source_len, offset, hit);
             break;
         case AST_UNARY_EXPR: scan(node->as.unary.operand, source, source_len, offset, hit); break;
+        case AST_CONDITIONAL_EXPR:
+            scan(node->as.conditional.cond, source, source_len, offset, hit);
+            scan(node->as.conditional.then_expr, source, source_len, offset, hit);
+            scan(node->as.conditional.else_expr, source, source_len, offset, hit);
+            break;
         case AST_RETURN:     scan(node->as.ret.value, source, source_len, offset, hit); break;
         case AST_IF:
             scan(node->as.if_stmt.cond, source, source_len, offset, hit);
@@ -251,8 +259,12 @@ static void scan(ASTNode *node, const char *source, size_t source_len,
             break;
         case AST_FUNC_LITERAL:
             scan_list(node->as.func.params, source, source_len, offset, hit);
+            scan_list(node->as.func.move_captures, source, source_len, offset, hit);
             scan(node->as.func.ret_type, source, source_len, offset, hit);
             scan(node->as.func.body, source, source_len, offset, hit);
+            break;
+        case AST_EXTERN_BLOCK:
+            scan_list(node->as.extern_block.declarations, source, source_len, offset, hit);
             break;
         case AST_EXTERN_DEF:
             scan_list(node->as.extern_def.params, source, source_len, offset, hit);
@@ -263,9 +275,11 @@ static void scan(ASTNode *node, const char *source, size_t source_len,
             scan(node->as.packed_def.target, source, source_len, offset, hit);
             scan(node->as.packed_def.element, source, source_len, offset, hit);
             scan(node->as.packed_def.body, source, source_len, offset, hit);
+            scan_list(node->as.packed_def.fields, source, source_len, offset, hit);
             break;
         case AST_TYPE_DEF:
             scan(node->as.type_def.target, source, source_len, offset, hit);
+            scan(node->as.type_def.super_type, source, source_len, offset, hit);
             scan(node->as.type_def.body, source, source_len, offset, hit);
             break;
         case AST_TYPE_ALIAS:
@@ -304,6 +318,11 @@ static void scan(ASTNode *node, const char *source, size_t source_len,
 static void resolve_hit(Hit *hit) {
     ASTNode *node = hit->target.node;
     if (!node) return;
+    if (node->kind == AST_CALL &&
+        (node->token.kind == TOKEN_REGEX || node->token.kind == TOKEN_REGEX_MATCH)) {
+        hit->target.type = node->type;
+        return;
+    }
 
     if (node->kind == AST_PATH && hit->segment >= 0) {
         Array *syms = node->sema.syms;
@@ -323,8 +342,12 @@ static void resolve_hit(Hit *hit) {
                                   ? node->as.member_access.object
                                   : node->as.member_assign.target;
         Type *owner = owner_node ? owner_node->type : NULL;
-        if (owner && owner->members && name)
+        hit->target.sym = node->sym; /* preserve overload and lexical super selection */
+        if (!hit->target.sym && owner && owner->members && name)
             hit->target.sym = scope_lookup_local(owner->members, name);
+        /* A `::name = value` declaration has no owner expression — the symbol
+           the collector recorded is the way in. */
+        if (!hit->target.sym) hit->target.sym = node->sym;
     } else {
         hit->target.sym = node->sym;
     }
@@ -411,6 +434,7 @@ typedef struct {
     size_t source_len;
     size_t offset;
     ASTNode *best;
+    Array *functions; /* outermost to innermost enclosing functions */
 } FunctionWalk;
 
 static void find_function(ASTNode *node, void *raw);
@@ -419,10 +443,29 @@ static void function_child(ASTNode *child, void *raw) {
     find_function(child, raw);
 }
 
+/* Completion cursors often sit after a token or in whitespace, so token
+   hits alone cannot identify their enclosing function. Lex braces from the
+   body's opening token, keeping strings and comments out of the brace count. */
+static bool function_body_contains(ASTNode *node, const FunctionWalk *w) {
+    ASTNode *body = node->as.func.body;
+    size_t start = 0;
+    if (!body || body->kind != AST_BLOCK ||
+        !token_in_buffer(w->source, w->source_len, body->token, &start) ||
+        w->offset < start) return false;
+    const char *close = interp_body_end(w->source + start + 1,
+                                       w->source + w->source_len, NULL);
+    return !close || w->offset < (size_t)(close - w->source);
+}
+
 static void find_function(ASTNode *node, void *raw) {
     FunctionWalk *w = (FunctionWalk *)raw;
-    if (!node || !subtree_covers(node, w->source, w->source_len, w->offset)) return;
-    if (node->kind == AST_FUNC_LITERAL) w->best = node;
+    if (!node) return;
+    if (node->kind == AST_FUNC_LITERAL) {
+        if (!subtree_covers(node, w->source, w->source_len, w->offset) &&
+            !function_body_contains(node, w)) return;
+        w->best = node;
+        array_push(w->functions, &node);
+    }
     ast_for_each_child(node, w, function_child);
 }
 
@@ -447,7 +490,7 @@ static void collect_binds(ASTNode *node, void *raw) {
     if (node->kind == AST_FUNC_LITERAL || node->kind == AST_TYPE_DEF ||
         node->kind == AST_PACKED_DEF || node->kind == AST_ENUM_DEF)
         return;
-    if (node->kind == AST_BIND && node->sym) {
+    if ((node->kind == AST_BIND || (node->kind == AST_ASSIGN && node->as.assign.is_declaration)) && node->sym) {
         size_t start = 0;
         if (token_in_buffer(w->source, w->source_len, node->token, &start) &&
             start < w->offset)
@@ -456,23 +499,56 @@ static void collect_binds(ASTNode *node, void *raw) {
     ast_for_each_child(node, w, bind_child);
 }
 
+/* Keep the nearest visible binding of a name, matching compiler lookup. */
+static void visible_symbol(Array *out, Symbol *symbol) {
+    if (!symbol || !symbol->name) return;
+    for (size_t i = 0; i < array_length(out); i++) {
+        Symbol *prior = *(Symbol **)array_get(out, i);
+        if (strcmp(prior->name, symbol->name) == 0) return;
+    }
+    array_push(out, &symbol);
+}
+
 void lsp_visible_bindings(ASTNode *program, const char *source, size_t source_len,
                           size_t offset, Array *out) {
-    FunctionWalk fw = { source, source_len, offset, NULL };
+    Array *functions = array_new(sizeof(ASTNode *));
+    Array *bindings = array_new(sizeof(Symbol *));
+    if (!functions || !bindings) {
+        array_free(functions);
+        array_free(bindings);
+        return;
+    }
+    FunctionWalk fw = { source, source_len, offset, NULL, functions };
     find_function(program, &fw);
 
     if (fw.best) {
-        Array *params = fw.best->as.func.params;
-        for (size_t i = 0; params && i < array_length(params); i++) {
-            ASTNode *param = *(ASTNode **)array_get(params, i);
-            if (param && param->sym) array_push(out, &param->sym);
+        for (size_t i = array_length(functions); i > 0; i--) {
+            ASTNode *func = *(ASTNode **)array_get(functions, i - 1);
+            array_set_length(bindings, 0);
+            BindWalk bw = { source, source_len, offset, bindings };
+            collect_binds(func->as.func.body, &bw);
+            for (size_t j = array_length(bindings); j > 0; j--)
+                visible_symbol(out, *(Symbol **)array_get(bindings, j - 1));
+            Array *params = func->as.func.params;
+            for (size_t j = 0; params && j < array_length(params); j++) {
+                ASTNode *param = *(ASTNode **)array_get(params, j);
+                if (param) visible_symbol(out, param->sym);
+            }
         }
-        BindWalk bw = { source, source_len, offset, out };
-        collect_binds(fw.best->as.func.body, &bw);
+        Symbol *receiver = fw.best->sema.implicit_receiver;
+        Type *owner = receiver ? receiver->type : NULL;
+        for (size_t i = 0; owner && owner->members && i < array_length(owner->members->symbols); i++) {
+            Symbol *member = *(Symbol **)array_get(owner->members->symbols, i);
+            if (!member || member->is_static || member->kind == SYM_TYPE ||
+                !symbol_accessible(member, fw.best->sema.access_owner)) continue;
+            visible_symbol(out, member);
+        }
     } else {
         BindWalk bw = { source, source_len, offset, out };
         collect_binds(program, &bw);
     }
+    array_free(bindings);
+    array_free(functions);
 }
 
 /* An identifier byte: the characters a completion prefix may hold. */

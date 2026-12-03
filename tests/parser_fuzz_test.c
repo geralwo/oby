@@ -217,12 +217,13 @@ static void try_input(const char *generator, size_t case_no) {
 static const char *const lexemes[] = {
     /* statement words */
     "if", "else", "while", "for", "switch", "case", "default", "return",
-    "break", "continue", "local", "type", "enum", "packed", "extern", "use",
-    "and", "or", "not", "null",
+    "break", "continue", "local", "type", "enum", "struct", "extern", "use",
+    "and", "or", "not", "null", "borrow", "move", "readonly",
     /* names and literals */
     "x", "y", "f", "a", "T", "K", "Box", "List", "int", "String", "main",
     "0", "1", "42", "0xFF", "1_000", "1.5", "1f", "\"s\"", "\"${x}\"", "'a'",
     "_", "x_1",
+    "/a/", "/\\d{2}/i", "/[/]/", "/=~/", "=~", "/(?:)/",
     /* punctuation and operators */
     "(", ")", "{", "}", "[", "]", ",", ".", "..", "$", ":", "::", "->", "=",
     "==", "!=", "<", ">", "<=", ">=", "+", "-", "*", "/", "%", "+=", "-=",
@@ -268,6 +269,8 @@ static void gen_bytes(void) {
 /* A seed source, read and tokenized once: a mutation copies out of it, so it
    must stay alive for the whole run. */
 static const char *const seed_paths[] = {
+    "tests/parse/keyword_type.oby",
+    "tests/parse/regex.oby",
     /* The parse corpus: near-miss shapes and exact diagnostics. */
     "tests/parse/array_element_assign.oby",
     "tests/parse/array_length_overflow.oby",

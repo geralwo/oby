@@ -1,0 +1,9 @@
+Node := type { number := 0 }
+run := () {
+    Node[] first = []
+    Node[] second = []
+    Node node = {}
+    first.push(node)
+    second.push(node)
+}
+run()

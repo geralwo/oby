@@ -131,6 +131,12 @@ static void clone_every_kind(void) {
 
 int main(void) {
     static const char *cases[] = {
+        "tests/parse/keyword_type.oby",
+        "tests/parse/keyword_type_error.oby",
+        "tests/parse/regex.oby",
+        "tests/parse/regex_unterminated.oby",
+        "tests/parse/ref_type.oby",
+        "tests/parse/extern_block.oby",
         "tests/parse/missing_block.oby",
         "tests/parse/array_element_assign.oby",
         "tests/parse/block_recovery.oby",

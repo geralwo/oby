@@ -1,0 +1,2 @@
+release := extern ob_free_unchecked(object value) -> void
+release({})

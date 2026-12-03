@@ -2,13 +2,14 @@
 #define OBY_OBJECT_H
 
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 /*
  * The header every heap value starts with. `kind` says what the payload is;
- * `flags` is the one ownership word — `object::free`'s const check, the frame
- * pool's mark, an array's fixed/owned/read-only bits. The payload follows,
- * 8-aligned.
+ * `flags` describes shared constants and storage layout. The 8-byte header
+ * contains no ownership record; cleanup uses compiler-generated typed metadata.
+ * The payload follows, 8-aligned.
  *
  * `String`, `Array`, `Object`, `Closure` and `Function` are all `Obj`s; the
  * kind says which. A tagged slot on the VM stack is a bare pointer to one, so
@@ -23,54 +24,33 @@ typedef enum {
 } ObjKind;
 
 /* Flags */
-#define OBJ_F_CONST    (1u << 0)  /* Program-owned: `object::free` ignores it */
-#define OBJ_F_POOLED   (1u << 1)  /* Frame-owned: the pool holds an entry for it */
+#define OBJ_F_CONST    (1u << 0)  /* Program-owned: `free` ignores it */
+#define OBJ_F_POOLED   (1u << 1)  /* Reserved legacy pool bit */
 #define OBJ_F_FIXED    (1u << 2)  /* Array: cannot grow or shrink */
 #define OBJ_F_OWNED    (1u << 3)  /* Array: owns its buffer */
 #define OBJ_F_READONLY (1u << 4)  /* Array: a borrowed buffer, elements cannot be written */
 #define OBJ_F_SCRATCH  (1u << 5)  /* The interpolation builder: reused, never freed */
-#define OBJ_F_PROMOTED (1u << 6)  /* A durable store made it script-owned: the pool
-                                     must not reclaim it */
+#define OBJ_F_PROMOTED (1u << 6)  /* Reserved legacy promotion bit */
 #define OBJ_F_ARENA    (1u << 7)  /* Frame-arena memory: the arena's reset releases it */
 
 typedef struct Obj {
-    uint8_t  kind;
-    uint8_t  flags;
+    uint8_t kind;
+    uint8_t flags;
     uint16_t pad;
-    uint32_t size;   /* payload bytes, after this header */
+    uint32_t size;
 } Obj;
 
-/* One allocation for a heap value: the header plus `total` bytes. The payload
-   is not zeroed; a constructor that needs zeros does it itself. With an arena
-   set (below), the block comes from it and is marked `OBJ_F_ARENA`. */
 Obj *ob_alloc(ObjKind kind, size_t total);
-/* Release a heap value: the kind decides what the payload owns. */
-void ob_free(Obj *obj);
-
-/* The arena fresh values are allocated from, or NULL for the heap. The VM sets
-   it around a native call or a creation whose value is frame-scoped, so the
-   value (and anything the native allocates for it) dies with the frame's
-   region instead of costing a `malloc`/`free` pair. */
+void ob_free(Obj *obj); /* raw release; typed destruction is ob_destroy */
+void ob_flush_poison(void);
 typedef struct Arena Arena;
-void   ob_set_arena(Arena *a);
+void ob_set_arena(Arena *arena);
 Arena *ob_arena(void);
 
-/*
- * A `{}` object (dynamic or nominal): the header plus the field bytes. The
- * compiler lays each field out at a byte offset, sized from its type, so
- * packed values are stored inline and tagged values take a pointer slot. The
- * bytes are zeroed, so a tagged field reads as null and a packed field as 0.
- */
-typedef struct Object {
-    Obj base;
-} Object;
-
-/* The field bytes. */
-static inline uint8_t *object_data(Object *obj) {
-    return (uint8_t *)(obj + 1);
-}
-
+typedef struct Object { Obj base; } Object;
+static inline uint8_t *object_data(Object *obj) { return (uint8_t *)(obj + 1); }
+static inline size_t object_field_size(const Object *obj) { return obj->base.size; }
 Object *object_new(size_t size);
-void    object_free(Object *obj);
-
-#endif // OBY_OBJECT_H
+void object_free(Object *obj);
+void object_set_field(Object *obj, size_t offset, const void *value, size_t size);
+#endif

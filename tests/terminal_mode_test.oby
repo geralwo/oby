@@ -1,0 +1,24 @@
+// The alternate screen buffer and no-wrap: the two modes a full-screen redraw
+// needs. The escape sequences are the contract, so the golden pins them.
+//
+// The trailing reset is `Terminal::restore` at exit, which leaves the alternate
+// screen too — a game that dies mid-frame must not strand the user there.
+
+check := (int cond) {
+	print(int::to_str(1 / cond))
+}
+
+Terminal::alt_screen(1)
+Terminal::no_wrap(1)
+Terminal::alt_screen(1)     // already in it: no second sequence
+Terminal::no_wrap(1)
+Terminal::print("frame\n")
+Terminal::alt_screen(0)
+Terminal::no_wrap(0)
+Terminal::alt_screen(0)     // already out: no second sequence
+
+// The terminal is still usable after the round trip.
+w := Terminal::get_width()
+h := Terminal::get_height()
+check((w == 0) == (h == 0))
+print("ok\n")

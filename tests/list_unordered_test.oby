@@ -1,0 +1,39 @@
+// A `List<T>` of a type with no `::<`: the container must not require an
+// ordering just to be instantiated. `sort_by` sorts with a comparator, which
+// needs nothing of `T`.
+
+Thing := type {
+	int x = 0
+	::new := (int n) -> Thing { return { x := n } }
+}
+
+xs := List<Thing>()
+xs.push(Thing(3))
+xs.push(Thing(1))
+xs.push(Thing(2))
+print("${xs.length()} ${xs.at(0).x} ${xs.index_of(xs.at(1))} ${xs.contains(xs.at(2))}\n")
+
+// Identity `==` is the default for objects, so `index_of` finds the same value.
+ref<Thing> same = xs.at(1)
+print("${xs.index_of(same)}\n")
+
+// A copy, and a comparator sort: `cmp(a, b)` negative when `a` belongs first.
+copy_thing := (Thing item) -> Thing { return Thing(item.x) }
+ys := xs.clone(copy_thing)
+ys.sort_by((Thing a, Thing b) -> int { return a.x - b.x })
+print("${ys.at(0).x} ${ys.at(1).x} ${ys.at(2).x}\n")
+
+// `map`/`filter`/`fold` need nothing of `T` either.
+doubled := xs.map((Thing t) -> int { return t.x * 2 })
+print("${doubled.at(0)} ${doubled.at(2)}\n")
+
+big := xs.filter((Thing t) -> int {
+	if t.x > 1 {
+		return 1
+	}
+	return 0
+}, copy_thing)
+print("${big.length()}\n")
+
+total := xs.fold(0, (int acc, Thing t) -> int { return acc + t.x })
+print("${total}\n")

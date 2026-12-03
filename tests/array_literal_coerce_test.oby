@@ -1,7 +1,7 @@
 // Array literals take the expected array type. Self-check: `1 / cond` is a
 // runtime error (nonzero exit) when a condition is false.
 
-check = (int cond) {
+check := (int cond) {
 	print(int::to_str(1 / cond))
 }
 
@@ -39,9 +39,9 @@ int[3] fixed = [7, 8, 9]
 check(fixed[2] == 9)
 
 // A call argument coerces to the parameter's array type.
-sum_y = (vec2i[] v) -> int {
-	local n = 0
-	local i = 0
+sum_y := (vec2i[] v) -> int {
+	n := 0
+	i := 0
 	while i < v.length {
 		n += v[i].y
 		i += 1

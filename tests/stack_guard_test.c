@@ -60,7 +60,7 @@ static void *parse_deep(void *raw) {
 
 int main(void) {
     size_t n = 0;
-    memcpy(source + n, "deep = ", 7);
+    memcpy(source + n, "deep := ", 7);
     n += 7;
     for (int i = 0; i < DEPTH; i++) source[n++] = '(';
     source[n++] = '1';

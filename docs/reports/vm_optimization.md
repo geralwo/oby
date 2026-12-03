@@ -3,8 +3,8 @@
 > **Superseded (2026-10-14) for planning.** Kept for history only: it predates
 > the interpreter/interfaces audit and several of its premises do not hold
 > (frames are already a static array; function code grows at compile time, not
-> at run time). Current work: `docs/reports/vm_rework_research.md` and
-> `plans/vm_rework.md`.
+> at run time). Current work: `docs/reports/vm_rework_research.md`,
+> `plans/vm_optimization.md` and `plans/vm_two_level.md`.
 
 **Date:** 2026-10-14
 **Scope:** `src/vm/` (vm.c, function.c, opcode.h, vm.h, image.c)

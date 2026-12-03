@@ -1,0 +1,3 @@
+// Oby strings are bytes; JSON string output must contain valid UTF-8.
+value := Json::of_string("\xed\xa0\x80")
+print(value.to_string())

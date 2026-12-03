@@ -2,21 +2,21 @@
 // its `\r`, so `read_line` -> `write` round-trips — and turning bytes into text
 // lines is `String::lines`'s job. `String::chomp` drops one ending.
 
-check = (int cond) {
+check := (int cond) {
 	print(int::to_str(1 / cond))
 }
 
-path = "build/crlf_test.txt"
+path := "build/crlf_test.txt"
 write_file(path, "one\r\ntwo\r\n")
 
-f = File::open_read(path)
+f := File::open_read(path)
 check(f.read_line() == "one\r\n")
 check(f.read_line() == "two\r\n")
 check(f.read_line() == null)
 f.close()
 
 // The reader and the raw bytes agree, because nothing interprets them.
-all = read_file(path)
+all := read_file(path)
 check(all.length == 10)
 check(all.buffer[3] == '\r')
 

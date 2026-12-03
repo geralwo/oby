@@ -10,7 +10,7 @@
  *    `::`, `=`, `->`. That is `cont()` here, and it appears in exactly those
  *    places — after the operator, never before it. `a = 1\n-2` is therefore two
  *    statements, while `a = 1 -\n2` is one; and `x\n= 1` is not a thing.
- *  - There are no reserved words. `if`, `type`, `local` and friends are
+ *  - There are no reserved words. `if`, `type`, `extern` and friends are
  *    identifiers matched by text, so `x.if` is legal; they are tokens here
  *    (statement parsing needs them) and are also accepted as member names.
  *  - `X = type { ... }`, `X = enum { ... }` and a type alias are assignments
@@ -25,6 +25,7 @@
  */
 
 const PREC = {
+  CONDITIONAL: 0,
   OR: 1,
   AND: 2,
   COMPARE: 3,
@@ -42,7 +43,7 @@ const PREC = {
 
 /* Contextual keywords: identifiers to the lexer, keywords to the parser. */
 const KEYWORDS = [
-  'use', 'type', 'packed', 'enum', 'local', 'extern', 'return',
+  'use', 'type', 'struct', 'enum', 'extern', 'return',
   'if', 'else', 'switch', 'case', 'default', 'while', 'for',
   'break', 'continue', 'null', 'and', 'or', 'not',
 ];
@@ -52,6 +53,15 @@ const KEYWORDS = [
    matches the empty string. */
 const cont = $ => optional($._newline);
 
+const postfixReceiver = $ => choice(
+  $.identifier, $.global_variable, $.number, $.char_literal, $.string, $.regex_literal,
+  $.null, $.parenthesized_expression, $.array_literal, $.table_literal,
+  $.type_literal, $.enum_literal, $.struct_literal, $.function_type,
+  $.array_type, $.generic_expression, $.extern_definition,
+  $.unary_expression, $.binary_expression, $.member_expression,
+  $.call_expression, $.index_expression,
+);
+
 module.exports = grammar({
   name: 'oby',
 
@@ -60,7 +70,7 @@ module.exports = grammar({
     $.comment,
   ],
 
-  word: $ => $.identifier,
+  word: $ => $._identifier,
 
   supertypes: $ => [
     $._expression,
@@ -75,21 +85,39 @@ module.exports = grammar({
      The one casualty is a comparison spelled tight (`i<5`), which reads as the
      start of type arguments and reports an error. */
   conflicts: $ => [
+      [$.extern_block, $._primary],
+    [$._simple_body, $.struct_literal],
+    [$.identifier, $.private_declaration, $.struct_field],
+    [$.identifier, $.private_declaration],
+    [$.identifier, $.override_declaration],
+    [$.identifier, $.inheritance_clause],
+    [$.table_literal, $.struct_literal],
     [$.index_expression, $.unary_expression, $.array_type],
     [$.index_expression, $.binary_expression, $.array_type],
     [$.parameter, $.parenthesized_expression, $.function_type],
     [$.parameter, $.function_type],
     [$.function_type, $.function_literal],
+    [$.conditional_expression, $.function_type],
+    [$.conditional_expression, $.extern_definition],
   ],
 
   rules: {
-    source_file: $ => repeat(choice($._statement, $._newline)),
+    source_file: $ => repeat(choice($._statement, $._terminator)),
 
     comment: _ => token(seq('//', /[^\n]*/)),
 
+    regex_literal: _ => token(seq(
+      '/', repeat1(choice(
+        /[^/\\\[\r\n]/,
+        /\\[^\r\n]/,
+        seq('[', repeat(choice(/[^\]\\\r\n]/, /\\[^\r\n]/)), ']'),
+      )), '/', /[a-zA-Z]*/,
+    )),
+
     _newline: _ => /\n/,
 
-    identifier: _ => /[a-zA-Z_][a-zA-Z0-9_]*/,
+    _identifier: _ => /[a-zA-Z_][a-zA-Z0-9_]*/,
+    identifier: $ => choice($._identifier, 'move', 'ref', 'private', 'override', 'extends'),
 
     /* ---------------------------------------------------------------- */
     /* Literals                                                         */
@@ -98,7 +126,7 @@ module.exports = grammar({
     number: _ => token(choice(
       /0[xX][0-9a-fA-F_]+/,
       /0[bB][01_]+/,
-      /\d[\d_]*(\.\d[\d_]*)?([eE][+-]?\d[\d_]*)?/,
+      /\d[\d_]*(\.\d[\d_]*)?([eE][+-]?\d[\d_]*)?f?/,
     )),
 
     char_literal: _ => token(seq("'", choice(
@@ -141,12 +169,16 @@ module.exports = grammar({
 
     _simple_body: $ => choice(
       $.use_statement,
+      $.extern_block,
       $.return_statement,
       $.break_statement,
       $.continue_statement,
-      $.local_binding,
+      $.private_declaration,
+      $.override_declaration,
       $.binding,
+      $.type_alias,
       $.static_member,
+      $.index_method,
       $.compound_assignment,
       $.assignment,
       $._expression,
@@ -165,22 +197,21 @@ module.exports = grammar({
 
     /* `::name = value` inside a type body: a static member, which may be an
        operator (`::+`, `::==`, `::<`) or any other name. */
-    static_member: $ => seq(
-      '::',
-      field('name', $._member_name),
-      '=', cont($),
-      field('value', $._expression),
-    ),
-
-    /* `local name = value`, or `local T name = value`. */
-    local_binding: $ => prec.right(1, seq(
-      'local',
-      choice(
-        seq(field('type', $._expression), field('name', $.identifier)),
-        field('name', $.identifier),
-      ),
-      '=', cont($), field('value', $._expression),
+    private_declaration: $ => seq('private', choice(
+      $.binding, $.static_member, $.index_method, $.assignment, $.type_alias, $.override_declaration,
     )),
+
+    override_declaration: $ => seq('override', choice($.assignment, $.index_method)),
+
+    static_member: $ => choice(seq(
+      '::', field('name', $._member_name), ':=', cont($),
+      field('value', $._expression),
+    ), prec.dynamic(2, prec.right(PREC.POSTFIX + 1, seq(
+      field('type', choice($.identifier, $.generic_expression, $.array_type,
+                           $.function_type, $.member_expression)),
+      '::', field('name', $._member_name),
+      '=', cont($), field('value', $._expression),
+    )))),
 
     /* `T name = value`, where T may be spelled like anything else. A bare
        `name = value` is an assignment, which is what the compiler parses. */
@@ -191,9 +222,21 @@ module.exports = grammar({
       field('value', $._expression),
     )),
 
+    index_method: $ => prec(PREC.POSTFIX + 1, seq(
+      '[', ']', ':=', cont($), field('value', $._expression),
+    )),
+
+    /* Type-first declarations: a table body defines a nominal type; a type
+       reference declares an alias. Both keep the same editor tree shape. */
+    type_alias: $ => seq(
+      'type', field('name', $.identifier), optional($.type_parameters),
+      optional($.inheritance_clause),
+      '=', cont($), field('value', $._expression),
+    ),
+
     assignment: $ => prec.right(seq(
       field('target', $._expression),
-      '=', cont($),
+      field('operator', choice('=', ':=')), cont($),
       field('value', $._expression),
     )),
 
@@ -224,16 +267,16 @@ module.exports = grammar({
       'while', field('condition', $._expression), cont($), field('body', $.block),
     ),
 
-    /* C-style header: `for (local i = 0; i < n; i += 1) { ... }`. */
+    /* C-style header: `for (i := 0; i < n; i += 1) { ... }`. */
     for_statement: $ => seq(
       'for', '(', cont($),
-      field('initializer', choice(
-        $.local_binding, $.binding, $.compound_assignment, $.assignment, $._expression,
-      )),
+      optional(field('initializer', choice(
+        $.binding, $.compound_assignment, $.assignment, $._expression,
+      ))),
       ';', cont($),
-      field('condition', $._expression),
+      optional(field('condition', $._expression)),
       ';', cont($),
-      field('step', choice($.compound_assignment, $.assignment, $._expression)),
+      optional(field('step', choice($.compound_assignment, $.assignment, $._expression))),
       ')', cont($),
       field('body', $.block),
     ),
@@ -259,12 +302,24 @@ module.exports = grammar({
        precedence keeps that newline with the block rather than the enclosing
        statement list. */
     block: $ => prec.right(1, seq(
-      '{', repeat(choice($._statement, $._newline)), '}',
+      '{', repeat(choice($._statement, $._terminator)), '}',
       optional($._newline),
     )),
 
     /* `X = extern c_name(...) -> R`: an expression, so it can be bound to a
        name (`parse_primary` reaches it the same way in the compiler). */
+    extern_block: $ => seq(
+      optional(seq(field('name', $.identifier), ':=', cont($))),
+      'extern', field('abi', $.string), field('library', $.string), cont($),
+      '{', repeat(choice(alias($.c_declaration, $.extern_definition), $.assignment, $.type_alias, $._terminator)), '}',
+    ),
+
+    c_declaration: $ => seq(
+      field('name', $.identifier), '(', cont($),
+      optional(seq($.parameter, repeat(seq(',', cont($), $.parameter)))), ')',
+      optional(seq('->', cont($), field('result', $._expression))),
+    ),
+
     extern_definition: $ => seq(
       'extern', field('name', $.identifier),
       '(', cont($),
@@ -276,6 +331,7 @@ module.exports = grammar({
     parameter: $ => seq(
       field('type', $._expression),
       optional(field('name', $.identifier)),
+      optional(seq('=', cont($), field('default', $._expression))),
     ),
 
     /* ---------------------------------------------------------------- */
@@ -284,6 +340,7 @@ module.exports = grammar({
 
     _expression: $ => choice(
       $._primary,
+      $.conditional_expression,
       $.unary_expression,
       $.binary_expression,
       $.member_expression,
@@ -296,6 +353,7 @@ module.exports = grammar({
       $.global_variable,
       $.number,
       $.char_literal,
+      $.regex_literal,
       $.string,
       $.null,
       $.parenthesized_expression,
@@ -304,12 +362,18 @@ module.exports = grammar({
       $.function_literal,
       $.type_literal,
       $.enum_literal,
-      $.packed_literal,
+      $.struct_literal,
       $.function_type,
       $.array_type,
       $.generic_expression,
       $.extern_definition,
     ),
+
+    conditional_expression: $ => prec.right(PREC.CONDITIONAL, seq(
+      field('condition', $._expression), '?', cont($),
+      field('consequence', $._expression), ':', cont($),
+      field('alternative', $._expression),
+    )),
 
     null: _ => 'null',
 
@@ -318,9 +382,11 @@ module.exports = grammar({
 
     parenthesized_expression: $ => seq('(', cont($), $._expression, ')'),
 
-    /* `a.b`, `Type::name`, `xs.map<int>`: one node with a property field. */
+    /* `a.b`, `Type::name`, `xs.map<int>`: one node with a property field.
+       A function literal is a closed primary, so a following `::[]` starts
+       another declaration instead of attaching to the preceding body. */
     member_expression: $ => prec.right(PREC.POSTFIX, seq(
-      field('object', $._expression),
+      field('object', postfixReceiver($)),
       field('operator', choice('.', '::')),
       cont($),
       field('property', $._member_name),
@@ -328,7 +394,7 @@ module.exports = grammar({
     )),
 
     call_expression: $ => prec(PREC.CALL, seq(
-      field('function', $._expression),
+      field('function', postfixReceiver($)),
       '(', cont($),
       optional(seq($._expression, repeat(seq(',', cont($), $._expression)), optional(','))),
       ')',
@@ -367,7 +433,7 @@ module.exports = grammar({
     ),
 
     unary_expression: $ => prec.right(PREC.UNARY, seq(
-      field('operator', choice('-', '~', 'not')),
+      field('operator', choice('-', '~', 'not', 'move', 'ref')),
       cont($),
       field('operand', $._expression),
     )),
@@ -378,6 +444,7 @@ module.exports = grammar({
         ['and', PREC.AND],
         ['==', PREC.COMPARE],
         ['!=', PREC.COMPARE],
+        ['=~', PREC.COMPARE],
         ['<', PREC.COMPARE],
         ['>', PREC.COMPARE],
         ['<=', PREC.COMPARE],
@@ -418,7 +485,7 @@ module.exports = grammar({
     /* `{ a = 1, b = 2 }`: fields are statements. A type body is one of these. */
     table_literal: $ => seq(
       '{',
-      repeat(choice($._statement, $._newline)),
+      repeat(choice($._statement, $._terminator)),
       '}',
     ),
 
@@ -430,6 +497,7 @@ module.exports = grammar({
       '(',
       optional(seq($.parameter, repeat(seq(',', cont($), $.parameter)))),
       ')',
+      optional($.capture_list),
       optional(seq('->', cont($), field('result', $._expression))),
       field('body', $.block),
     )),
@@ -438,12 +506,18 @@ module.exports = grammar({
        alias. Its low precedence is what keeps `() -> int { ... }` a function
        literal: a following `{` continues the literal rather than reducing to a
        bare type followed by a table. */
+    capture_list: $ => seq(
+      '[', 'move', $.identifier,
+      repeat(seq(',', cont($), 'move', $.identifier)), ']'
+    ),
+
     function_type: $ => seq(
       '(',
       optional(seq(field('parameter', $._expression), repeat(seq(',', cont($), field('parameter', $._expression))))),
       ')',
       '->', cont($), field('result', $._expression),
     ),
+
 
     /* `T[]` growable, `T[n]` fixed. The low precedence lets `arr[0]` stay an
        index; `[]` has no index reading, so it is still an array type. */
@@ -460,8 +534,11 @@ module.exports = grammar({
     type_literal: $ => seq(
       'type',
       optional($.type_parameters),
+      optional($.inheritance_clause),
       field('body', $.table_literal),
     ),
+
+    inheritance_clause: $ => seq('extends', field('base', $._expression)),
 
     /* `<T, K>`: the parameter names of a generic declaration. */
     type_parameters: $ => seq(
@@ -474,7 +551,7 @@ module.exports = grammar({
     enum_literal: $ => seq(
       'enum',
       '{',
-      repeat(choice($._newline, $.enum_item)),
+      repeat(choice($._terminator, $.enum_item)),
       '}',
     ),
 
@@ -484,11 +561,18 @@ module.exports = grammar({
       optional(','),
     ),
 
-    /* `X = packed BASE[N] { ... }`: the body is optional. */
-    packed_literal: $ => prec.right(seq(
-      'packed',
-      field('element', $._expression),
-      optional(field('body', $.table_literal)),
+    /* Homogeneous inline arrays or named mixed inline fields. */
+    struct_literal: $ => prec.right(seq(
+      'struct',
+      choice(
+        seq(field('element', $._expression), optional(field('body', $.table_literal))),
+        prec(2, seq('{', repeat(choice($.struct_field, $.static_member, $.private_declaration, $._terminator)), '}')),
+      ),
+    )),
+
+    struct_field: $ => prec.right(seq(
+      optional('private'), field('type', $._expression), field('name', $.identifier),
+      optional($._terminator),
     )),
 
     /* ---------------------------------------------------------------- */
@@ -503,6 +587,7 @@ module.exports = grammar({
       '+', '-', '*', '/', '%', '~',
       '==', '!=', '<', '>', '<=', '>=',
       '&', '|', '^', '<<', '>>',
+      seq('[', ']'),
     ),
   },
 });

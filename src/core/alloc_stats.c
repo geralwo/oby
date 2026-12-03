@@ -7,7 +7,7 @@
 AllocStats oby_alloc_stats;
 
 static const char *const kNames[ALLOC_KIND_COUNT] = {
-    "string", "array", "array_buf", "object", "closure",
+    "string", "array", "array_buf", "object", "closure", "function",
 };
 
 void alloc_stats_reset(void) {

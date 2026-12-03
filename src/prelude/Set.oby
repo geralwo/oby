@@ -2,84 +2,87 @@
 // `Map` (`docs/oby.md` §4.7). Membership needs only `==` on `T`, so a packed
 // element type stays packed; a hash set waits for generic bounds.
 
-Set = type<T> {
+Set := type<T> {
 	T[] items = []
 
-	::new = () -> Set {
+	::new := () -> Set {
 		return {}
 	}
 
-	// A set holding the distinct elements of `xs`.
-	::with = (T[] xs) -> Set {
-		local s = Set::new()
-		for (local i = 0; i < xs.length; i += 1) {
-			s.add(xs[i])
+	// A set holding the elements of `xs`. The array is consumed: its elements
+	// transfer into the set (deduplicated), packed and heap alike.
+	::with := (move T[] xs) -> Set {
+		s := Set::new()
+		while xs.length > 0 {
+			s.add(xs.remove(0))
 		}
 		return s
 	}
 
-	length = () -> int {
-		return items.length
+	length := () -> int {
+		return self.items.length
 	}
 
-	is_empty = () -> int {
-		if items.length == 0 {
+	is_empty := () -> int {
+		if self.items.length == 0 {
 			return 1
 		}
 		return 0
 	}
 
 	// The index of `x`, or -1.
-	index_of = (T x) -> int {
-		for (local i = 0; i < items.length; i += 1) {
-			if items[i] == x {
+	index_of := (T x) -> int {
+		for (i := 0; i < self.items.length; i += 1) {
+			if self.items[i] == x {
 				return i
 			}
 		}
 		return -1
 	}
 
-	has = (T x) -> int {
-		if index_of(x) >= 0 {
+	has := (T x) -> int {
+		if self.index_of(x) >= 0 {
 			return 1
 		}
 		return 0
 	}
 
-	// 1 when it was added, 0 when it was already there.
-	add = (T x) -> int {
-		if index_of(x) >= 0 {
+	// Insert `x` when it is not present yet. The set owns what it stores.
+	add := (move T x) -> int {
+		if self.index_of(x) >= 0 {
 			return 0
 		}
-		items.push(x)
+		self.items.push(x)
 		return 1
 	}
 
 	// 1 when it was removed, 0 when it was not there.
-	remove = (T x) -> int {
-		local i = index_of(x)
+	remove := (T x) -> int {
+		i := self.index_of(x)
 		if i < 0 {
 			return 0
 		}
-		items.remove(i)
+		self.items.remove(i)
 		return 1
 	}
 
 	// The elements, in insertion order.
-	at = (int i) -> T {
-		return items[i]
+	at := (int i) -> ref<T> {
+		return self.items[i]
 	}
 
-	clear = () {
-		while items.length > 0 {
-			items.pop()
+	clear := () {
+		while self.items.length > 0 {
+			self.items.pop()
 		}
 	}
 
-	clone = () -> Set {
-		local s = Set::new()
-		for (local i = 0; i < items.length; i += 1) {
-			s.items.push(items[i])
+	// A copy, element by element. The `copier` must return a fresh value per
+	// element (packed types copy with `(T x) -> T { return x }`).
+	clone := ((T) -> T copier) -> Set {
+		s := Set::new()
+		for (i := 0; i < self.items.length; i += 1) {
+			s.add(copier(self.items[i]))
 		}
 		return s
 	}

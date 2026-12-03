@@ -1,3 +1,3 @@
 // `Type name` with the `=` missing is one message, not two unknown names.
-Fn = () -> int
+Fn := () -> int
 Fn h

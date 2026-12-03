@@ -1,2 +1,2 @@
 // A number followed by identifier characters is one malformed number.
-x = 1foo
+x := 1foo

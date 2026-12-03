@@ -1,0 +1,8 @@
+Node := type { value := 0 }
+consume := (move Node node) {}
+run := (int accepted) {
+    Node node = {}
+    if accepted { consume(node) }
+    consume(node)
+}
+run(0)

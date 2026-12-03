@@ -85,9 +85,13 @@ static void type_ref_to_buf(ASTNode *node, char *buf, size_t cap) {
                 char p[96];
                 type_ref_to_buf(*(ASTNode **)array_get(node->as.func_type.params, i), p, sizeof(p));
                 if (i) strncat(tmp, ", ", sizeof(tmp) - strlen(tmp) - 1);
+                if (node->as.func_type.param_moves && *(bool *)array_get(node->as.func_type.param_moves, i))
+                    strncat(tmp, "move ", sizeof(tmp) - strlen(tmp) - 1);
                 strncat(tmp, p, sizeof(tmp) - strlen(tmp) - 1);
             }
             strncat(tmp, ") -> ", sizeof(tmp) - strlen(tmp) - 1);
+
+
             char ret[96];
             type_ref_to_buf(node->as.func_type.ret, ret, sizeof(ret));
             strncat(tmp, ret, sizeof(tmp) - strlen(tmp) - 1);
@@ -102,7 +106,9 @@ static void type_ref_to_buf(ASTNode *node, char *buf, size_t cap) {
 
 static void print_type(Type *t) {
     if (!t) { printf("?"); return; }
+    if (t->referent) { printf("ref<"); print_type(t->referent); printf(">"); return; }
     switch (t->kind) {
+        case TYPE_REFERENCE: break; /* ref qualifiers are rendered separately */
         case TYPE_UNKNOWN: printf("?"); break;
         case TYPE_VOID:    printf("void"); break;
         case TYPE_NULL:    printf("null"); break;
@@ -157,8 +163,16 @@ static void print_ast_p(ASTNode *node, int depth, const char *prefix) {
             char buf[256];
             path_to_buf(node->as.packed_def.target, buf, sizeof(buf));
             const char *base = (node->type && node->type->base) ? node->type->base->name : "?";
-            printf("PackedDef '%s' = packed %s[%zu]\n", buf, base, node->as.packed_def.count);
+            if (node->as.packed_def.fields)
+                printf("StructDef '%s' = struct {%zu fields}\n", buf,
+                       array_length(node->as.packed_def.fields));
+            else
+                printf("StructDef '%s' = struct %s[%zu]\n", buf, base, node->as.packed_def.count);
             print_type_line(node, depth + 1);
+            if (node->as.packed_def.fields) {
+                for (size_t i = 0; i < array_length(node->as.packed_def.fields); i++)
+                    print_ast_p(*(ASTNode **)array_get(node->as.packed_def.fields, i), depth + 1, prefix);
+            }
             ASTNode *body = node->as.packed_def.body;
             if (body && body->kind == AST_TABLE_LITERAL) {
                 Array *fields = body->as.table.fields;
@@ -238,7 +252,7 @@ static void print_ast_p(ASTNode *node, int depth, const char *prefix) {
             Array *fparams = node->as.func_type.params;
             for (size_t i = 0; i < array_length(fparams); i++) {
                 print_indent(depth + 1);
-                printf("Param:\n");
+                printf("%sParam:\n", node->as.func_type.param_moves && *(bool *)array_get(node->as.func_type.param_moves, i) ? "Move " : "");
                 print_ast_p(*(ASTNode **)array_get(fparams, i), depth + 2, "");
             }
             if (node->as.func_type.ret) {
@@ -251,6 +265,7 @@ static void print_ast_p(ASTNode *node, int depth, const char *prefix) {
 
         case AST_BIND:
             printf("Bind '%s%s'\n", prefix, node->as.bind.name);
+
             print_type_line(node, depth + 1);
             print_ast_p(node->as.bind.type, depth + 1, prefix);
             print_ast_p(node->as.bind.value, depth + 1, prefix);
@@ -279,8 +294,8 @@ static void print_ast_p(ASTNode *node, int depth, const char *prefix) {
         case AST_ASSIGN: {
             char buf[256];
             path_to_buf(node->as.assign.target, buf, sizeof(buf));
-            if (prefix[0]) printf("Assign %s%s =\n", prefix, buf);
-            else printf("Define '%s' =\n", buf);
+            printf("%s '%s%s' %s\n", node->as.assign.is_declaration ? "Define" : "Assign",
+                   prefix, buf, node->as.assign.is_declaration ? ":=" : "=");
             print_type_line(node, depth + 1);
             ASTNode *value = node->as.assign.value;
             if (value && value->kind == AST_TABLE_LITERAL) {
@@ -299,7 +314,7 @@ static void print_ast_p(ASTNode *node, int depth, const char *prefix) {
             const char *sep = node->as.member_assign.is_static ? "::" : ".";
             const char *member = node->as.member_assign.member;
             if (buf[0]) {
-                printf("Assign %s%s%s%s =\n", prefix, buf, sep, member);
+                printf("%s %s%s%s%s %s\n", node->as.member_assign.is_declaration ? "Define" : "Assign", prefix, buf, sep, member, node->as.member_assign.is_declaration ? ":=" : "=");
             } else {
                 /* Static member of the enclosing type: `test.` -> `test::new`. */
                 size_t plen = strlen(prefix);
@@ -380,6 +395,14 @@ static void print_ast_p(ASTNode *node, int depth, const char *prefix) {
             printf("UnaryExpr: %.*s\n", (int)node->as.unary.op.length, node->as.unary.op.start);
             print_type_line(node, depth + 1);
             print_ast_p(node->as.unary.operand, depth + 1, prefix);
+            return;
+
+        case AST_CONDITIONAL_EXPR:
+            printf("ConditionalExpr\n");
+            print_type_line(node, depth + 1);
+            print_ast_p(node->as.conditional.cond, depth + 1, prefix);
+            print_ast_p(node->as.conditional.then_expr, depth + 1, prefix);
+            print_ast_p(node->as.conditional.else_expr, depth + 1, prefix);
             return;
 
         case AST_NUMBER_LITERAL:
@@ -514,6 +537,10 @@ static void print_ast_p(ASTNode *node, int depth, const char *prefix) {
                     print_ast_p(*param, depth + 1, "");
                 }
             }
+            if (node->as.func.move_captures) {
+                for (size_t i = 0; i < array_length(node->as.func.move_captures); i++)
+                    print_ast_p(*(ASTNode **)array_get(node->as.func.move_captures, i), depth + 1, "move capture: ");
+            }
             if (node->as.func.ret_type) {
                 print_indent(depth + 1);
                 printf("ReturnType:\n");
@@ -522,6 +549,11 @@ static void print_ast_p(ASTNode *node, int depth, const char *prefix) {
             print_ast_p(node->as.func.body, depth + 1, "");
             return;
 
+        case AST_EXTERN_BLOCK:
+            printf("ExternBlock: %s %s\n", node->as.extern_block.name ? node->as.extern_block.name : "", node->as.extern_block.library);
+            for (size_t i = 0; i < array_length(node->as.extern_block.declarations); i++)
+                print_ast_p(*(ASTNode **)array_get(node->as.extern_block.declarations, i), depth + 1, "");
+            return;
         case AST_EXTERN_DEF:
             printf("ExternDef: %s\n", node->as.extern_def.name);
             print_type_line(node, depth + 1);
@@ -541,11 +573,12 @@ static void print_ast_p(ASTNode *node, int depth, const char *prefix) {
             return;
 
         case AST_PARAM:
-            printf("Param");
+            printf("%sParam", node->as.param.moves ? "Move " : "");
             if (node->as.param.name) printf(" name=%s", node->as.param.name);
             printf("\n");
             print_type_line(node, depth + 1);
             if (node->as.param.type) print_ast_p(node->as.param.type, depth + 1, "");
+            if (node->as.param.default_value) print_ast_p(node->as.param.default_value, depth + 1, "default: ");
             return;
 
         case AST_BLOCK:

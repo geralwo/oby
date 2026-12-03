@@ -3,9 +3,11 @@ if exists("b:current_syntax")
 endif
 
 " 1. Keywords & Control Flow
-syn keyword obyKeyword use type packed enum local extern return
+syn keyword obyKeyword use type struct enum extern return move ref private extends override
 syn keyword obyConditional if else switch case default
 syn keyword obyRepeat while for break continue
+syn keyword obyKeyword self super
+syn keyword obyType ref
 syn keyword obyBoolean true false null
 syn keyword obyOperator and or not
 
@@ -13,6 +15,7 @@ syn keyword obyOperator and or not
 syn keyword obyType int uint int64 uint64 byte float double String object void
 syn keyword obyType vec2i vec3i vec2 vec3
 syn keyword obyType File Terminal Input Time Socket
+syn keyword obyType Regex RegexMatch
 
 " 3. Comments
 syn match obyComment "//.*$" contains=obyTodo
@@ -32,6 +35,10 @@ syn match obyCharacter "'\([^\\']\|\\.\)'" contains=obySpecialChar
 syn region obyInterpolation matchgroup=obyInterpolationDelim start="\${" end="}" contained contains=TOP
 syn region obyString start=+"+ skip=+\\"+ end=+"+ contains=obySpecialChar,obyInterpolation
 
+" Regex starts where an operand is expected; division and // stay separate.
+syn region obyRegexClass start=+\[+ skip=+\\.+ end=+\]+ contained
+syn region obyRegex start=+\%(^\s*\|[=(:,?\[!~]\s*\|\<return\s\+\)\zs/\ze[^/]+ skip=+\\.+ end=+/[ims]*+ oneline contains=obyRegexClass
+
 " 7. Explicit Global Variables ($name)
 syn match obyGlobal "\$[A-Za-z_][A-Za-z0-9_]*"
 
@@ -48,8 +55,11 @@ syn region obyBraces matchgroup=Delimiter start="{" end="}" contains=TOP,obyFiel
 
 " 10. General Arithmetic, Logical & Comparison Operators
 syn match obyOperator "[-+*/%&|^~<>=!]"
+syn match obyOperator "[?]"
+syn match obyOperator "\%(:\)\@<!:\%([:=]\)\@!"
 syn match obyOperator "=="
 syn match obyOperator "!="
+syn match obyOperator "=~"
 syn match obyOperator "<="
 syn match obyOperator ">="
 syn match obyOperator "->"
@@ -79,6 +89,8 @@ hi def link obyFloat               Float
 hi def link obyCharacter           Character
 hi def link obySpecialChar         SpecialChar
 hi def link obyString              String
+hi def link obyRegex               String
+hi def link obyRegexClass          SpecialChar
 hi def link obyInterpolationDelim  Delimiter
 hi def link obyGlobal              Identifier
 
@@ -95,3 +107,5 @@ hi def link obyFieldDecl           Identifier
 hi def link obyStaticMember        Identifier
 
 let b:current_syntax = "oby"
+
+syn match obyOperator ":="

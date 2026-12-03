@@ -1,0 +1,22 @@
+==================
+Reference address expressions
+==================
+
+ref<int> pointer = ref count
+pointer = ref other
+
+---
+
+(source_file
+  (binding
+    (generic_expression
+      (identifier)
+      (type_arguments
+        (identifier)))
+    (identifier)
+    (unary_expression
+      (identifier)))
+  (assignment
+    (identifier)
+    (unary_expression
+      (identifier))))

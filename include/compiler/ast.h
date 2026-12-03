@@ -45,6 +45,7 @@ typedef enum {
     AST_INTERPOLATED_STRING,
     AST_BINARY_EXPR,
     AST_UNARY_EXPR,
+    AST_CONDITIONAL_EXPR,
     AST_NUMBER_LITERAL,   /* NUMBER and FLOAT tokens; `token.kind` says which */
     AST_STRING_LITERAL,
     AST_CHAR_LITERAL,
@@ -61,6 +62,7 @@ typedef enum {
     AST_USE,
     AST_FUNC_LITERAL,
     AST_EXTERN_DEF,
+    AST_EXTERN_BLOCK,
     AST_PARAM,
     AST_BLOCK,
     /* Not a kind: the count. A new kind goes above this line; the checklist
@@ -78,12 +80,25 @@ typedef enum {
     BUILTIN_ARRAY_POP,
     BUILTIN_ARRAY_INSERT,
     BUILTIN_ARRAY_REMOVE,
+    BUILTIN_ARRAY_SWAP,
+    BUILTIN_FREE,
+    BUILTIN_MALLOC_STRING,
+    BUILTIN_REFERENCE,
 } BuiltinId;
 
 /* What sema learned about a node, kept apart from the syntax: a freshly
    parsed tree has every field clear (`ast_validate` checks that), and
    `ast_clone` copies syntax only. */
 typedef struct {
+    Type *access_owner; /* lexical privacy context for editor queries */
+    Symbol *implicit_receiver; /* function literal: lexical receiver for completion */
+    struct ASTNode *reference_compound_source;
+    bool reference_store; /* assignment writes once through a reference */
+    unsigned ownership_kind; /* 0 inline, 1 reference, 2 owned, 3 manual, 4 shared */
+    bool transfers;
+    bool manual_alloc;
+    bool produces_owner;
+    bool policy_constant;
     /* AST_INDEX: a constant index into a packed type, folded at check time. */
     long const_index;
     bool has_const_index;
@@ -101,6 +116,38 @@ typedef struct {
     /* AST_ARRAY_LITERAL: the folded repeat count. */
     size_t count;
     bool count_const;
+    /* AST_PATH / AST_MEMBER_ACCESS: the node is a *bound method value* — a
+       method read from a receiver, which remembers it. Codegen emits a closure
+       over the receiver instead of loading the function value. */
+    bool bound_method;
+    bool super_call; /* call the lexical base implementation directly */
+    bool construction_receiver;
+    Array *method_type_args;
+    bool is_method;  /* function/extern: implicit `self` parameter was injected */
+    /* AST_PARAM: defaults resolve where the signature was declared. */
+    Scope *default_scope;
+    const char *default_file;
+    bool default_checked;
+    bool owned_read; /* a reference read by interpolation or a local alias */
+    bool return_transfer; /* AST_RETURN: transfer the owner if it is scoped */
+    bool borrowed_result; /* AST_RETURN: leave ownership with the lender */
+    bool generic_object_literal;
+    Symbol *free_owner; /* direct checked object::free */
+    bool infer_return_captures; /* directly returned closure can take scoped owners */
+    bool callback_borrows_checked; /* AST_PARAM: verified as borrowed */
+    Symbol *mutated_slots; /* owning root whose fields or elements may change */
+    Symbol *mutated_field; /* known field within the mutated root, if any */
+    Symbol *exclusive_borrow; /* alias through which a checked write takes place */
+    Symbol *extracted_from; /* AST_CALL: the root supplying an extracted element */
+    Symbol *owned_array_field; /* an array reached through an owning instance field */
+    Symbol *receiver_write_field; /* a method may change the elements of this field */
+    bool receiver_writes_slots;
+    Symbol *receiver_result_field; /* a method returns a borrow of one of its elements */
+    Symbol *borrowed_array_field; /* a call returned an element borrow */
+    Symbol *borrowed_receiver; /* binding that keeps a returned element alive */
+    Array *slot_loans; /* StoragePath*: borrowed array slots, or parameter loans on a function */
+    Array *slot_writes; /* StoragePath*: invalidated array slots, or parameter effects on a function */
+    Symbol *move_source; /* explicit move expression whose storage is consumed */
 } SemaInfo;
 
 /* The syntax tree. `docs/grammar.md` is the syntax it encodes; a tree a
@@ -122,6 +169,8 @@ typedef struct ASTNode {
     Symbol *sym;        /* SEMA: the node's resolved symbol (a switch case
                            stores the `::==` member it compares with) */
     SemaInfo sema;      /* SEMA: the rest of what checking learned */
+    bool is_private;   /* SYNTAX: contextual private declaration modifier */
+    bool is_override;  /* SYNTAX: replacement of an inherited method */
     Token token;        /* the anchor token, for diagnostics and tooling */
 
     union {
@@ -129,7 +178,11 @@ typedef struct ASTNode {
         struct { struct ASTNode *left; Token op; struct ASTNode *right; } binary;
         /* `op operand` (`-x`, `~x`, `not x`); the operand is required. */
         struct { Token op; struct ASTNode *operand; } unary;
-        /* `callee(args...)`; both required. A recognized intrinsic is in
+        /* `condition ? then_expr : else_expr`; all three are required. */
+        struct { struct ASTNode *cond; struct ASTNode *then_expr; struct ASTNode *else_expr; } conditional;
+        /* `callee(args...)`; both required. TOKEN_REGEX / TOKEN_REGEX_MATCH
+           mark prelude-call sugar whose token preserves source spelling.
+           A recognized intrinsic is in
            `node->sema.builtin`. */
         struct { struct ASTNode *callee; Array *args; } call;
         /* `target[index]`; both required. A folded constant index is in
@@ -138,8 +191,8 @@ typedef struct ASTNode {
             struct ASTNode *target;
             struct ASTNode *index;
         } index;
-        /* `target = value`; both required. */
-        struct { struct ASTNode *target; struct ASTNode *value; } assign;
+        /* `target := value` declares; `target = value` updates. Both children required. */
+        struct { struct ASTNode *target; struct ASTNode *value; bool is_declaration; } assign;
         /* `target op= value`; both required, `op` an assignment operator. */
         struct { struct ASTNode *target; Token op; struct ASTNode *value; } compound;
         /* `name = type { members }` — target (the type name) and the member
@@ -148,16 +201,18 @@ typedef struct ASTNode {
         struct {
             struct ASTNode *target;
             struct ASTNode *body;
+            struct ASTNode *super_type; /* optional nominal base */
             Array *type_params;   /* char* names, or NULL */
         } type_def;
-        /* `name = packed BASE[N] { aliases }` — target and element (the `BASE`
+        /* `name = struct BASE[N] { aliases }` — target and element (the `BASE`
            lifted out of `BASE[N]`) are required, `count` is N; the alias body
            is an optional table literal. */
         struct {
             struct ASTNode *target;
             struct ASTNode *element;
             size_t count;
-            struct ASTNode *body;     /* optional member aliases, or NULL */
+            Array *fields; /* mixed inline struct: AST_PARAM declarations, else NULL */
+            struct ASTNode *body;     /* optional aliases/statics; mixed fields may have statics too */
         } packed_def;
         /* `name = enum { constant = value, ... }`; target and items required. */
         struct { struct ASTNode *target; Array *items; } enum_def;
@@ -166,10 +221,13 @@ typedef struct ASTNode {
         struct { struct ASTNode *element; size_t length; bool has_length; } array_type;
         /* `(T, U) -> R`; params (possibly empty) and the return type are
            required. A grouped type `(T)` is not a function type. */
-        struct { Array *params; struct ASTNode *ret; } func_type;
-        /* `[local] [Type] name = value`; name and value are required, `type`
-           is NULL when the declaration infers it. */
-        struct { struct ASTNode *type; const char *name; struct ASTNode *value; bool is_local; } bind;
+        struct { Array *params; Array *param_moves; struct ASTNode *ret; } func_type;
+        /* `Type name = value`; name, type and value are required. */
+        struct {
+            struct ASTNode *type;
+            const char *name;
+            struct ASTNode *value;
+        } bind;
         /* `name = <function type>` (or `name<T> = ...` for a generic one) names
            a function type (`plans/done/function_type_aliases.md`); the keyword
            form `type name = <type>` (`plans/general_type_aliases.md`) names
@@ -182,7 +240,7 @@ typedef struct ASTNode {
         /* One table member: `[target.]member = value` — member and value are
            required; `target` is NULL only for the enclosing type's static form
            (`::member = value`), which `is_static` marks. */
-        struct { struct ASTNode *target; const char *member; Token member_tok; struct ASTNode *value; bool is_static; } member_assign;
+        struct { struct ASTNode *target; const char *member; Token member_tok; struct ASTNode *value; struct ASTNode *declared_type; bool is_static; bool is_declaration; } member_assign;
         /* `object.member` / `object::member`; both required. */
         struct { struct ASTNode *object; const char *member; Token member_tok; bool is_static; } member_access;
         /* A `{ ... }` literal; each field is a member form (AST_ASSIGN,
@@ -247,6 +305,7 @@ typedef struct ASTNode {
            `node->sema`. */
         struct {
             Array *params;
+            Array *move_captures; /* AST_PATH*: explicit construction-time captures */
             struct ASTNode *ret_type;
             struct ASTNode *body;
             /* Generic functions (`plans/done/generics.md` Phase 7): the declaration
@@ -257,10 +316,12 @@ typedef struct ASTNode {
         /* `extern name(params) [-> ret]`; name and params are required, the
            return type is NULL when omitted. The bound native is in
            `node->sema.native_id`. */
-        struct { const char *name; Array *params; struct ASTNode *ret_type; } extern_def;
-        /* One parameter, `[typeRef] name`; a receiver-type-only parameter
+        struct { const char *name; Array *params; struct ASTNode *ret_type;
+                 const char *library; } extern_def;
+        struct { const char *name; const char *library; Array *declarations; } extern_block;
+        /* One parameter, `[typeRef] name [= expr]`; a receiver-type-only parameter
            (`(int)`) has no name, a bare `(x)` no type — never neither. */
-        struct { struct ASTNode *type; const char *name; } param;
+        struct { struct ASTNode *type; const char *name; struct ASTNode *default_value; bool moves; } param;
         /* `{ statements }`. */
         struct { Array *stmts; } block;
     } as;
@@ -290,6 +351,8 @@ size_t ast_validate_quiet(const ASTNode *node);
    through. `src/lsp/query.c`'s `scan` walks the same shape in its own
    switch; keep the two in step. */
 void ast_for_each_child(ASTNode *node, void *ctx, void (*visit)(ASTNode *, void *));
+ASTNode *ast_table_field_value(ASTNode *table, const Symbol *field);
+bool ast_table_fields_independent(ASTNode *table);
 
 /* A deep copy of `node` (children included) in `arena`. Sema's annotations are
    not carried over — `type`/`sym`, a path's `syms`, a function literal's

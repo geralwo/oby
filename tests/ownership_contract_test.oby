@@ -1,0 +1,41 @@
+Token := type { text := "" }
+type Factory = () -> Token
+
+make := () -> Token {
+    return { text = "token ${42}" }
+}
+
+Bucket := type {
+    Token[] slots = [{ text = "slot ${1}" }]
+}
+
+make_bucket := () -> Bucket { return {} }
+
+exercise := (Factory factory) {
+    bucket := make_bucket()
+    assert(bucket.slots[0].text.length == 6)
+    item := factory()
+    Token[] values = []
+    values.push(item)
+    view := values[0]
+    assert(view.text.length == 8)
+    values.insert(0, factory())
+    values[0] = factory()
+    taken := values.pop()
+    moved := taken
+    assert(moved.text == "token 42")
+    assert(values.pop().text == "token 42")
+    assert(values.length == 0)
+    factory()
+}
+
+read_length := (String value) -> int { return value.length }
+cached := "cache ${42}"
+assert(read_length(cached) == 8)
+view := cached
+assert(view.length == 8)
+cached = "cache ${7}"
+assert(read_length(cached) == 7)
+
+exercise(make)
+print("ownership contracts ok\n")

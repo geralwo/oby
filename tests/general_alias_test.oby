@@ -2,25 +2,25 @@
 // and a packed definition under the keyword. Self-check: `1 / cond` is a
 // runtime error when a condition is false.
 
-check = (int cond) {
+check := (int cond) {
 	print(int::to_str(1 / cond))
 }
 
 type Numbers = int[]
 type CB = (int, int) -> int
-type Word = packed int[2]
+type Word = struct int[2]
 type Grid<T> = List<T[]>
 type Alias = Numbers
 
 // A function alias under the keyword, as a binding and a parameter.
-add = (int a, int b) -> int { return a + b }
+add := (int a, int b) -> int { return a + b }
 CB cb = add
-apply = (CB fn, int x) -> int { return fn(x, x) }
+apply := (CB fn, int x) -> int { return fn(x, x) }
 check(apply(add, 21) == 42)
 
 // An array alias, in a binding and a return type.
 Numbers ns = [1, 2, 3]
-first_two = () -> Numbers { return [4, 5] }
+first_two := () -> Numbers { return [4, 5] }
 check(ns.length == 3)
 check(first_two().length == 2)
 

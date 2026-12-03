@@ -1,0 +1,3 @@
+text := "abc"
+pointer := ref<byte>(text.buffer[0])
+pointer = 'x'

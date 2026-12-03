@@ -1,0 +1,63 @@
+// Generated from fixture.h; raw handles require explicit release.
+FixturePoint := struct {
+    int id
+    double weight
+}
+
+FixtureStats := struct {
+    int live
+    int created
+    int destroyed
+    int strings_created
+    int strings_freed
+    int wrong_thread
+}
+
+FixtureNested := struct {
+    FixturePoint point
+    uint64 marker
+}
+
+fixture_session_create := extern fixture_session_create() -> ref<void>
+
+fixture_session_destroy := extern fixture_session_destroy(ref<void> session)
+
+fixture_sessions_alive := extern fixture_sessions_alive() -> int
+
+fixture_shift := extern fixture_shift(FixturePoint point, int delta) -> FixturePoint
+
+fixture_widget_create := extern fixture_widget_create(ref<void> session, int value) -> ref<void>
+
+fixture_widget_value := extern fixture_widget_value(ref<void> widget) -> int
+
+fixture_widget_destroy := extern fixture_widget_destroy(ref<void> widget)
+
+make_label := extern fixture_label(ref<void> session, String prefix, int value) -> String
+
+fixture_label_release := extern fixture_label_release(ref<void> session, ref<byte> text)
+
+sum_bytes := extern fixture_sum(byte[] data) -> int64
+
+invert_bytes := extern fixture_invert(byte[] data)
+
+fixture_stats := extern fixture_stats(ref<void> session) -> FixtureStats
+
+fixture_failure := extern fixture_failure(ref<void> session) -> String
+
+fixture_nested := extern fixture_nested(FixtureNested value, double delta, uint64 marker) -> FixtureNested
+
+fixture_mix := extern fixture_mix(int a, double b, uint64 c, float d, byte e) -> int64
+
+fixture_store := extern fixture_store(ref<int> value, int delta)
+
+fixture_rebind := extern fixture_rebind(ref<ref<int>> slot, ref<int> value)
+
+fixture_small := extern fixture_small(byte value) -> byte
+
+fixture_float := extern fixture_float(float value) -> float
+
+fixture_null_string := extern fixture_null_string() -> String
+
+fixture_text := extern fixture_text(String value) -> String
+
+fixture_text_release := extern fixture_text_release(ref<byte> value)

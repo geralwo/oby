@@ -1,0 +1,97 @@
+// A nominal type declared in a type's namespace: `Type::Name = type { ... }`.
+// The type is a static member of its owner (`plans/qualified_type_declarations.md`),
+// at any depth. Members, methods, statics and constructors work like a
+// top-level type's, and the simple name is not reachable at the top level.
+
+Outer := type {}
+
+Outer::Box := type {
+	items := List<String>()
+
+	::VERSION := 2
+
+	::new := () -> Box { return {} }
+
+	// A static: `Box::new` and the return type `Box` name the member type from
+	// inside its own body.
+	::with_one := (String s) -> Box {
+		b := Box::new()
+		b.push(s)
+		return b
+	}
+
+	push := (String s) { self.items.push(s.slice(0, s.length)) }
+
+	// `Box.items` is the receiver by its type's name.
+	draw := () -> void {
+		len := self.items.length()
+		for (i := 0; i < len; i += 1) {
+			print("${self.items.at(i)} ")
+		}
+	}
+
+	// The owner's simple name as an ordinary parameter type.
+	add_all := (Box other) -> int {
+		before := self.items.length()
+		for (i := 0; i < other.items.length(); i += 1) {
+			self.push(other.items.at(i))
+		}
+		return self.items.length() - before
+	}
+
+	// A fresh instance, through the constructor call.
+	fresh := () -> Box {
+		return Box()
+	}
+}
+
+b := Outer::Box()
+b.push("a")
+b.push("b")
+b.draw()
+print("\n")
+
+c := Outer::Box::with_one("c")
+print(int::to_str(b.add_all(c)))
+print(" ")
+b.draw()
+print("\n")
+
+print(int::to_str(Outer::Box::VERSION))
+print("\n")
+
+// Type position, and a member read from outside.
+Outer::Box d = {}
+d.push("d")
+d.draw()
+print("\n")
+
+e := b.fresh()
+e.push("e")
+print(int::to_str(e.items.length()))
+print("\n")
+
+// Depth is arbitrary.
+D1 := type {}
+D1::D2 := type {}
+D1::D2::Leaf := type {
+	n := 0
+	::new := () -> Leaf { return {} }
+	bump := () { self.n += 1 }
+}
+l := D1::D2::Leaf()
+l.bump()
+l.bump()
+print(int::to_str(l.n))
+print("\n")
+
+// A packed member type: aliases index the member type by its full name.
+D1::D2::Pair := struct int[2] {
+	x := D1::D2::Pair[0]
+	y := D1::D2::Pair[1]
+}
+p := D1::D2::Pair()
+p.x = 7
+p.y = p.x + 1
+print("${p.x} ${p.y}")
+print("\n")

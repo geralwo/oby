@@ -2,10 +2,10 @@
 // the shorter list `Name<int>`, and `Name<(int) -> >` kept a function type
 // with no return type (slice 6, issue 17).
 // error: expected a type argument
-a = Box<int, >()
+a := Box<int, >()
 // error: expected a return type after '->'
-b = Box<(int) -> >()
+b := Box<(int) -> >()
 // `Box<,>` never closes as a list, so the guess rewinds and the `<` reads as
 // a comparison; the stray `,` is what the parser then reports.
 // error: unexpected ','
-c = Box<,>()
+c := Box<,>()

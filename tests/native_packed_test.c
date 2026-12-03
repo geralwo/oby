@@ -11,7 +11,7 @@
 #include <string.h>
 
 #include "compiler/frontend.h"
-#include "compiler/codegen.h"
+#include "backend/bytecode.h"
 #include "native/native.h"
 #include "vm/vm.h"
 
@@ -35,12 +35,12 @@ static void nat_make3(void *args, void *result) {
 }
 
 static const char *kScript =
-    "sum3 = extern test_sum3(vec3i v) -> int\n"
-    "make3 = extern test_make3(int a, int b, int c) -> vec3i\n"
-    "v = vec3i(1, 2, 3)\n"
-    "print(int::to_str(sum3(v)))\n"
-    "w = make3(4, 5, 6)\n"
-    "print(int::to_str(w.x * 100 + w.y * 10 + w.z))\n";
+    "sum3 := extern test_sum3(vec3i v) -> int\n"
+        "make3 := extern test_make3(int a, int b, int c) -> vec3i\n"
+        "v := vec3i(1, 2, 3)\n"
+        "print(int::to_str(sum3(v)))\n"
+        "w := make3(4, 5, 6)\n"
+        "print(int::to_str(w.x * 100 + w.y * 10 + w.z))\n";
 
 int main(void) {
     native_init();
@@ -52,23 +52,24 @@ int main(void) {
 
     Frontend fe;
     frontend_init(&fe);
+    fe.natives = native_catalog();
     if (!frontend_run(&fe, "native_packed.oby", strdup(kScript))) {
         diag_summary(&fe.diag);
         frontend_free(&fe);
         return 1;
     }
-    CompiledProgram *prog = codegen_run(&fe.sema, &fe.arena);
+    BytecodeProgram *prog = bytecode_generate(&fe.sema, &fe.arena);
     VM vm;
-    vm_init(&vm, prog->global_size);
+    vm_init(&vm, prog->global_size, native_host());
     int status = vm_run(&vm, prog->main);
     vm_free(&vm);
-    compiled_program_free(prog);
+    bytecode_program_free(prog);
     frontend_free(&fe);
 
     if (status != 0) {
         printf("FAIL: the script did not run\n");
         return 1;
     }
-    printf("packed native ok\n");
+    printf("struct native ok\n");
     return 0;
 }

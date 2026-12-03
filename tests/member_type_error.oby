@@ -1,11 +1,11 @@
 // Table-member diagnostics: the member forms the parser rejects.
 
 // A member needs an initializer: `Type name = value`, never `Type name`.
-Alpha = type {
+Alpha := type {
 	String s
 }
 
 // A field that is not a member form at all.
-Delta = type {
+Delta := type {
 	x
 }

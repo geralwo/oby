@@ -31,11 +31,7 @@ int     array_reserve(Array *arr, size_t new_capacity);
 int     array_shrink_to_fit(Array *arr);
 
 /* Set the logical length (`new_length` must be <= capacity). */
-static inline void array_set_length(Array *arr, size_t new_length) {
-    assert(arr != NULL);
-    assert(new_length <= arr->capacity);
-    arr->length = new_length;
-}
+void    array_set_length(Array *arr, size_t new_length);
 
 /* Element access */
 void   *array_get(const Array *arr, size_t index);

@@ -1,0 +1,3 @@
+// Member type names do not leak into file scope.
+Owner := type { Kind := enum { A } }
+Kind outside = Owner::Kind::A

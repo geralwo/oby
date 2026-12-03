@@ -1,0 +1,2 @@
+Fixture := extern "C" "libfixture.so" { close() }
+Fixture := extern "C" "another.so" { other() }

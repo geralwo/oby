@@ -1,0 +1,14 @@
+src/core/array.c
+src/core/string.c
+src/core/object.c
+src/core/drop.c
+src/core/closure.c
+src/core/arena.c
+src/interface/native.c
+src/bytecode/function.c
+src/bytecode/image.c
+src/bytecode/program.c
+src/bytecode/opcode_names.c
+src/vm/vm.c
+src/vm/image_run.c
+src/bytecode/validate.c

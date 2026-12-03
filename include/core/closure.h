@@ -5,7 +5,7 @@
 #include <stdint.h>
 #include "core/object.h"
 
-typedef struct Function Function;  /* vm/function.h */
+typedef struct Function Function;  /* bytecode/function.h */
 
 /* A closure: a compiled function plus its captured state. The captured bytes
    are laid out using the function's `up_off`/`up_size` tables, so a function's

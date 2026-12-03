@@ -1,0 +1,108 @@
+use "lib/private_member_lib.oby"
+// A static owns the singleton; calls borrow the same allocation.
+singleton := type {
+    private singleton ::instance = null
+    private value := 0
+    ::new := () -> ref<singleton> {
+        if singleton::instance == null { singleton::instance = {} }
+        return singleton::instance
+    }
+    increment := (int i) { self.value += i }
+    get := () -> int { return self.value }
+    private helper := () -> int { return self.value + 1 }
+    callback := () -> () -> int { return self.helper }
+    private Kind := enum { ZERO = 0 }
+    kind := () -> int { return int(Kind::ZERO) }
+}
+private singleton.extra := () -> int { return self.value + 2 }
+singleton.read_extra := () -> int { return self.extra() }
+s := singleton()
+s.increment(12)
+t := singleton()
+t.increment(5)
+assert(s.get() == 17 and t.get() == 17)
+assert(s.callback()() == 18)
+assert(s.read_extra() == 19)
+assert(s.kind() == 0)
+
+Box := type<T> {
+    private T value = T()
+    T ::count = T()
+    set := (T value) { self.value = value }
+    get := () -> T { return self.value }
+}
+Box<int> box = {}
+box.set(9)
+assert(box.get() == 9)
+assert(Box<int>::count == 0)
+
+PrivatePair := struct {
+    private int x
+    int y
+    private int ::number = 6
+    ::answer := () -> int { return PrivatePair::number }
+}
+PrivatePair::make := (int x) -> PrivatePair { return [x, 0] }
+PrivatePair.get := () -> int { return self.x }
+p := PrivatePair::make(7)
+assert(p.get() == 7)
+assert(PrivatePair::answer() == 6)
+
+Secret := type {
+    private ::new := () -> Secret { return {} }
+    ::make := () -> Secret { return Secret() }
+}
+secret := Secret::make()
+// Contextual keyword remains usable as a value and function name.
+private := (int x) -> int { return x + 1 }
+assert(private(4) == 5)
+Funcs := type {
+    private (int) -> int cb = (int x) -> int { return x + 1 }
+    private (int) -> int ::static_cb = (int x) -> int { return x + 2 }
+    run := (int x) -> int { return self.cb(x) + Funcs::static_cb(x) }
+}
+Funcs funcs = {}
+assert(funcs.run(3) == 9)
+
+PrivateVec := struct int[2] {
+    private x := PrivateVec[0]
+    y := PrivateVec[1]
+    private int ::number = 42
+    ::answer := () -> int { return PrivateVec::number }
+}
+assert(PrivateVec::answer() == 42)
+vec := PrivateVec()
+assert(vec.y == 0)
+ImportedVault imported = {}
+assert(imported.get() == 23)
+
+Defaults := type {
+    private Kind := enum { ONE = 1 }
+    read := (Kind value = Kind::ONE) -> int { return int(value) }
+}
+Defaults defaults = {}
+assert(defaults.read() == 1)
+
+Peers := type<T> {
+    private T value = T()
+    read := <U>(U other) -> float { return other.value }
+}
+Peers<int> ints = {}
+Peers<float> floats = {}
+assert(ints.read(floats) == 0.0f)
+
+Overloads := type {
+    private ::pick := (int x) -> int { return x }
+    ::pick := (float x) -> int { return 7 }
+}
+assert(Overloads::pick(1.5f) == 7)
+TypedOps := type {
+    value := 1
+    private (TypedOps, TypedOps) -> int ::+ = (TypedOps a, TypedOps b) -> int {
+        return a.value + b.value
+    }
+    private ref<TypedOps> ::borrow = null
+    ::sum := () -> int { TypedOps v = {}; return v + v }
+}
+assert(TypedOps::sum() == 2)
+print("private members ok\n")

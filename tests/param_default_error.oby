@@ -1,0 +1,23 @@
+bad_order := (int a = 1, int b) {}
+bad_type := (int a = "wrong") {}
+bad_fit := (byte a = 256) {}
+computed := (int a = 1 + 2) {}
+aggregate := (int[] a = [1, 2]) {}
+earlier := (int a, int b = a) {}
+runtime_value := 2
+not_constant := (int a = $runtime_value) {}
+required := (int a, int b = 2) {}
+required()
+required(1, 2, 3)
+alias := required
+alias(1)
+callback := ((int, int) -> void f) { f(1) }
+callback(required)
+Counter := type { bump := (int n = 1) {} }
+Counter c = {}
+bound := c.bump
+bound()
+generic := <T>(T x = 0) -> T { return x }
+generic() // defaults do not infer T
+generic<String>() // default is invalid after specialization
+generic<int>(1, 2)

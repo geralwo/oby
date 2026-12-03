@@ -27,6 +27,13 @@ repository = "https://github.com/geralwo/oby"
 path = "editors/tree-sitter-oby"
 rev = "2f2fbe783407e5b70a4d742e718e5936d62e83e7"
 
+# The server's name (`oby`) is what `lsp.oby.binary` in settings.json names.
+# `language`/`languages` must match the language's own `name` in
+# `languages/oby/config.toml` — Zed attaches a server to a language by name, and
+# a mismatch is silent: the language loads and colours, the server never starts.
+# Both spellings are given because the schema carries both (`languages` is the
+# current one; `language` is what older Zed reads).
 [language_servers.oby]
 name = "oby"
-language = "Oby"
+language = "oby"
+languages = ["oby"]

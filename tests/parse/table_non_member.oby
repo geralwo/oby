@@ -1,9 +1,10 @@
-// A table body holds member forms only — `name = value`, `Type name = value`
-// or `::name = value`. A bare expression used to be passed on for sema to
-// complain about; it is a parse mistake (slice 6, found by the fuzzer).
-// error: expected 'name = value' or 'Type name = value' in a table member
-T = type { x }
-// error: expected 'name = value' or 'Type name = value' in a table member
-S = { String }
-// error: expected 'name = value' or 'Type name = value' in a table member
-U = type { x % y }
+// A table body holds member forms only — `name = value`, `Type name = value`,
+// `::name = value` or the initializer `member.member = value`. A bare
+// expression used to be passed on for sema to complain about; it is a parse
+// mistake (slice 6, found by the fuzzer).
+// error: expected 'name = value', 'Type name = value', '::name = value' or 'member.member = value' in a table member
+T := type { x }
+// error: expected 'name = value', 'Type name = value', '::name = value' or 'member.member = value' in a table member
+S := { String }
+// error: expected 'name = value', 'Type name = value', '::name = value' or 'member.member = value' in a table member
+U := type { x % y }

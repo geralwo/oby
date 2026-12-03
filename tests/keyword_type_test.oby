@@ -1,0 +1,56 @@
+check := (int ok) { if not ok { panic("type-first declaration failed") } }
+use "lib/keyword_type_lib.oby"
+
+type Counter = {
+    private value := 0
+    ::new := () -> Counter { return {} }
+    get := () -> int { return self.value }
+    add := (int n) { self.value += n }
+    private int ::base = 10
+    ::initial := () -> int { return Counter::base }
+}
+Counter.inc := () { self.add(1) }
+counter := Counter()
+counter.add(4)
+counter.inc()
+check(counter.get() == 5 and Counter::initial() == 10)
+type CounterAlias = Counter
+CounterAlias other = {}
+other.add(2)
+check(other.get() == 2 and counter.get() == 5)
+
+type Box<T> = {
+    T[] items = []
+    ::new := () -> Box { return {} }
+}
+ints := Box<int>()
+ints.items.push(42)
+strings := Box<String>()
+strings.items.push("owned ${42}")
+check(ints.items[0] == 42 and strings.items[0] == "owned 42")
+
+type Outer = {}
+Outer::Inner := type {
+    value := 7
+    ::new := () -> Inner { return {} }
+}
+inner := Outer::Inner()
+check(inner.value == 7)
+
+// Original declarations and aliases continue to compose with the new form.
+Legacy := type { value := 11 }
+type Holder = { Legacy legacy = {} }
+Holder holder = {}
+check(holder.legacy.value == 11)
+ImportedKeyword imported = {}
+check(imported.value == 23)
+type Bytes = byte[]
+Bytes bytes = [byte(65)]
+check(bytes[0] == 'A')
+// `type` remains contextual, including inside the new form's body.
+type Names = { type := 3 }
+Names names = {}
+check(names.type == 3)
+type := 5
+check(type == 5)
+print("keyword type ok\n")

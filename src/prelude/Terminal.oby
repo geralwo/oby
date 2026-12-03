@@ -1,24 +1,34 @@
 // Terminal modes, size, colours, and output. The standard descriptors live on
 // `io` (`io::stdout`, `io::stdin`, `io::stderr`).
-Terminal = type {}
+Terminal := type {}
 
 // Modes. `raw_mode` delivers keys immediately and without echo (see `Input`);
 // `mouse_mode` turns SGR mouse reporting on. `restore` undoes all modes and
 // also runs at exit, so a crashed frame cannot leave the terminal broken.
-Terminal::raw_mode = extern term_raw_mode(int on) -> void
-Terminal::mouse_mode = extern term_mouse_mode(int on) -> void
-Terminal::restore = extern term_restore() -> void
+Terminal::raw_mode := extern term_raw_mode(int on) -> void
+Terminal::mouse_mode := extern term_mouse_mode(int on) -> void
+Terminal::restore := extern term_restore() -> void
+
+// The **alternate screen buffer** — what vim and less use. A full-screen game
+// draws on its own screen and the shell's scrollback and prompt come back
+// untouched when it leaves. `restore` leaves it too, so a crash cannot strand
+// the user there.
+Terminal::alt_screen := extern term_alt_screen(int on) -> void
+
+// Line wrap off. A redraw that writes the bottom-right cell would otherwise
+// scroll the screen by a line, shifting the whole frame.
+Terminal::no_wrap := extern term_no_wrap(int on) -> void
 
 // Size in cells; 0 when stdout is not a terminal (for example piped to a file).
-Terminal::get_width = extern term_width() -> int
-Terminal::get_height = extern term_height() -> int
+Terminal::get_width := extern term_width() -> int
+Terminal::get_height := extern term_height() -> int
 
 // Cursor positioning and colours are natives: a game redraws cells every frame,
 // and building an interpolated string per cell would allocate per cell.
-Terminal::move_to = extern term_move_to(int x, int y) -> void
-Terminal::set_color = extern term_set_color(int fg, int bg) -> void
+Terminal::move_to := extern term_move_to(int x, int y) -> void
+Terminal::set_color := extern term_set_color(int fg, int bg) -> void
 
-Terminal::Color = enum {
+Terminal::Color := enum {
 	DEFAULT = -1
 	BLACK
 	RED
@@ -45,22 +55,22 @@ Terminal::Color = enum {
 // buffer first, so order is kept when the two are mixed.
 // An alias for `io::print`, like `Terminal::flush` is for `io::flush`; it is
 // what the escape helpers below write through.
-Terminal::print = extern io_print(String s) -> void
+Terminal::print := extern io_print(String s) -> void
 
 // An alias for `io::flush`: the buffer belongs to io, so that is the name to
 // use. Kept because `Terminal::flush` reads naturally next to the other
 // terminal calls.
-Terminal::flush = () { io::flush() }
+Terminal::flush := () { io::flush() }
 
-Terminal::hide_cursor = () {
+Terminal::hide_cursor := () {
 	Terminal::print("\e[?25l")
 }
 
-Terminal::show_cursor = () {
+Terminal::show_cursor := () {
 	Terminal::print("\e[?25h")
 }
 
-Terminal::fg_code = (Terminal::Color c) -> int {
+Terminal::fg_code := (Terminal::Color c) -> int {
 	if c == Terminal::Color::DEFAULT {
 		return 39
 	}
@@ -70,7 +80,7 @@ Terminal::fg_code = (Terminal::Color c) -> int {
 	return 30 + c
 }
 
-Terminal::bg_code = (Terminal::Color c) -> int {
+Terminal::bg_code := (Terminal::Color c) -> int {
 	if c == Terminal::Color::DEFAULT {
 		return 49
 	}
@@ -80,19 +90,73 @@ Terminal::bg_code = (Terminal::Color c) -> int {
 	return 40 + c
 }
 
-Terminal::printc = (String s, Terminal::Color fg, Terminal::Color bg) {
-	local fgc = Terminal::fg_code(fg)
-	local bgc = Terminal::bg_code(bg)
+Terminal::printc := (String s, Terminal::Color fg, Terminal::Color bg) {
+	fgc := Terminal::fg_code(fg)
+	bgc := Terminal::bg_code(bg)
 	Terminal::set_color(fgc, bgc)
 	Terminal::print(s)
 	Terminal::print("\e[0m")
 }
 
-Terminal::print_at = (int x, int y, String s) {
+Terminal::print_at := (int x, int y, String s) {
 	Terminal::move_to(x, y)
 	Terminal::print(s)
 }
 
-Terminal::clear = () {
+Terminal::clear := () {
 	Terminal::print("\e[2J\e[H")
+}
+
+
+Terminal::SelectBox := type {
+	::new := () -> Terminal::SelectBox { return {} }
+	items := List<String>()
+	gap := vec2i()
+	highlight_color_fg := Terminal::Color::BLACK
+	highlight_color_bg := Terminal::Color::WHITE
+	position := vec2i()
+	current_idx := 0
+	add_entry := (String s) -> void {
+		self.items.push(s.slice(0, s.length))
+	}
+	draw := () -> void {
+		len := self.items.length()
+		for(i := 0; i < len;i+=1)
+		{
+			if(i == self.current_idx) {
+				Terminal::move_to(self.position.x,self.position.y + i)
+				Terminal::printc(self.items.at(i),self.highlight_color_fg,self.highlight_color_bg)
+			}
+			else {
+				Terminal::move_to(self.position.x,self.position.y + i)
+				Terminal::printc(self.items.at(i),Terminal::Color::DEFAULT,Terminal::Color::DEFAULT)
+			}
+		}
+	}
+	active := () -> int {
+		Terminal::raw_mode(1)
+		Terminal::hide_cursor()
+		while 1 {
+			Input::poll()
+			if Input::is_key_pressed(Input::Key::W) or Input::is_key_pressed(Input::Key::UP)
+			{
+				if self.current_idx > 0 {
+					self.current_idx -= 1
+				}
+			}
+			if Input::is_key_pressed(Input::Key::S) or Input::is_key_pressed(Input::Key::DOWN)
+			{
+				if self.current_idx < self.items.length() - 1 {
+					self.current_idx += 1
+				}
+			}
+			if Input::is_key_pressed(Input::Key::ENTER)
+			{ break }
+			self.draw()
+		}
+		Terminal::restore()
+		return self.current_idx
+	}
+
+
 }

@@ -1,0 +1,2 @@
+type Base = { run := () -> int { return 1 } }
+type Child extends Base = { run := () -> int { return 2 } }

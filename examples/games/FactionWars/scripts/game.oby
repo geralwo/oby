@@ -1,0 +1,73 @@
+use "../vendor/raylib/raylib.oby"
+GameObject := type {
+	::new := () -> GameObject { return {} }
+	pos := Raylib::Vector2()
+	color := Raylib::Color(123,123,123,255)
+	update := (float dt) -> void {}
+}
+
+Drawable := type {
+	Raylib::Color color = Raylib::Color()
+	Raylib::Rectangle rect = Raylib::Rectangle()
+	::new := () -> Drawable {
+		return {}
+	}
+	::new := (Raylib::Color c, Raylib::Rectangle r) -> Drawable {
+		d := Drawable()
+		RenderServer::register(ref d)
+		d.color = c
+		d.rect = r
+		return d
+	}
+}
+
+RenderServer := type {
+	private RenderServer ::instance = null
+	objects := List<ref<Drawable>>()
+	::register := (ref<Drawable> d) -> void {
+		RenderServer::instance.objects.push(d)
+	}
+	::new := () -> ref<RenderServer> {
+		if RenderServer::instance == null {
+			RenderServer::instance = {}
+		}
+
+		return RenderServer::instance
+	}
+	::render := () -> void {
+		Raylib::BeginDrawing()
+		Raylib::ClearBackground(Raylib::Color())
+		RenderServer::instance.objects.foreach((ref<Drawable> d) {
+			Raylib::DrawRectangle(int(d.rect.x),int(d.rect.y),int(d.rect.width),int(d.rect.height),d.color)
+		})
+		Raylib::EndDrawing()
+	}
+
+}
+
+
+
+
+Game := type {
+	::new := () -> Game {
+ 		Raylib::InitWindow(640,480,"Faction Wars".to_cstr())
+   		RenderServer()
+		return {}
+	}
+	game_objects := List<ref<GameObject>>()
+	quit := 0
+
+	run := () {
+		loop()
+	}
+
+	loop := () {
+		while not Raylib::WindowShouldClose()
+		{
+			game_objects.foreach((ref<GameObject> o) {
+				o.update(Raylib::GetFrameTime())
+			})
+			RenderServer::render()
+		}
+	}
+}

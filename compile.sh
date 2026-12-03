@@ -8,7 +8,17 @@ shopt -s nullglob
 
 PRELUDE_DIR="src/prelude"
 
-CFLAGS="-std=c11 -Wall -Wextra -Werror -pedantic -Iinclude -Ivendor -O2 -fwrapv -pthread -DOBY_PRELUDE_DIR=\"$PRELUDE_DIR\""
+# Link the foreign-call engine into both executables; consumers need no libffi DLL.
+# Override LIBFFI_CFLAGS/LIBFFI_LIBS for cross builds and custom installations.
+LIBFFI_CFLAGS="${LIBFFI_CFLAGS:-$(pkg-config --cflags libffi)}"
+LIBFFI_LIBS="${LIBFFI_LIBS:-$(gcc -print-file-name=libffi.a)}"
+if [ ! -f "$LIBFFI_LIBS" ] && [ "${LIBFFI_LIBS#-}" = "$LIBFFI_LIBS" ]; then
+    echo "error: static libffi not found: $LIBFFI_LIBS (install libffi-dev or set LIBFFI_LIBS)" >&2
+    exit 1
+fi
+LDFLAGS="$LIBFFI_LIBS -ldl"
+
+CFLAGS="$LIBFFI_CFLAGS -std=c17 -Wall -Wextra -Werror -pedantic -Iinclude -Ivendor -O2 -fwrapv -pthread -DOBY_PRELUDE_DIR=\"$PRELUDE_DIR\""
 
 BINARY_NAME="oby"
 BUILD_DIR="build"
@@ -19,6 +29,9 @@ BINARY_ARGS=""
 EMBED_GEN="tools/embed_gen.c"
 EMBED_SRC="$BUILD_DIR/prelude_embed.c"
 EMBED_OBJ="$OBJ_DIR/prelude_embed.o"
+RUNNER_EMBED_SRC="$BUILD_DIR/runner_embed.c"
+RUNNER_EMBED_OBJ="$OBJ_DIR/runner_embed.o"
+RUNNER_EMBED_GEN="tools/runner_embed_gen.c"
 
 # How many compile/test jobs run at once. Override with JOBS=n.
 JOBS="${JOBS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}"
@@ -42,6 +55,8 @@ function _obj_for()
 {
 	if [ "$1" = "$EMBED_SRC" ]; then
 		echo "$EMBED_OBJ"
+    elif [ "$1" = "$RUNNER_EMBED_SRC" ]; then
+        echo "$RUNNER_EMBED_OBJ"
 	else
 		echo "$OBJ_DIR/${1%.c}.o"
 	fi
@@ -209,6 +224,48 @@ function _build_embed()
 	done
 }
 
+# Link the runtime-only distribution from an explicit, independently buildable list.
+function _build_runner()
+{
+    local -a sources=() objects=()
+    local source
+    local previous_rebuilt="$REBUILT"
+    REBUILT=0
+    while IFS= read -r source; do
+        if [ -n "$source" ]; then sources+=("$source"); fi
+    done < .runtime-sources
+    _build_objects "${sources[@]}"
+    for source in "${sources[@]}"; do objects+=("$(_obj_for "$source")"); done
+    if [ "$REBUILT" = "0" ] && [ -f "$BUILD_DIR/oby-run" ] &&
+        ! _newer_than "$BUILD_DIR/oby-run" "${objects[@]}"; then
+        REBUILT="$previous_rebuilt"
+        return 0
+    fi
+    gcc $CFLAGS "${objects[@]}" $LDFLAGS -o "$BUILD_DIR/oby-run"
+    REBUILT=1
+}
+
+function _build_runner_embed()
+{
+    local regenerated=0
+    if [ ! -f "$BUILD_DIR/runner_embed_gen" ] || [ "$RUNNER_EMBED_GEN" -nt "$BUILD_DIR/runner_embed_gen" ]; then
+        gcc $CFLAGS "$RUNNER_EMBED_GEN" -o "$BUILD_DIR/runner_embed_gen"
+    fi
+    if [ ! -f "$RUNNER_EMBED_SRC" ] || [ "$BUILD_DIR/oby-run" -nt "$RUNNER_EMBED_SRC" ] ||
+        [ "$BUILD_DIR/runner_embed_gen" -nt "$RUNNER_EMBED_SRC" ]; then
+        "$BUILD_DIR/runner_embed_gen" "$BUILD_DIR/oby-run" "$RUNNER_EMBED_SRC"
+        regenerated=1
+    fi
+    if [ "$regenerated" = "1" ]; then
+        # Generation happens after the mtime harvest; compile the new bytes
+        # explicitly rather than consulting the stale source timestamp cache.
+        _compile "$RUNNER_EMBED_SRC" "$RUNNER_EMBED_OBJ"
+        REBUILT=1
+    else
+        _build_objects "$RUNNER_EMBED_SRC"
+    fi
+}
+
 function _build_exe()
 {
 	echo ":: Building '$BINARY_NAME' ..."
@@ -228,12 +285,18 @@ function _build_exe()
 		objs+=("$(_obj_for "$src")")
 	done
 	objs+=("$EMBED_OBJ")
+    # Shared runtime objects may have been rebuilt above. Refresh their times
+    # before deciding whether the independently linked runner needs updating.
+    _harvest_mtimes
+    _build_runner
+    _build_runner_embed
+    objs+=("$RUNNER_EMBED_OBJ")
 	# Relink only when something was rebuilt or the binary is behind.
 	if [ "$REBUILT" = "0" ] && [ -f "$BUILD_DIR/$BINARY_NAME" ] &&
 		! _newer_than "$BUILD_DIR/$BINARY_NAME" "${objs[@]}"; then
 		return 0
 	fi
-	gcc $CFLAGS "${objs[@]}" -o "$BUILD_DIR/$BINARY_NAME"
+	gcc $CFLAGS "${objs[@]}" $LDFLAGS -o "$BUILD_DIR/$BINARY_NAME"
 }
 
 # Build the allocation probe: the runtime compiled with -DOBY_ALLOC_STATS (the
@@ -246,9 +309,21 @@ function _build_alloc_probe()
 	_build_embed
 	gcc $CFLAGS -DOBY_ALLOC_STATS tools/alloc_probe.c \
 		$(grep -v '^src/main.c$' "$SRC_FILE") "$EMBED_SRC" \
-		-o "$BUILD_DIR/alloc_probe" \
+		$LDFLAGS -o "$BUILD_DIR/alloc_probe" \
 		-Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free
 	echo ":: built $BUILD_DIR/alloc_probe"
+}
+
+# The profile build: the same binary with the dispatch counters on. The
+# histogram goes to stderr at exit, so it never mixes with a script's output.
+function _build_stats()
+{
+	if [ ! -d "$BUILD_DIR" ]; then mkdir "$BUILD_DIR"; fi
+    _build_exe
+	gcc $CFLAGS -DVM_STATS \
+		$(cat "$SRC_FILE") "$EMBED_SRC" "$RUNNER_EMBED_SRC" \
+		$LDFLAGS -o "$BUILD_DIR/oby_stats"
+	echo ":: built $BUILD_DIR/oby_stats"
 }
 
 # Run one .oby test and print its result lines. Called in a subshell by the
@@ -415,6 +490,12 @@ function _c_test_stale()
 	bin_t="${MTIME[$bin]:-}"
 	if [ -z "$bin_t" ]; then return 0; fi
 	if _stale "$c" "$obj" "$dep"; then return 0; fi
+    if [ "$name" = "native_package_test" ] || [ "$name" = "native_package_allocation_failure_test" ] || [ "$name" = "native_foreign_test" ]; then
+        local fixture
+        for fixture in tests/fixtures/native_sdk/* tests/fixtures/native_ffi/*; do
+            if [ "$fixture" -nt "$bin" ]; then return 0; fi
+        done
+    fi
 	if [ "${MTIME[$obj]:-0}" -gt "$bin_t" ]; then return 0; fi
 	for o in "${LIB_OBJS[@]}"; do
 		if [ "${MTIME[$o]:-0}" -gt "$bin_t" ]; then return 0; fi
@@ -437,7 +518,40 @@ function _build_c_test()
 		rm -f "$obj"
 		return 1
 	fi
-	if ! gcc $CFLAGS "$obj" "${LIB_OBJS[@]}" -o "$BUILD_DIR/$name" >>"$log" 2>&1; then
+	local -a link_flags=()
+    if [ "$name" = "native_foreign_test" ]; then
+        mkdir -p "$BUILD_DIR/native-ffi-test"
+        gcc $CFLAGS -fPIC -shared tests/fixtures/native_sdk/fixture.c tests/fixtures/native_ffi/large_scratch.c -o "$BUILD_DIR/native-ffi-test/libfixture.so" >>"$log" 2>&1 || return 1
+        link_flags+=("-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc")
+    fi
+    if [ "$name" = "native_package_allocation_failure_test" ]; then
+        link_flags+=("-Wl,--wrap=calloc")
+    fi
+    if [ "$name" = "native_package_test" ] || [ "$name" = "native_package_allocation_failure_test" ] || [ "$name" = "native_foreign_test" ]; then
+        local fixture_dir="$BUILD_DIR/native-sdk-fixture-$name"
+        mkdir -p "$fixture_dir"
+        if ! gcc $CFLAGS -c tests/fixtures/native_sdk/fixture.c -o "$fixture_dir/library.o" >>"$log" 2>&1 ||
+           ! ar rcs "$fixture_dir/libfixture.a" "$fixture_dir/library.o" >>"$log" 2>&1 ||
+           ! gcc $CFLAGS -DOBY_NATIVE_STATIC -c tests/fixtures/native_sdk/adapter.c -o "$fixture_dir/adapter.o" >>"$log" 2>&1; then
+            return 1
+        fi
+        link_flags+=("$fixture_dir/adapter.o" "$fixture_dir/libfixture.a")
+    fi
+	if [ "$name" = "static_allocation_failure_test" ] || [ "$name" = "image_allocation_failure_test" ]; then
+		link_flags+=("-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc")
+	fi
+    local -a test_objects=("${LIB_OBJS[@]}")
+    if [ "$name" = "frontend_independence_test" ] || [ "$name" = "vm_independence_test" ] || [ "$name" = "image_allocation_failure_test" ]; then
+        local manifest=.frontend-sources
+        if [ "$name" != "frontend_independence_test" ]; then manifest=.vm-sources; fi
+        test_objects=()
+        local source
+        while IFS= read -r source; do
+            if [ -n "$source" ]; then test_objects+=("$(_obj_for "$source")"); fi
+        done < "$manifest"
+        if [ "$name" = "frontend_independence_test" ]; then test_objects+=("$EMBED_OBJ"); fi
+    fi
+	if ! gcc $CFLAGS "$obj" "${test_objects[@]}" "${link_flags[@]}" $LDFLAGS -o "$BUILD_DIR/$name" >>"$log" 2>&1; then
 		return 1
 	fi
 	rm -f "$log"
@@ -452,6 +566,11 @@ function _run_one_c_test()
 	local out
 	local ec
 
+	# mallinfo2 counts freed chunks held in glibc's thread cache as in use.
+	# Disable that cache for the heap-growth measurement only.
+	if [ "$name" = "vm_memory_test" ]; then
+		local -x GLIBC_TUNABLES="${GLIBC_TUNABLES:+$GLIBC_TUNABLES:}glibc.malloc.tcache_count=0"
+	fi
 	out=$(timeout 5 "$BUILD_DIR/$name" 2>&1) && ec=0 || ec=$?
 	if [ "$ec" -eq 0 ]; then
 		echo "  ok  $c"
@@ -537,11 +656,15 @@ function _run_tests()
 			LIB_OBJS+=("$(_obj_for "$src")")
 		fi
 	done < "$SRC_FILE"
-	LIB_OBJS+=("$EMBED_OBJ")
+	LIB_OBJS+=("$EMBED_OBJ" "$RUNNER_EMBED_OBJ")
 
 	set +e
 	_run_oby_tests "$update"
 	_run_c_tests
+    if python3 tests/native_project_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
+    if python3 tests/native_ffi_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
+    if python3 tests/native_source_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
+    if python3 tests/large_struct_package_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
 	set -e
 	echo ":: $PASS passed, $FAIL failed"
 	if [ "$FAIL" -ne 0 ]; then return 1; fi
@@ -553,6 +676,16 @@ if [ $# -eq 0 ]; then
 	_build_exe
 else
 	case "$1" in
+        "native-sdk-fixture")
+            python3 tools/build_native_fixture.py
+            ;;
+        "bindgen")
+            shift
+            python3 tools/bindgen.py "$@"
+            ;;
+        "native-fixture")
+            python3 tools/build_ffi_fixture.py
+            ;;
     "scaf"|"scaffold")
             if [ -e "$SRC_FILE" ] || [ -e "src" ] || [ -e "main.c" ]; then
                     echo "error: project already appears to be initialized"
@@ -661,11 +794,48 @@ EOF
 			cat "$SRC_FILE"
 		fi
 		;;
+    "runtime")
+        mkdir -p "$BUILD_DIR"
+        _harvest_mtimes
+        REBUILT=0
+        _build_runner
+        ;;
+    "vm")
+        mkdir -p "$BUILD_DIR"
+        _harvest_mtimes
+        mapfile -t vm_sources < .vm-sources
+        REBUILT=0
+        _build_objects "${vm_sources[@]}"
+        vm_objects=()
+        for source in "${vm_sources[@]}"; do vm_objects+=("$(_obj_for "$source")"); done
+        rm -f "$BUILD_DIR/liboby-vm.a"
+        ar rcs "$BUILD_DIR/liboby-vm.a" "${vm_objects[@]}"
+        ;;
+    "frontend")
+        mkdir -p "$BUILD_DIR"
+        _build_embed
+        _harvest_mtimes
+        mapfile -t frontend_sources < .frontend-sources
+        REBUILT=0
+        _build_objects "${frontend_sources[@]}" "$EMBED_SRC"
+        frontend_objects=()
+        for source in "${frontend_sources[@]}" "$EMBED_SRC"; do frontend_objects+=("$(_obj_for "$source")"); done
+        rm -f "$BUILD_DIR/liboby-frontend.a"
+        ar rcs "$BUILD_DIR/liboby-frontend.a" "${frontend_objects[@]}"
+        ;;
 	"test")
 		_run_tests 0
 		;;
 	"alloc-probe")
 		_build_alloc_probe
+		;;
+	"stats")
+		_build_stats
+		;;
+	"bench")
+		_build_exe
+		shift
+		bash benchmarks/run.sh "$@"
 		;;
 	"test-update")
 		_run_tests 1
@@ -688,9 +858,17 @@ EOF
 		echo ":: available commands"
 		echo " scaf	- creates basic project scaffold"
 		echo " run	- builds and runs the project and passes args"
+		echo " bindgen  - generate Oby/libffi metadata from a C header (author tool)"
+		echo " native-sdk-fixture - build the optional SDK adapter example"
+		echo " native-fixture - build the adapter-free libffi fixture package"
+		echo " runtime  - build the compiler-free oby-run executable"
+		echo " frontend - build liboby-frontend.a without the VM or native implementations"
+		echo " vm       - build liboby-vm.a without the compiler or standard native host"
 		echo " test	- runs tests/*.oby (*_error.oby must report errors, *_runtime_error.oby must fail at runtime, *_warning.oby must report a warning, other .oby must match tests/*.out) and tests/*.c"
 		echo " test-update	- rewrite tests/*.out golden files from current output"
 		echo " alloc-probe	- builds build/alloc_probe, the allocation counter probe"
+		echo " stats	- builds build/oby_stats, the -DVM_STATS profile build"
+		echo " bench	- times benchmarks/*.oby (median of N runs; --bundle adds the startup run)"
 		echo " add	- adds a source file to the build config"
 		echo " remove	- removes a source file from the build config"
 		echo " sources  - displays source file inputs"

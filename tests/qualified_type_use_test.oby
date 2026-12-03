@@ -1,0 +1,16 @@
+// `Ns::Counter` is declared in the used file; the path, the type position and
+// the constructor all resolve in the importer.
+
+use "lib/qualified_type_lib.oby"
+
+c := Ns::Counter()
+c.bump()
+c.bump()
+
+Ns::Counter d = {}
+d.bump()
+
+print(int::to_str(c.n))
+print(" ")
+print(int::to_str(d.n))
+print("\n")

@@ -2,11 +2,11 @@
 // packed definition, a generic alias, and an alias to an alias.
 type Bytes = byte[]
 type CB = (int, int) -> int
-type Word = packed int[2]
+type Word = struct int[2]
 type Grid<T> = List<T[]>
 type Alias = Bytes
 
 // The keyword-free function alias still works, and `type` is still a plain
 // name when no name follows it.
-SomeFn = (int, int) -> int
-type = 5
+SomeFn := (int, int) -> int
+type := 5

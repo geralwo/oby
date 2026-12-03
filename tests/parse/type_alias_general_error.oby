@@ -3,5 +3,5 @@
 type Name
 // error: expected a type after '=', found number
 type Other = 5
-// error: a packed type takes no type parameters
-type Word<T> = packed int[2]
+// error: a struct type takes no type parameters
+type Word<T> = struct int[2]

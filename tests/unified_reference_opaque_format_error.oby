@@ -1,0 +1,2 @@
+ref<void> address = null
+print("${address}")

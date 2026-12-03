@@ -1,0 +1,6 @@
+write := extern io_print(ref<String> text) -> void
+run := () {
+    text := "native reference ${7}\n"
+    write(text)
+}
+run()

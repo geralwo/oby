@@ -1,0 +1,10 @@
+// Simple player controller implementation
+use "game.oby"
+
+Player := type extends GameObject {
+
+	override update := (float dt) -> void {
+	}
+	char := Drawable(Raylib::Color(213,73,123,255),Raylib::Rectangle(10,10,10,10))
+	::new := () -> Player { return {} }
+}

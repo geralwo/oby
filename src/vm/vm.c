@@ -3,12 +3,48 @@
 #include <stdlib.h>
 #include <string.h>
 #include "vm/vm.h"
-#include "vm/opcode.h"
-#include "native/native.h"
+#include "bytecode/opcode.h"
+#include "bytecode/opcode_names.h"
 #include "core/alloc_stats.h"
 #include "core/array.h"
 #include "core/closure.h"
 #include "core/object.h"
+
+/* ------------------------------------------------------------------ */
+/* Opcode statistics (-DVM_STATS)                                     */
+/* ------------------------------------------------------------------ */
+
+/* A profile build: count every dispatch and print the histogram at exit. The
+   counts are the stable, machine-independent signal the VM work is measured
+   by (wall time corroborates); the `MOVEN` breakdown by size is what tells the
+   size-specialized work which sizes matter. Off by default, and the dump goes
+   to stderr, so a `-DVM_STATS` build cannot be mistaken for a passing test
+   run. */
+#ifdef VM_STATS
+static uint64_t vm_op_counts[OP_COUNT];
+static uint64_t vm_moven_by_size[256];
+static bool     vm_stats_registered;
+
+static void vm_stats_dump(void) {
+    uint64_t total = 0;
+    for (int i = 0; i < OP_COUNT; i++) total += vm_op_counts[i];
+    if (!total) return;
+    fprintf(stderr, "--- opcode counts (total %llu) ---\n",
+            (unsigned long long)total);
+    for (int i = 0; i < OP_COUNT; i++) {
+        if (!vm_op_counts[i]) continue;
+        fprintf(stderr, "%6.2f%% %-14s %llu\n",
+                100.0 * (double)vm_op_counts[i] / (double)total,
+                opcode_name((OpCode)i), (unsigned long long)vm_op_counts[i]);
+    }
+    fprintf(stderr, "--- MOVEN by size ---\n");
+    for (int n = 0; n < 256; n++) {
+        if (!vm_moven_by_size[n]) continue;
+        fprintf(stderr, "  n=%-3d %llu\n", n,
+                (unsigned long long)vm_moven_by_size[n]);
+    }
+}
+#endif
 
 /* ------------------------------------------------------------------ */
 /* Helpers                                                            */
@@ -17,9 +53,11 @@
 /* `need` is a byte count. */
 static bool stack_ensure(VM *vm, size_t need) {
     if (need <= vm->stack_cap) return true;
-    size_t cap = vm->stack_cap ? vm->stack_cap : VM_STACK_INIT;
-    while (cap < need) cap *= 2;
-    uint8_t *p = (uint8_t *)realloc(vm->stack, cap);
+    /* Reserve the addressable register range once. malloc leaves untouched
+       pages lazy on the supported host; no relocation can invalidate refs. */
+    size_t cap = (size_t)VM_FRAMES_MAX * (UINT16_MAX + UINT8_MAX + 16u);
+    if (vm->stack || need > cap) return false;
+    uint8_t *p = (uint8_t *)malloc(cap);
     if (!p) return false;
     vm->stack = p;
     vm->stack_cap = cap;
@@ -55,55 +93,67 @@ static size_t kind_size(int kind) {
     }
 }
 
+static uint8_t load_byte(const void *slot) { uint8_t value; memcpy(&value, slot, sizeof value); return value; }
+static void store_byte(void *slot, uint8_t value) { memcpy(slot, &value, sizeof value); }
+static int32_t load_i32(const void *slot) { int32_t value; memcpy(&value, slot, sizeof value); return value; }
+static void store_i32(void *slot, int32_t value) { memcpy(slot, &value, sizeof value); }
+static uint32_t load_u32(const void *slot) { uint32_t value; memcpy(&value, slot, sizeof value); return value; }
+static void store_u32(void *slot, uint32_t value) { memcpy(slot, &value, sizeof value); }
+static int64_t load_i64(const void *slot) { int64_t value; memcpy(&value, slot, sizeof value); return value; }
+static void store_i64(void *slot, int64_t value) { memcpy(slot, &value, sizeof value); }
+static uint64_t load_u64(const void *slot) { uint64_t value; memcpy(&value, slot, sizeof value); return value; }
+static void store_u64(void *slot, uint64_t value) { memcpy(slot, &value, sizeof value); }
+static float load_f32(const void *slot) { float value; memcpy(&value, slot, sizeof value); return value; }
+static void store_f32(void *slot, float value) { memcpy(slot, &value, sizeof value); }
+static double load_f64(const void *slot) { double value; memcpy(&value, slot, sizeof value); return value; }
+static void store_f64(void *slot, double value) { memcpy(slot, &value, sizeof value); }
+
 /* The integer value of a packed slot, sign- or zero-extended. */
 static int64_t read_int(int kind, const uint8_t *p) {
     switch (kind) {
-        case KIND_BYTE:   return *(const uint8_t *)p;
-        case KIND_INT32:  return *(const int32_t *)p;
-        case KIND_UINT32: return *(const uint32_t *)p;
-        case KIND_INT64:  return *(const int64_t *)p;
-        case KIND_UINT64: return (int64_t)*(const uint64_t *)p;
-        default:          return 0;
+    case KIND_BYTE: { uint8_t value; memcpy(&value, p, sizeof value); return value; }
+    case KIND_INT32: { int32_t value; memcpy(&value, p, sizeof value); return value; }
+    case KIND_UINT32: { uint32_t value; memcpy(&value, p, sizeof value); return value; }
+    case KIND_INT64: { int64_t value; memcpy(&value, p, sizeof value); return value; }
+    case KIND_UINT64: { uint64_t value; memcpy(&value, p, sizeof value); return (int64_t)value; }
+    default: return 0;
     }
 }
 
 /* Write `v` into `p` as a packed value of `kind`. */
 static void write_int(int kind, uint8_t *p, int64_t v) {
     switch (kind) {
-        case KIND_BYTE:   *(uint8_t *)p = (uint8_t)v; break;
-        case KIND_INT32:  *(int32_t *)p = (int32_t)v; break;
-        case KIND_UINT32: *(uint32_t *)p = (uint32_t)v; break;
-        case KIND_INT64:  *(int64_t *)p = v; break;
-        case KIND_UINT64: *(uint64_t *)p = (uint64_t)v; break;
-        default: break;
+    case KIND_BYTE: { uint8_t value = (uint8_t)v; memcpy(p, &value, sizeof value); break; }
+    case KIND_INT32: { int32_t value = (int32_t)v; memcpy(p, &value, sizeof value); break; }
+    case KIND_UINT32: { uint32_t value = (uint32_t)v; memcpy(p, &value, sizeof value); break; }
+    case KIND_INT64: memcpy(p, &v, sizeof v); break;
+    case KIND_UINT64: { uint64_t value = (uint64_t)v; memcpy(p, &value, sizeof value); break; }
+    default: break;
     }
 }
 
 static double read_float(int kind, const uint8_t *p) {
-    return kind == KIND_FLOAT64 ? *(const double *)p : *(const float *)p;
+    if (kind == KIND_FLOAT64) { double value; memcpy(&value, p, sizeof value); return value; }
+    float value; memcpy(&value, p, sizeof value); return value;
 }
 
 static void write_float(int kind, uint8_t *p, double v) {
-    if (kind == KIND_FLOAT64) *(double *)p = v;
-    else *(float *)p = (float)v;
+    if (kind == KIND_FLOAT64) memcpy(p, &v, sizeof v);
+    else { float value = (float)v; memcpy(p, &value, sizeof value); }
 }
+
+static void *read_pointer(const void *slot) {
+    void *value; memcpy(&value, slot, sizeof value); return value;
+}
+static void write_pointer(void *slot, void *value) { memcpy(slot, &value, sizeof value); }
 
 /* Load constant `c` into `dst` as kind `kind`: a tagged constant's payload is
    the pointer itself, a numeric one is written at the slot's width. */
 static void load_const(int kind, uint8_t *dst, const Const *c) {
-    switch (kind) {
-        case KIND_BYTE:    *(uint8_t *)dst = (uint8_t)c->as.i; break;
-        case KIND_INT32:   *(int32_t *)dst = (int32_t)c->as.i; break;
-        case KIND_UINT32:  *(uint32_t *)dst = (uint32_t)c->as.i; break;
-        case KIND_FLOAT32: *(float *)dst = (float)c->as.f; break;
-        case KIND_INT64:   *(int64_t *)dst = c->as.i; break;
-        case KIND_UINT64:  *(uint64_t *)dst = (uint64_t)c->as.i; break;
-        case KIND_FLOAT64: *(double *)dst = c->as.f; break;
-        default:
-            *(void **)dst = (c->kind == CONST_STRING) ? (void *)c->as.str
-                                                      : (void *)c->as.fn;
-            break;
-    }
+    if (kind == KIND_FLOAT32 || kind == KIND_FLOAT64) write_float(kind, dst, c->as.f);
+    else if (kind == KIND_TAGGED) write_pointer(dst,
+        c->kind == CONST_STRING ? (void *)c->as.str : (void *)c->as.fn);
+    else write_int(kind, dst, c->as.i);
 }
 
 /* Convert a packed value at `src` (kind `from`) to kind `to` at `dst`. */
@@ -125,16 +175,9 @@ static void convert_value(int from, int to, uint8_t *dst, const uint8_t *src) {
 
 /* Truthiness of a raw packed value (or a tagged slot when kind is TAGGED). */
 static bool raw_truthy(int kind, const uint8_t *p) {
-    switch (kind) {
-        case KIND_BYTE:    return *(const uint8_t *)p != 0;
-        case KIND_INT32:   return *(const int32_t *)p != 0;
-        case KIND_UINT32:  return *(const uint32_t *)p != 0;
-        case KIND_FLOAT32: return *(const float *)p != 0.0f;
-        case KIND_INT64:   return *(const int64_t *)p != 0;
-        case KIND_UINT64:  return *(const uint64_t *)p != 0;
-        case KIND_FLOAT64: return *(const double *)p != 0.0;
-        default:           return *(void *const *)p != NULL;
-    }
+    if (kind == KIND_TAGGED) return read_pointer(p) != NULL;
+    if (kind == KIND_FLOAT32 || kind == KIND_FLOAT64) return read_float(kind, p) != 0.0;
+    return read_int(kind, p) != 0;
 }
 
 /* The result of a comparison opcode on two raw operands. */
@@ -176,137 +219,383 @@ static bool cmp_float(OpCode op, double x, double y) {
 /* The frame pool                                                     */
 /* ------------------------------------------------------------------ */
 
-/* A value the pool may own: not program-owned (a constant), not the reused
-   interpolation builder, not a borrowed view, not arena memory, and not
-   already tracked. */
-static bool poolable(const Obj *o) {
-    return o && !(o->flags & (OBJ_F_CONST | OBJ_F_SCRATCH | OBJ_F_READONLY |
-                              OBJ_F_ARENA | OBJ_F_POOLED | OBJ_F_PROMOTED));
-}
-
-/* Append `o` to the pool and mark it frame-owned. A failed grow leaves it
-   unpooled — the value is then script-owned, which is always safe. */
-static bool pool_add(VM *vm, Obj *o, PoolKind kind) {
-    if (vm->pool.count == vm->pool.cap) {
-        size_t cap = vm->pool.cap ? vm->pool.cap * 2 : 64;
-        PoolEntry *p = (PoolEntry *)realloc(vm->pool.entries, cap * sizeof(PoolEntry));
-        if (!p) return false;
-        vm->pool.entries = p;
-        vm->pool.cap = cap;
-    }
-    o->flags |= OBJ_F_POOLED;
-    o->flags &= ~OBJ_F_PROMOTED;
-    vm->pool.entries[vm->pool.count].obj = o;
-    vm->pool.entries[vm->pool.count].kind = (uint8_t)kind;
-    vm->pool.count++;
-    return true;
-}
-
-/* Free every entry above `base` that no durable store promoted. A promoted
-   value is script-owned and skipped; the mark is the tombstone, so no scan is
-   needed. Popping an entry clears the pooled mark: the object is no longer
-   pool-tracked, so a later `ob_free` frees it directly. A loop head keeps the
-   local entries (`locals_too` is false there): a local outlives the loop. */
-static void pool_collect(VM *vm, size_t base, bool locals_too) {
-    size_t w = base;
-    for (size_t i = base; i < vm->pool.count; i++) {
-        Obj *o = vm->pool.entries[i].obj;
-        if (!locals_too && vm->pool.entries[i].kind == POOL_LOCAL) {
-            vm->pool.entries[w++] = vm->pool.entries[i];
-            continue;
-        }
-        bool promoted = (o->flags & OBJ_F_PROMOTED) != 0;
-        o->flags &= ~OBJ_F_POOLED;
-        if (promoted) continue;
-#ifdef OBY_POOL_POISON
-        /* Poison instead of freeing: the memory stays valid, so a read of a
-           value the pool reclaimed shows up as wrong output (the suite's
-           goldens catch it) rather than as a use-after-free. */
-        memset((uint8_t *)o + sizeof(Obj), 0xDD, o->size);
-        o->pad = 0xDEAD;
-#else
-        ob_free(o);
-#endif
-    }
-    vm->pool.count = w;
-}
-
-/* Drop `o`'s entry from the region above `base`, if it is there: the return
-   carry moves a value's entry into the caller's region, and a store's release
-   only reclaims what this frame owns. */
-static bool pool_remove(VM *vm, size_t base, Obj *o) {
-    for (size_t i = base; i < vm->pool.count; i++) {
-        if (vm->pool.entries[i].obj == o) {
-            vm->pool.entries[i] = vm->pool.entries[--vm->pool.count];
-            o->flags &= ~OBJ_F_POOLED;
-            return true;
+static void unwind_frames(VM *vm) {
+    for (int index = vm->frame_count; index > 0; index--) {
+        Frame *frame = &vm->frames[index - 1];
+        Function *function = frame->fn;
+        size_t pc = frame->ip ? frame->ip - 1 : 0;
+        for (size_t i = function->cleanup_count; i > 0; i--) {
+            CleanupEntry entry = function->cleanups[i - 1];
+            if (pc < entry.begin || pc >= entry.end) continue;
+            if (entry.flag != SIZE_MAX && !vm->stack[frame->base + entry.flag]) continue;
+            Obj *value;
+            void *slot = vm->stack + frame->base + entry.offset;
+            memcpy(&value, slot, sizeof value);
+            memset(slot, 0, sizeof value);
+            if (entry.flag != SIZE_MAX) vm->stack[frame->base + entry.flag] = 0;
+            ob_destroy(function->schema, entry.type, value);
         }
     }
-    return false;
-}
-
-/* Does the result pointer equal a tagged argument? The block is laid out with
-   C alignment, so a pointer argument sits at an 8-aligned offset; the first
-   argument's slot is overwritten by the result, so it was snapshotted before
-   the call. A packed argument that happens to match only skips the pool. */
-static bool arg_alias(const uint8_t *base, size_t block, const Obj *res) {
-    for (size_t off = sizeof(void *); off + sizeof(void *) <= block;
-         off += sizeof(void *)) {
-        void *arg;
-        memcpy(&arg, base + off, sizeof(void *));
-        if (arg == (const void *)res) return true;
-    }
-    return false;
-}
-
-/* A `s.buffer` view is embedded in its String: promoting a view promotes the
-   string, so the pool cannot free the bytes the view aliases. */
-static Obj *promote_target(Obj *o) {
-    if (o && o->kind == OBJ_ARRAY && (o->flags & OBJ_F_READONLY))
-        return (Obj *)((uint8_t *)o - offsetof(String, view));
-    return o;
-}
-
-/* ------------------------------------------------------------------ */
-/* VM lifecycle                                                       */
-/* ------------------------------------------------------------------ */
-
-void vm_init(VM *vm, size_t global_size) {
-    vm->global_size = global_size;
-    vm->globals = (uint8_t *)calloc(1, global_size ? global_size : 1);
-    vm->stack = NULL;
-    vm->stack_cap = 0;
     vm->frame_count = 0;
-    vm->pool.entries = NULL;
-    vm->pool.count = 0;
-    vm->pool.cap = 0;
+}
+
+static void drop_call_arguments(VM *vm, const Function *function, size_t base) {
+    for (size_t i = 0; i < function->cleanup_count; i++) {
+        CleanupEntry entry = function->cleanups[i];
+        if (!entry.parameter) continue;
+        Obj *value;
+        void *slot = vm->stack + base + entry.offset;
+        memcpy(&value, slot, sizeof value);
+        memset(slot, 0, sizeof value);
+        ob_destroy(function->schema, entry.type, value);
+    }
+}
+
+static void replace_typed(VM *vm, Frame *frame, void *slot, const void *source) {
+    if (frame->ip >= frame->fn->code_len) return;
+    Instruction next = frame->fn->code[frame->ip];
+    if (OP_GET(next) != OP_STORE_DROP) return;
+    frame->ip++;
+    Obj *old, *value;
+    memcpy(&old, slot, sizeof old);
+    memcpy(&value, source, sizeof value);
+    if (old != value) ob_destroy(frame->fn->schema, (uint32_t)OP_C(next), old);
+    (void)vm;
+}
+
+void vm_init(VM *vm, size_t global_size, const NativeHost *host) {
+    memset(vm, 0, sizeof *vm);
+    vm->global_size = global_size;
+    vm->globals = calloc(1, global_size ? global_size : 1);
+    vm->host = host ? *host : (NativeHost){0};
+    vm->bindings = NULL;
+    vm->binding_count = 0;
     arena_init(&vm->arena);
     ob_set_arena(NULL);
 }
 
 void vm_free(VM *vm) {
-    /* Still-pooled values are unreachable by construction: an aborted run
-       strands nothing. */
-    pool_collect(vm, 0, true);
+    unwind_frames(vm);
+    if (vm->schema) for (size_t i = vm->schema->global_count; i > 0; i--) {
+        GlobalDrop entry = vm->schema->globals[i - 1];
+        Obj *value;
+        memcpy(&value, vm->globals + entry.offset, sizeof value);
+        memset(vm->globals + entry.offset, 0, sizeof value);
+        ob_destroy(vm->schema, entry.type, value);
+    }
+    drop_schema_release(vm->schema);
+    vm->schema = NULL;
     arena_free(&vm->arena);
     ob_set_arena(NULL);
-    free(vm->pool.entries);
+    free(vm->bindings); vm->bindings = NULL; vm->binding_count = 0;
     free(vm->globals);
     free(vm->stack);
-    vm->pool.entries = NULL;
-    vm->pool.count = 0;
-    vm->pool.cap = 0;
-    vm->globals = NULL;
-    vm->stack = NULL;
+    vm->globals = vm->stack = NULL;
     vm->stack_cap = 0;
-    vm->frame_count = 0;
+    ob_flush_poison();
 }
 
 /* ------------------------------------------------------------------ */
 /* Execution                                                          */
 /* ------------------------------------------------------------------ */
 
-int vm_run(VM *vm, Function *program) {
+#define R(i) read_pointer(vm->stack + f->base + (i))
+#define SET_R(i, value) write_pointer(vm->stack + f->base + (i), (value))
+/* Keep uncommon wide-value work outside the compact dispatch loop. */
+#if defined(__GNUC__)
+__attribute__((cold,noinline))
+#endif
+static int vm_execute_wide(VM *vm, Frame *f, Instruction ins) {
+    switch (OP_GET(ins)) {
+            case OP_SETGLOBAL_TAGGED_WIDE: {
+                if (f->ip >= f->fn->code_len) return 1;
+                Instruction payload = f->fn->code[f->ip++];
+                size_t offset = WIDE_OFFSET(payload);
+                if (offset > vm->global_size || vm->global_size - offset < sizeof(Obj *)) return 1;
+                Obj *value = R(OP_A(ins)), *old;
+                memcpy(&old, vm->globals + offset, sizeof old);
+                if (old != value && OP_N(ins)) ob_destroy(f->fn->schema, (uint32_t)WIDE_SIZE(payload), old);
+                memcpy(vm->globals + offset, &value, sizeof value);
+                break;
+
+            }
+            case OP_TEST_WIDE_SKIP: {
+                size_t a = OP_A(ins);
+                int kind = (int)OP_N(ins);
+                if (raw_truthy(kind, vm->stack + f->base + a)) f->ip += 2;
+                break;
+            }
+            case OP_MOVEN_WIDE: {
+                if (f->ip >= f->fn->code_len) return 1;
+                Instruction payload = f->fn->code[f->ip++];
+                (void)payload;
+                size_t a = (size_t)OP_A(ins);
+                size_t b = (size_t)OP_B(ins);
+                size_t n = (size_t)WIDE_SIZE(payload);
+                /* `memmove`: a value whose static type is unknown is copied at
+                   the tagged width, which can overlap the destination. */
+                if (n) memmove(vm->stack + f->base + a, vm->stack + f->base + b, n);
+                break;
+
+            }
+            case OP_GETGLOBAL_WIDE: {
+                if (f->ip >= f->fn->code_len) return 1;
+                Instruction payload = f->fn->code[f->ip++];
+                (void)payload;
+                size_t a = (size_t)OP_A(ins);
+                size_t bx = (size_t)OP_BX(ins);
+                size_t n = (size_t)WIDE_SIZE(payload);
+                if (n) memcpy(vm->stack + f->base + a, vm->globals + bx, n);
+                break;
+
+            }
+            case OP_SETGLOBAL_WIDE: {
+                if (f->ip >= f->fn->code_len) return 1;
+                Instruction payload = f->fn->code[f->ip++];
+                (void)payload;
+                size_t a = (size_t)OP_A(ins);
+                size_t bx = (size_t)OP_BX(ins);
+                size_t n = (size_t)WIDE_SIZE(payload);
+                if (n) memcpy(vm->globals + bx, vm->stack + f->base + a, n);
+                break;
+
+            }
+            case OP_GETFIELD_WIDE: {
+                if (f->ip >= f->fn->code_len) return 1;
+                Instruction payload = f->fn->code[f->ip++];
+                (void)payload;
+                size_t a = (size_t)OP_A(ins);
+                size_t b = (size_t)OP_B(ins);
+                size_t c = (size_t)WIDE_OFFSET(payload);
+                size_t n = (size_t)WIDE_SIZE(payload);
+                uint8_t *dst = vm->stack + f->base + a;
+                Obj *obj = (Obj *)read_pointer(vm->stack + f->base + b);
+                if (!obj) {
+                    fprintf(stderr, "vm error: member access on null\n");
+                    return 1;
+                }
+                if (obj->kind == OBJ_STRING) {
+                    /* String's intrinsic fields, by index. `buffer` is the
+                       embedded view, so handing it out allocates nothing. */
+                    String *s = (String *)obj;
+                    if (c == 0) {
+                        /* The view aliases the string's bytes. It is handed
+                           out freely: a store of it promotes the parent
+                           (`OP_PROMOTE`), so the pool cannot free the bytes
+                           while the view is live. */
+                        write_pointer(dst, &s->view);
+                    } else if (c == 1) {
+                        int64_t len = (int64_t)s->length;
+                        memcpy(dst, &len, n < sizeof(len) ? n : sizeof(len));
+                    } else {
+                        memset(dst, 0, n);
+                    }
+                } else if (obj->kind == OBJ_ARRAY) {
+                    if (c == 0) {
+                        int64_t len = (int64_t)((Array *)obj)->length;
+                        memcpy(dst, &len, n < sizeof(len) ? n : sizeof(len));
+                    } else {
+                        memset(dst, 0, n);
+                    }
+                } else if (obj->kind == OBJ_OBJECT) {
+                    Object *o = (Object *)obj;
+                    size_t size = object_field_size(o);
+                    if (c + n > size) {
+                        fprintf(stderr,
+                                "vm error: member access out of range (offset %zu, size %zu, object %zu)\n",
+                                c, n, size);
+                        return 1;
+                    }
+                    memcpy(dst, object_data(o) + c, n);
+                } else {
+                    /* Silence here would leave R[A] holding stale bytes. */
+                    fprintf(stderr, "vm error: member access on a non-object\n");
+                    return 1;
+                }
+                break;
+
+            }
+            case OP_SETFIELD_WIDE: {
+                if (f->ip >= f->fn->code_len) return 1;
+                Instruction payload = f->fn->code[f->ip++];
+                (void)payload;
+                size_t a = (size_t)OP_A(ins);
+                size_t b = (size_t)WIDE_OFFSET(payload);
+                size_t c = (size_t)OP_C(ins);
+                size_t n = (size_t)WIDE_SIZE(payload);
+                Obj *obj = (Obj *)read_pointer(vm->stack + f->base + a);
+                if (obj && obj->kind == OBJ_OBJECT) {
+                    Object *o = (Object *)obj;
+                    size_t size = object_field_size(o);
+                    if (b + n > size) {
+                        fprintf(stderr,
+                                "vm error: member store out of range (offset %zu, size %zu, object %zu)\n",
+                                b, n, size);
+                        return 1;
+                    }
+
+                    replace_typed(vm, f, object_data(o) + b, vm->stack + f->base + c);
+                    object_set_field(o, b, vm->stack + f->base + c, n);
+                } else {
+                    /* Silence here would silently discard the write. */
+                    fprintf(stderr, "vm error: cannot set a member on %s\n",
+                            obj ? "a non-object" : "null");
+                    return 1;
+                }
+                break;
+
+            }
+            case OP_APPEND_WIDE: {
+                if (f->ip >= f->fn->code_len) return 1;
+                Instruction payload = f->fn->code[f->ip++];
+                (void)payload;
+                size_t a = (size_t)OP_A(ins);
+                size_t b = (size_t)OP_B(ins);
+                Array *arr = (Array *)read_pointer(vm->stack + f->base + a);
+                if (!arr) {
+                    fprintf(stderr, "vm error: append to a non-array\n");
+                    return 1;
+                }
+
+                if (!(arr->base.flags & OBJ_F_OWNED)) {
+                    fprintf(stderr, "vm error: cannot grow a non-heap array\n");
+                    return 1;
+                }
+                if (arr->base.flags & OBJ_F_FIXED) {
+                    fprintf(stderr, "vm error: cannot resize a fixed-size array\n");
+                    return 1;
+                }
+                if (array_push(arr, vm->stack + f->base + b) != 0) {
+                    fprintf(stderr, "vm error: array append failed\n");
+                    return 1;
+                }
+                break;
+
+            }
+            case OP_ZERO_WIDE: {
+                if (f->ip >= f->fn->code_len) return 1;
+                Instruction payload = f->fn->code[f->ip++];
+                (void)payload;
+                memset(vm->stack + f->base + OP_A(ins), 0, (size_t)WIDE_SIZE(payload));
+                break;
+
+            }
+            case OP_RETURN_WIDE: {
+                if (f->ip >= f->fn->code_len) return 1;
+                Instruction payload = f->fn->code[f->ip++];
+                (void)payload;
+                size_t a = OP_A(ins), b = WIDE_SIZE(payload);
+                if (b && vm->frame_count > 1)
+                    memmove(vm->stack + f->ret_base, vm->stack + f->base + a, b);
+                if (--vm->frame_count == 0) return 2;
+                f = &vm->frames[vm->frame_count - 1];
+                break;
+
+            }
+            case OP_GETUPVAL_WIDE: {
+                if (f->ip >= f->fn->code_len) return 1;
+                Instruction payload = f->fn->code[f->ip++];
+                (void)payload;
+                size_t a = (size_t)OP_A(ins);
+                size_t b = (size_t)OP_B(ins);
+                size_t c = (size_t)WIDE_SIZE(payload);
+                if (!f->closure || b >= f->fn->up_count) {
+                    fprintf(stderr, "vm error: no such upvalue\n");
+                    return 1;
+                }
+                memcpy(vm->stack + f->base + a,
+                       closure_up(f->closure) + f->fn->up_off[b], c);
+                break;
+
+            }
+            case OP_NEWARRAY_WIDE: {
+                if (f->ip >= f->fn->code_len) return 1;
+                Instruction payload = f->fn->code[f->ip++];
+                (void)payload;
+                size_t a = (size_t)OP_A(ins);
+                size_t esize = (size_t)WIDE_SIZE(payload);
+                size_t cap = (size_t)OP_C(ins);
+                int own = (int)OP_N(ins);
+                if (own == OWN_ARENA) ob_set_arena(&vm->arena);
+                Array *arr = array_new(esize);
+                if (arr && cap && array_reserve(arr, cap) != 0) {
+                    array_free(arr);
+                    ob_set_arena(NULL);
+                    fprintf(stderr, "vm error: out of memory\n");
+                    return 1;
+                }
+                if (own == OWN_ARENA) ob_set_arena(NULL);
+                if (!arr) {
+                    fprintf(stderr, "vm error: out of memory\n");
+                    return 1;
+                }
+                SET_R(a, arr);
+                break;
+
+            }
+            case OP_EQPACKED_WIDE:
+            case OP_NEPACKED_WIDE: {
+                if (f->ip >= f->fn->code_len) return 1;
+                Instruction payload = f->fn->code[f->ip++];
+                size_t a = (size_t)OP_A(ins);
+                size_t b = (size_t)OP_B(ins);
+                size_t c = (size_t)OP_C(ins);
+                size_t n = (size_t)WIDE_SIZE(payload);
+                bool eq = memcmp(vm->stack + f->base + b,
+                                 vm->stack + f->base + c, n) == 0;
+                if (OP_GET(ins) == OP_NEPACKED_WIDE) eq = !eq;
+                write_int(KIND_INT32, vm->stack + f->base + a, eq ? 1 : 0);
+                break;
+
+            }
+            case OP_ADDRFIELD_WIDE: case OP_PTROFFSET_WIDE:
+            case OP_LOADREF_WIDE: case OP_STOREREF_WIDE: {
+                if (f->ip >= f->fn->code_len) return 1;
+                Instruction payload = f->fn->code[f->ip++];
+                size_t a = OP_A(ins), b = OP_B(ins), c = WIDE_OFFSET(payload);
+                unsigned char *pointer;
+                size_t source = opcode_base(OP_GET(ins)) == OP_STOREREF ? a : b;
+                memcpy(&pointer, vm->stack + f->base + source, sizeof pointer);
+                if (!pointer) { fprintf(stderr, "vm error: null reference\n"); return 1; }
+                if (opcode_base(OP_GET(ins)) == OP_LOADREF)
+                    memmove(vm->stack + f->base + a, pointer + c, WIDE_SIZE(payload));
+                else if (opcode_base(OP_GET(ins)) == OP_STOREREF)
+                    memmove(pointer + c, vm->stack + f->base + b, WIDE_SIZE(payload));
+                else {
+                    if (opcode_base(OP_GET(ins)) == OP_ADDRFIELD) pointer = (unsigned char *)object_data((Object *)pointer) + c;
+                    else if (opcode_base(OP_GET(ins)) == OP_ADDRINDEX) {
+                        Array *array = (Array *)pointer;
+                        if (array->base.flags & OBJ_F_READONLY) {
+                            fprintf(stderr, "vm error: cannot reference read-only array storage\n"); return 1;
+                        }
+                        int32_t index; memcpy(&index, vm->stack + f->base + c, sizeof index);
+                        if (index < 0 || (size_t)index >= array->length) {
+                            fprintf(stderr, "vm error: array index out of bounds\n"); return 1;
+                        }
+                        pointer = (unsigned char *)array->buffer + (size_t)index * array->size_of_element;
+                    } else pointer += c;
+                    memcpy(vm->stack + f->base + a, &pointer, sizeof pointer);
+                }
+                break;
+
+            }
+    default: return 1;
+    }
+    return 0;
+}
+
+/* Keep the dispatch loop independent of cold host/import setup. Inlining
+   this single-use function into vm_run regressed the unchanged workloads. */
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static int vm_execute(VM *vm, Function *program) {
+#ifdef VM_STATS
+    if (!vm_stats_registered) {
+        vm_stats_registered = true;
+        atexit(vm_stats_dump);
+    }
+#endif
     if (!stack_ensure(vm, program->frame_size + sizeof(void *))) return 1;
 
     Frame *f = &vm->frames[0];
@@ -315,21 +604,61 @@ int vm_run(VM *vm, Function *program) {
     f->ip = 0;
     f->base = 0;
     f->ret_base = 0;
-    f->pool_base = 0;
-    f->arena_mark = arena_mark(&vm->arena);
-    f->ret_own = OWN_DURABLE;
     vm->frame_count = 1;
 
 /* Registers are byte offsets from the frame base. A tagged register holds a
    pointer to its `Obj` (null is NULL); a packed one holds its bytes. */
-#define R(i) (*(void **)(vm->stack + f->base + (i)))
 
     for (;;) {
         Instruction ins = f->fn->code[f->ip++];
-
         switch (OP_GET(ins)) {
             case OP_HALT:
                 return 0;
+
+            case OP_ADDRLOCAL: {
+                void *pointer = vm->stack + f->base + OP_B(ins);
+                memcpy(vm->stack + f->base + OP_A(ins), &pointer, sizeof pointer);
+                break;
+            }
+            case OP_ADDRGLOBAL: {
+                void *pointer = vm->globals + OP_BX(ins);
+                memcpy(vm->stack + f->base + OP_A(ins), &pointer, sizeof pointer);
+                break;
+            }
+            case OP_ADDRUPVAL: {
+                if (!f->closure || OP_B(ins) >= f->fn->up_count) return 1;
+                void *pointer = closure_up(f->closure) + f->fn->up_off[OP_B(ins)];
+                memcpy(vm->stack + f->base + OP_A(ins), &pointer, sizeof pointer);
+                break;
+            }
+            case OP_ADDRFIELD: case OP_ADDRINDEX: case OP_PTROFFSET:
+            case OP_LOADREF: case OP_STOREREF: {
+                size_t a = OP_A(ins), b = OP_B(ins), c = OP_C(ins);
+                unsigned char *pointer;
+                size_t source = OP_GET(ins) == OP_STOREREF ? a : b;
+                memcpy(&pointer, vm->stack + f->base + source, sizeof pointer);
+                if (!pointer) { fprintf(stderr, "vm error: null reference\n"); return 1; }
+                if (OP_GET(ins) == OP_LOADREF)
+                    memcpy(vm->stack + f->base + a, pointer + c, OP_N(ins));
+                else if (OP_GET(ins) == OP_STOREREF)
+                    memcpy(pointer + c, vm->stack + f->base + b, OP_N(ins));
+                else {
+                    if (OP_GET(ins) == OP_ADDRFIELD) pointer = (unsigned char *)object_data((Object *)pointer) + c;
+                    else if (OP_GET(ins) == OP_ADDRINDEX) {
+                        Array *array = (Array *)pointer;
+                        if (array->base.flags & OBJ_F_READONLY) {
+                            fprintf(stderr, "vm error: cannot reference read-only array storage\n"); return 1;
+                        }
+                        int32_t index; memcpy(&index, vm->stack + f->base + c, sizeof index);
+                        if (index < 0 || (size_t)index >= array->length) {
+                            fprintf(stderr, "vm error: array index out of bounds\n"); return 1;
+                        }
+                        pointer = (unsigned char *)array->buffer + (size_t)index * array->size_of_element;
+                    } else pointer += c;
+                    memcpy(vm->stack + f->base + a, &pointer, sizeof pointer);
+                }
+                break;
+            }
 
             case OP_LOADK: {
                 size_t a = (size_t)OP_A(ins);
@@ -339,15 +668,54 @@ int vm_run(VM *vm, Function *program) {
             }
 
             case OP_LOADNIL:
-                R(OP_A(ins)) = NULL;
+                SET_R(OP_A(ins), NULL);
                 break;
 
-            case OP_ZERO:
+            case OP_ZERO: {
                 memset(vm->stack + f->base + OP_A(ins), 0, (size_t)OP_B(ins));
                 break;
+            }
 
+            case OP_DROP_TYPED:
+            case OP_DROP_IF: {
+                size_t a = OP_A(ins);
+                bool conditional = OP_GET(ins) == OP_DROP_IF;
+                if (conditional && !vm->stack[f->base + OP_B(ins)]) break;
+                if (conditional) vm->stack[f->base + OP_B(ins)] = 0;
+                Obj *value = R(a);
+                SET_R(a, NULL);
+                ob_destroy(f->fn->schema, (uint32_t)(conditional ? OP_C(ins) : OP_BX(ins)), value);
+                break;
+            }
+            case OP_STORE_DROP: break;
+            case OP_EXTRACT_UPVAL: {
+                size_t index = OP_B(ins);
+                if (!f->closure || index >= f->fn->up_count) return 1;
+                void *slot = closure_up(f->closure) + f->fn->up_off[index];
+                memcpy(vm->stack + f->base + OP_A(ins), slot, sizeof(Obj *));
+                memset(slot, 0, sizeof(Obj *));
+                break;
+            }
+            case OP_EXTRACT_FIELD: {
+                Object *object = (Object *)R(OP_B(ins));
+                size_t offset = OP_C(ins);
+                if (!object || offset + sizeof(Obj *) > object_field_size(object)) return 1;
+                memcpy(vm->stack + f->base + OP_A(ins), object_data(object) + offset, sizeof(Obj *));
+                memset(object_data(object) + offset, 0, sizeof(Obj *));
+                break;
+            }
+            case OP_EXTRACT_INDEX: {
+                Array *array = (Array *)R(OP_B(ins));
+                int32_t index;
+                memcpy(&index, vm->stack + f->base + OP_C(ins), sizeof index);
+                if (!array || (array->base.flags & OBJ_F_READONLY) || index < 0 || (size_t)index >= array->length) return 1;
+                void *slot = array_get(array, (size_t)index);
+                memcpy(vm->stack + f->base + OP_A(ins), slot, sizeof(Obj *));
+                memset(slot, 0, sizeof(Obj *));
+                break;
+            }
             case OP_MOVE:
-                R(OP_A(ins)) = R(OP_B(ins));
+                SET_R(OP_A(ins), R(OP_B(ins)));
                 break;
 
             case OP_MOVEN: {
@@ -376,6 +744,28 @@ int vm_run(VM *vm, Function *program) {
                 break;
             }
 
+            case OP_SETGLOBAL_TAGGED: {
+                size_t offset = OP_B(ins);
+                if (offset > vm->global_size || vm->global_size - offset < sizeof(Obj *)) return 1;
+                Obj *value = R(OP_A(ins)), *old;
+                memcpy(&old, vm->globals + offset, sizeof old);
+                if (old != value && OP_N(ins)) ob_destroy(f->fn->schema, (uint32_t)OP_C(ins), old);
+                memcpy(vm->globals + offset, &value, sizeof value);
+                break;
+            }
+
+            case OP_MOVE_GLOBAL: {
+                size_t offset = OP_BX(ins);
+                if (offset > vm->global_size || vm->global_size - offset < sizeof(Obj *)) return 1;
+                memcpy(vm->stack + f->base + OP_A(ins), vm->globals + offset, sizeof(Obj *));
+                memset(vm->globals + offset, 0, sizeof(Obj *));
+                break;
+            }
+
+            case OP_TAKE_ARG: {
+                break;
+            }
+
             case OP_ADD_INT:
             case OP_SUB_INT:
             case OP_MUL_INT:
@@ -393,53 +783,53 @@ int vm_run(VM *vm, Function *program) {
                 bool zero = false;
                 switch (kind) {
                     case KIND_BYTE: {
-                        uint8_t x = *(const uint8_t *)pb, y = *(const uint8_t *)pc;
+                        uint8_t x = load_byte(pb), y = load_byte(pc);
                         if (div && y == 0) { zero = true; break; }
-                        *(uint8_t *)pa = op == OP_ADD_INT ? (uint8_t)(x + y)
+                        store_byte(pa, op == OP_ADD_INT ? (uint8_t)(x + y)
                                        : op == OP_SUB_INT ? (uint8_t)(x - y)
                                        : op == OP_MUL_INT ? (uint8_t)(x * y)
                                        : op == OP_DIV_INT ? (uint8_t)(x / y)
-                                       : (uint8_t)(x % y);
+                                       : (uint8_t)(x % y));
                         break;
                     }
                     case KIND_INT64: {
-                        int64_t x = *(const int64_t *)pb, y = *(const int64_t *)pc;
+                        int64_t x = load_i64(pb), y = load_i64(pc);
                         if (div && y == 0) { zero = true; break; }
-                        *(int64_t *)pa = op == OP_ADD_INT ? x + y
+                        store_i64(pa, op == OP_ADD_INT ? x + y
                                        : op == OP_SUB_INT ? x - y
                                        : op == OP_MUL_INT ? x * y
                                        : op == OP_DIV_INT ? x / y
-                                       : x % y;
+                                       : x % y);
                         break;
                     }
                     case KIND_UINT32: {
-                        uint32_t x = *(const uint32_t *)pb, y = *(const uint32_t *)pc;
+                        uint32_t x = load_u32(pb), y = load_u32(pc);
                         if (div && y == 0) { zero = true; break; }
-                        *(uint32_t *)pa = op == OP_ADD_INT ? x + y
+                        store_u32(pa, op == OP_ADD_INT ? x + y
                                         : op == OP_SUB_INT ? x - y
                                         : op == OP_MUL_INT ? x * y
                                         : op == OP_DIV_INT ? x / y
-                                        : x % y;
+                                        : x % y);
                         break;
                     }
                     case KIND_UINT64: {
-                        uint64_t x = *(const uint64_t *)pb, y = *(const uint64_t *)pc;
+                        uint64_t x = load_u64(pb), y = load_u64(pc);
                         if (div && y == 0) { zero = true; break; }
-                        *(uint64_t *)pa = op == OP_ADD_INT ? x + y
+                        store_u64(pa, op == OP_ADD_INT ? x + y
                                         : op == OP_SUB_INT ? x - y
                                         : op == OP_MUL_INT ? x * y
                                         : op == OP_DIV_INT ? x / y
-                                        : x % y;
+                                        : x % y);
                         break;
                     }
                     default: {
-                        int32_t x = *(const int32_t *)pb, y = *(const int32_t *)pc;
+                        int32_t x = load_i32(pb), y = load_i32(pc);
                         if (div && y == 0) { zero = true; break; }
-                        *(int32_t *)pa = op == OP_ADD_INT ? x + y
+                        store_i32(pa, op == OP_ADD_INT ? x + y
                                        : op == OP_SUB_INT ? x - y
                                        : op == OP_MUL_INT ? x * y
                                        : op == OP_DIV_INT ? x / y
-                                       : x % y;
+                                       : x % y);
                         break;
                     }
                 }
@@ -463,17 +853,17 @@ int vm_run(VM *vm, Function *program) {
                 const uint8_t *pb = vm->stack + f->base + b;
                 const uint8_t *pc = vm->stack + f->base + c;
                 if (kind == KIND_FLOAT64) {
-                    double x = *(const double *)pb, y = *(const double *)pc;
-                    *(double *)pa = op == OP_ADD_FLOAT ? x + y
+                    double x = load_f64(pb), y = load_f64(pc);
+                    store_f64(pa, op == OP_ADD_FLOAT ? x + y
                                   : op == OP_SUB_FLOAT ? x - y
                                   : op == OP_MUL_FLOAT ? x * y
-                                  : x / y;
+                                  : x / y);
                 } else {
-                    float x = *(const float *)pb, y = *(const float *)pc;
-                    *(float *)pa = op == OP_ADD_FLOAT ? x + y
+                    float x = load_f32(pb), y = load_f32(pc);
+                    store_f32(pa, op == OP_ADD_FLOAT ? x + y
                                  : op == OP_SUB_FLOAT ? x - y
                                  : op == OP_MUL_FLOAT ? x * y
-                                 : x / y;
+                                 : x / y);
                 }
                 break;
             }
@@ -485,11 +875,11 @@ int vm_run(VM *vm, Function *program) {
                 uint8_t *pa = vm->stack + f->base + a;
                 const uint8_t *pb = vm->stack + f->base + b;
                 switch (kind) {
-                    case KIND_BYTE:  *(uint8_t *)pa = (uint8_t)(-*(const uint8_t *)pb); break;
-                    case KIND_INT64: *(int64_t *)pa = -*(const int64_t *)pb; break;
-                    case KIND_UINT32: *(uint32_t *)pa = (uint32_t)(-*(const uint32_t *)pb); break;
-                    case KIND_UINT64: *(uint64_t *)pa = (uint64_t)(-*(const uint64_t *)pb); break;
-                    default:         *(int32_t *)pa = -*(const int32_t *)pb; break;
+                    case KIND_BYTE:  store_byte(pa, (uint8_t)(-load_byte(pb))); break;
+                    case KIND_INT64: store_i64(pa, -load_i64(pb)); break;
+                    case KIND_UINT32: store_u32(pa, (uint32_t)(-load_u32(pb))); break;
+                    case KIND_UINT64: store_u64(pa, (uint64_t)(-load_u64(pb))); break;
+                    default:         store_i32(pa, -load_i32(pb)); break;
                 }
                 break;
             }
@@ -500,8 +890,8 @@ int vm_run(VM *vm, Function *program) {
                 int kind = (int)OP_N(ins);
                 uint8_t *pa = vm->stack + f->base + a;
                 const uint8_t *pb = vm->stack + f->base + b;
-                if (kind == KIND_FLOAT64) *(double *)pa = -*(const double *)pb;
-                else *(float *)pa = -*(const float *)pb;
+                if (kind == KIND_FLOAT64) store_f64(pa, -load_f64(pb));
+                else store_f32(pa, -load_f32(pb));
                 break;
             }
 
@@ -518,26 +908,26 @@ int vm_run(VM *vm, Function *program) {
                 const uint8_t *pc = vm->stack + f->base + c;
                 switch (kind) {
                     case KIND_BYTE: {
-                        uint8_t x = *(const uint8_t *)pb, y = *(const uint8_t *)pc;
-                        *(uint8_t *)pa = op == OP_BAND ? (uint8_t)(x & y)
+                        uint8_t x = load_byte(pb), y = load_byte(pc);
+                        store_byte(pa, op == OP_BAND ? (uint8_t)(x & y)
                                        : op == OP_BOR ? (uint8_t)(x | y)
-                                       : (uint8_t)(x ^ y);
+                                       : (uint8_t)(x ^ y));
                         break;
                     }
                     case KIND_INT32:
                     case KIND_UINT32: {
-                        uint32_t x = *(const uint32_t *)pb, y = *(const uint32_t *)pc;
-                        *(uint32_t *)pa = op == OP_BAND ? (x & y)
+                        uint32_t x = load_u32(pb), y = load_u32(pc);
+                        store_u32(pa, op == OP_BAND ? (x & y)
                                         : op == OP_BOR ? (x | y)
-                                        : (x ^ y);
+                                        : (x ^ y));
                         break;
                     }
                     case KIND_INT64:
                     case KIND_UINT64: {
-                        uint64_t x = *(const uint64_t *)pb, y = *(const uint64_t *)pc;
-                        *(uint64_t *)pa = op == OP_BAND ? (x & y)
+                        uint64_t x = load_u64(pb), y = load_u64(pc);
+                        store_u64(pa, op == OP_BAND ? (x & y)
                                         : op == OP_BOR ? (x | y)
-                                        : (x ^ y);
+                                        : (x ^ y));
                         break;
                     }
                     default: break;
@@ -553,7 +943,7 @@ int vm_run(VM *vm, Function *program) {
                 size_t c = (size_t)OP_C(ins);
                 int kind = (int)OP_N(ins);
                 OpCode op = OP_GET(ins);
-                int64_t count = *(const int64_t *)(vm->stack + f->base + c);
+                int64_t count = read_int(KIND_INT64, vm->stack + f->base + c);
                 uint8_t *pa = vm->stack + f->base + a;
                 const uint8_t *pb = vm->stack + f->base + b;
                 unsigned long long bits = 0;
@@ -571,33 +961,33 @@ int vm_run(VM *vm, Function *program) {
                 }
                 switch (kind) {
                     case KIND_BYTE: {
-                        uint8_t x = *(const uint8_t *)pb;
-                        *(uint8_t *)pa = op == OP_SHL ? (uint8_t)(x << count)
-                                       : (uint8_t)(x >> count);
+                        uint8_t x = load_byte(pb);
+                        store_byte(pa, op == OP_SHL ? (uint8_t)(x << count)
+                                       : (uint8_t)(x >> count));
                         break;
                     }
                     case KIND_INT32: {
-                        int32_t x = *(const int32_t *)pb;
-                        *(int32_t *)pa = op == OP_SHL ? (int32_t)((uint32_t)x << count)
+                        int32_t x = load_i32(pb);
+                        store_i32(pa, op == OP_SHL ? (int32_t)((uint32_t)x << count)
                                        : op == OP_SAR ? (x >> count)
-                                       : (int32_t)((uint32_t)x >> count);
+                                       : (int32_t)((uint32_t)x >> count));
                         break;
                     }
                     case KIND_UINT32: {
-                        uint32_t x = *(const uint32_t *)pb;
-                        *(uint32_t *)pa = op == OP_SHL ? (x << count) : (x >> count);
+                        uint32_t x = load_u32(pb);
+                        store_u32(pa, op == OP_SHL ? (x << count) : (x >> count));
                         break;
                     }
                     case KIND_INT64: {
-                        int64_t x = *(const int64_t *)pb;
-                        *(int64_t *)pa = op == OP_SHL ? (int64_t)((uint64_t)x << count)
+                        int64_t x = load_i64(pb);
+                        store_i64(pa, op == OP_SHL ? (int64_t)((uint64_t)x << count)
                                        : op == OP_SAR ? (x >> count)
-                                       : (int64_t)((uint64_t)x >> count);
+                                       : (int64_t)((uint64_t)x >> count));
                         break;
                     }
                     case KIND_UINT64: {
-                        uint64_t x = *(const uint64_t *)pb;
-                        *(uint64_t *)pa = op == OP_SHL ? (x << count) : (x >> count);
+                        uint64_t x = load_u64(pb);
+                        store_u64(pa, op == OP_SHL ? (x << count) : (x >> count));
                         break;
                     }
                     default: break;
@@ -612,11 +1002,11 @@ int vm_run(VM *vm, Function *program) {
                 uint8_t *pa = vm->stack + f->base + a;
                 const uint8_t *pb = vm->stack + f->base + b;
                 switch (kind) {
-                    case KIND_BYTE:   *(uint8_t *)pa = (uint8_t)~*(const uint8_t *)pb; break;
+                    case KIND_BYTE:   store_byte(pa, (uint8_t)~load_byte(pb)); break;
                     case KIND_INT32:
-                    case KIND_UINT32: *(uint32_t *)pa = ~*(const uint32_t *)pb; break;
+                    case KIND_UINT32: store_u32(pa, ~load_u32(pb)); break;
                     case KIND_INT64:
-                    case KIND_UINT64: *(uint64_t *)pa = ~*(const uint64_t *)pb; break;
+                    case KIND_UINT64: store_u64(pa, ~load_u64(pb)); break;
                     default: break;
                 }
                 break;
@@ -638,28 +1028,28 @@ int vm_run(VM *vm, Function *program) {
                 bool res;
                 switch (kind) {
                     case KIND_BYTE:
-                        res = cmp_int(op, *(const uint8_t *)pb, *(const uint8_t *)pc);
+                        res = cmp_int(op, load_byte(pb), load_byte(pc));
                         break;
                     case KIND_INT32:
-                        res = cmp_int(op, *(const int32_t *)pb, *(const int32_t *)pc);
+                        res = cmp_int(op, load_i32(pb), load_i32(pc));
                         break;
                     case KIND_UINT32:
-                        res = cmp_uint(op, *(const uint32_t *)pb, *(const uint32_t *)pc);
+                        res = cmp_uint(op, load_u32(pb), load_u32(pc));
                         break;
                     case KIND_INT64:
-                        res = cmp_int(op, *(const int64_t *)pb, *(const int64_t *)pc);
+                        res = cmp_int(op, load_i64(pb), load_i64(pc));
                         break;
                     case KIND_UINT64:
-                        res = cmp_uint(op, *(const uint64_t *)pb, *(const uint64_t *)pc);
+                        res = cmp_uint(op, load_u64(pb), load_u64(pc));
                         break;
                     case KIND_FLOAT32:
-                        res = cmp_float(op, *(const float *)pb, *(const float *)pc);
+                        res = cmp_float(op, load_f32(pb), load_f32(pc));
                         break;
                     case KIND_FLOAT64:
-                        res = cmp_float(op, *(const double *)pb, *(const double *)pc);
+                        res = cmp_float(op, load_f64(pb), load_f64(pc));
                         break;
                     default: {
-                        void *x = *(void **)pb, *y = *(void **)pc;
+                        void *x = read_pointer(pb), *y = read_pointer(pc);
                         if (op == OP_EQ) res = values_equal(x, y);
                         else if (op == OP_NE) res = !values_equal(x, y);
                         else if (x && y && ((const Obj *)x)->kind == OBJ_STRING &&
@@ -678,7 +1068,7 @@ int vm_run(VM *vm, Function *program) {
                         break;
                     }
                 }
-                *(int32_t *)(vm->stack + f->base + a) = res ? 1 : 0;
+                write_int(KIND_INT32, vm->stack + f->base + a, res ? 1 : 0);
                 break;
             }
 
@@ -691,7 +1081,7 @@ int vm_run(VM *vm, Function *program) {
                 bool eq = memcmp(vm->stack + f->base + b,
                                  vm->stack + f->base + c, n) == 0;
                 if (OP_GET(ins) == OP_NEPACKED) eq = !eq;
-                *(int32_t *)(vm->stack + f->base + a) = eq ? 1 : 0;
+                write_int(KIND_INT32, vm->stack + f->base + a, eq ? 1 : 0);
                 break;
             }
 
@@ -700,7 +1090,7 @@ int vm_run(VM *vm, Function *program) {
                 size_t b = (size_t)OP_B(ins);
                 int kind = (int)OP_N(ins);
                 bool t = raw_truthy(kind, vm->stack + f->base + b);
-                *(int32_t *)(vm->stack + f->base + a) = t ? 0 : 1;
+                write_int(KIND_INT32, vm->stack + f->base + a, t ? 0 : 1);
                 break;
             }
 
@@ -721,7 +1111,7 @@ int vm_run(VM *vm, Function *program) {
                 size_t c = (size_t)OP_C(ins);
                 size_t n = (size_t)OP_N(ins);
                 uint8_t *dst = vm->stack + f->base + a;
-                Obj *obj = *(Obj **)(vm->stack + f->base + b);
+                Obj *obj = (Obj *)read_pointer(vm->stack + f->base + b);
                 if (!obj) {
                     fprintf(stderr, "vm error: member access on null\n");
                     return 1;
@@ -735,7 +1125,7 @@ int vm_run(VM *vm, Function *program) {
                            out freely: a store of it promotes the parent
                            (`OP_PROMOTE`), so the pool cannot free the bytes
                            while the view is live. */
-                        *(Array **)dst = &s->view;
+                        write_pointer(dst, &s->view);
                     } else if (c == 1) {
                         int64_t len = (int64_t)s->length;
                         memcpy(dst, &len, n < sizeof(len) ? n : sizeof(len));
@@ -751,10 +1141,11 @@ int vm_run(VM *vm, Function *program) {
                     }
                 } else if (obj->kind == OBJ_OBJECT) {
                     Object *o = (Object *)obj;
-                    if (c + n > o->base.size) {
+                    size_t size = object_field_size(o);
+                    if (c + n > size) {
                         fprintf(stderr,
                                 "vm error: member access out of range (offset %zu, size %zu, object %zu)\n",
-                                c, n, (size_t)o->base.size);
+                                c, n, size);
                         return 1;
                     }
                     memcpy(dst, object_data(o) + c, n);
@@ -771,16 +1162,19 @@ int vm_run(VM *vm, Function *program) {
                 size_t b = (size_t)OP_B(ins);
                 size_t c = (size_t)OP_C(ins);
                 size_t n = (size_t)OP_N(ins);
-                Obj *obj = *(Obj **)(vm->stack + f->base + a);
+                Obj *obj = (Obj *)read_pointer(vm->stack + f->base + a);
                 if (obj && obj->kind == OBJ_OBJECT) {
                     Object *o = (Object *)obj;
-                    if (b + n > o->base.size) {
+                    size_t size = object_field_size(o);
+                    if (b + n > size) {
                         fprintf(stderr,
                                 "vm error: member store out of range (offset %zu, size %zu, object %zu)\n",
-                                b, n, (size_t)o->base.size);
+                                b, n, size);
                         return 1;
                     }
-                    memcpy(object_data(o) + b, vm->stack + f->base + c, n);
+
+                    replace_typed(vm, f, object_data(o) + b, vm->stack + f->base + c);
+                    object_set_field(o, b, vm->stack + f->base + c, n);
                 } else {
                     /* Silence here would silently discard the write. */
                     fprintf(stderr, "vm error: cannot set a member on %s\n",
@@ -798,14 +1192,19 @@ int vm_run(VM *vm, Function *program) {
                 break;
             }
 
+            case OP_NEWSTRING: {
+                String *value = string_new("");
+                if (!value) { fprintf(stderr, "vm error: out of memory\n"); return 1; }
+                SET_R(OP_A(ins), value);
+                break;
+            }
             case OP_NEWOBJ: {
                 int own = (int)OP_N(ins);
                 if (own == OWN_ARENA) ob_set_arena(&vm->arena);
                 Object *o = object_new((size_t)OP_BX(ins));
                 if (own == OWN_ARENA) ob_set_arena(NULL);
-                R(OP_A(ins)) = (void *)o;
-                if ((own == OWN_POOLED || own == OWN_LOCAL) && poolable((Obj *)o))
-                    pool_add(vm, (Obj *)o, own == OWN_LOCAL ? POOL_LOCAL : POOL_TEMP);
+                if (!o) { fprintf(stderr, "vm error: out of memory\n"); return 1; }
+                SET_R(OP_A(ins), (void *)o);
                 break;
             }
 
@@ -817,6 +1216,7 @@ int vm_run(VM *vm, Function *program) {
                 if (own == OWN_ARENA) ob_set_arena(&vm->arena);
                 Array *arr = array_new(esize);
                 if (arr && cap && array_reserve(arr, cap) != 0) {
+                    array_free(arr);
                     ob_set_arena(NULL);
                     fprintf(stderr, "vm error: out of memory\n");
                     return 1;
@@ -826,20 +1226,19 @@ int vm_run(VM *vm, Function *program) {
                     fprintf(stderr, "vm error: out of memory\n");
                     return 1;
                 }
-                R(a) = arr;
-                if ((own == OWN_POOLED || own == OWN_LOCAL) && poolable((Obj *)arr))
-                    pool_add(vm, (Obj *)arr, own == OWN_LOCAL ? POOL_LOCAL : POOL_TEMP);
+                SET_R(a, arr);
                 break;
             }
 
             case OP_APPEND: {
                 size_t a = (size_t)OP_A(ins);
                 size_t b = (size_t)OP_B(ins);
-                Array *arr = *(Array **)(vm->stack + f->base + a);
+                Array *arr = (Array *)read_pointer(vm->stack + f->base + a);
                 if (!arr) {
                     fprintf(stderr, "vm error: append to a non-array\n");
                     return 1;
                 }
+
                 if (!(arr->base.flags & OBJ_F_OWNED)) {
                     fprintf(stderr, "vm error: cannot grow a non-heap array\n");
                     return 1;
@@ -857,12 +1256,12 @@ int vm_run(VM *vm, Function *program) {
 
             case OP_GETINDEX: {
                 size_t a = (size_t)OP_A(ins);
-                Array *arr = *(Array **)(vm->stack + f->base + OP_B(ins));
+                Array *arr = (Array *)read_pointer(vm->stack + f->base + OP_B(ins));
                 if (!arr) {
                     fprintf(stderr, "vm error: index into a non-array\n");
                     return 1;
                 }
-                int32_t i = *(const int32_t *)(vm->stack + f->base + OP_C(ins));
+                int32_t i = read_int(KIND_INT32, vm->stack + f->base + OP_C(ins));
                 if (i < 0 || (size_t)i >= arr->length) {
                     fprintf(stderr, "vm error: index %d out of bounds (length %zu)\n",
                             (int)i, arr->length);
@@ -875,35 +1274,56 @@ int vm_run(VM *vm, Function *program) {
             }
 
             case OP_SETINDEX: {
-                Array *arr = *(Array **)(vm->stack + f->base + OP_A(ins));
+                Array *arr = (Array *)read_pointer(vm->stack + f->base + OP_A(ins));
                 if (!arr) {
                     fprintf(stderr, "vm error: index into a non-array\n");
                     return 1;
                 }
+
+
                 if (arr->base.flags & OBJ_F_READONLY) {
                     fprintf(stderr,
                             "vm error: cannot write a string's bytes through its view\n");
                     return 1;
                 }
-                int32_t i = *(const int32_t *)(vm->stack + f->base + OP_B(ins));
+                int32_t i = read_int(KIND_INT32, vm->stack + f->base + OP_B(ins));
                 if (i < 0 || (size_t)i >= arr->length) {
                     fprintf(stderr, "vm error: index %d out of bounds (length %zu)\n",
                             (int)i, arr->length);
                     return 1;
                 }
-                memcpy((uint8_t *)arr->buffer + (size_t)i * arr->size_of_element,
-                       vm->stack + f->base + OP_C(ins), arr->size_of_element);
+                replace_typed(vm, f, array_get(arr, (size_t)i), vm->stack + f->base + OP_C(ins));
+                array_set(arr, (size_t)i, vm->stack + f->base + OP_C(ins));
+                break;
+            }
+
+            case OP_ARRAY_SWAP: {
+                Array *arr = (Array *)R(OP_A(ins));
+                int32_t left, right;
+                memcpy(&left, vm->stack + f->base + OP_B(ins), sizeof left);
+                memcpy(&right, vm->stack + f->base + OP_C(ins), sizeof right);
+                if (!arr || (arr->base.flags & OBJ_F_READONLY) || left < 0 || right < 0 ||
+                    (size_t)left >= arr->length || (size_t)right >= arr->length) {
+                    fprintf(stderr, "vm error: invalid array swap\n");
+                    return 1;
+                }
+                array_swap(arr, (size_t)left, (size_t)right);
+                break;
+            }
+
+            case OP_ARRAY_BORROW: {
                 break;
             }
 
             case OP_ARRAY_POP: {
                 size_t a = (size_t)OP_A(ins);
                 size_t b = (size_t)OP_B(ins);
-                Array *arr = *(Array **)(vm->stack + f->base + a);
+                Array *arr = (Array *)read_pointer(vm->stack + f->base + a);
                 if (!arr) {
                     fprintf(stderr, "vm error: pop from a non-array\n");
                     return 1;
                 }
+
                 if (!(arr->base.flags & OBJ_F_OWNED)) {
                     fprintf(stderr, "vm error: cannot grow a non-heap array\n");
                     return 1;
@@ -912,7 +1332,8 @@ int vm_run(VM *vm, Function *program) {
                     fprintf(stderr, "vm error: cannot resize a fixed-size array\n");
                     return 1;
                 }
-                if (!array_pop(arr, vm->stack + f->base + b)) {
+                void *result = vm->stack + f->base + b;
+                if (!array_pop(arr, result)) {
                     fprintf(stderr, "vm error: pop from an empty array\n");
                     return 1;
                 }
@@ -923,11 +1344,12 @@ int vm_run(VM *vm, Function *program) {
                 size_t a = (size_t)OP_A(ins);
                 size_t b = (size_t)OP_B(ins);
                 size_t c = (size_t)OP_C(ins);
-                Array *arr = *(Array **)(vm->stack + f->base + a);
+                Array *arr = (Array *)read_pointer(vm->stack + f->base + a);
                 if (!arr) {
                     fprintf(stderr, "vm error: insert into a non-array\n");
                     return 1;
                 }
+
                 if (!(arr->base.flags & OBJ_F_OWNED)) {
                     fprintf(stderr, "vm error: cannot grow a non-heap array\n");
                     return 1;
@@ -936,7 +1358,7 @@ int vm_run(VM *vm, Function *program) {
                     fprintf(stderr, "vm error: cannot resize a fixed-size array\n");
                     return 1;
                 }
-                int32_t i = *(const int32_t *)(vm->stack + f->base + b);
+                int32_t i = read_int(KIND_INT32, vm->stack + f->base + b);
                 if (i < 0 || (size_t)i > arr->length) {
                     fprintf(stderr, "vm error: insert index %d out of bounds (length %zu)\n",
                             (int)i, arr->length);
@@ -953,11 +1375,12 @@ int vm_run(VM *vm, Function *program) {
                 size_t a = (size_t)OP_A(ins);
                 size_t b = (size_t)OP_B(ins);
                 size_t c = (size_t)OP_C(ins);
-                Array *arr = *(Array **)(vm->stack + f->base + a);
+                Array *arr = (Array *)read_pointer(vm->stack + f->base + a);
                 if (!arr) {
                     fprintf(stderr, "vm error: remove from a non-array\n");
                     return 1;
                 }
+
                 if (!(arr->base.flags & OBJ_F_OWNED)) {
                     fprintf(stderr, "vm error: cannot grow a non-heap array\n");
                     return 1;
@@ -966,18 +1389,19 @@ int vm_run(VM *vm, Function *program) {
                     fprintf(stderr, "vm error: cannot resize a fixed-size array\n");
                     return 1;
                 }
-                int32_t i = *(const int32_t *)(vm->stack + f->base + b);
+                int32_t i = read_int(KIND_INT32, vm->stack + f->base + b);
                 if (i < 0 || (size_t)i >= arr->length) {
                     fprintf(stderr, "vm error: remove index %d out of bounds (length %zu)\n",
                             (int)i, arr->length);
                     return 1;
                 }
-                array_remove(arr, (size_t)i, vm->stack + f->base + c);
+                void *result = vm->stack + f->base + c;
+                array_remove(arr, (size_t)i, result);
                 break;
             }
 
             case OP_ARRAY_FIXED: {
-                Array *arr = *(Array **)(vm->stack + f->base + OP_A(ins));
+                Array *arr = (Array *)read_pointer(vm->stack + f->base + OP_A(ins));
                 if (arr) arr->base.flags |= OBJ_F_FIXED;
                 break;
             }
@@ -988,12 +1412,12 @@ int vm_run(VM *vm, Function *program) {
                 size_t a = (size_t)OP_A(ins);
                 size_t b = (size_t)OP_B(ins);
                 size_t c = (size_t)OP_C(ins);
-                int64_t count = *(const int32_t *)(vm->stack + f->base + b);
+                int64_t count = read_int(KIND_INT32, vm->stack + f->base + b);
                 if (count < 0) {
                     fprintf(stderr, "vm error: repeat count is negative\n");
                     return 1;
                 }
-                Array *arr = *(Array **)(vm->stack + f->base + a);
+                Array *arr = (Array *)read_pointer(vm->stack + f->base + a);
                 if (!arr) {
                     fprintf(stderr, "vm error: append to a non-array\n");
                     return 1;
@@ -1010,18 +1434,14 @@ int vm_run(VM *vm, Function *program) {
                     fprintf(stderr, "vm error: out of memory\n");
                     return 1;
                 }
-                for (int64_t i = 0; i < count; i++) {
-                    if (array_push(arr, vm->stack + f->base + c) != 0) {
-                        fprintf(stderr, "vm error: array append failed\n");
-                        return 1;
-                    }
-                }
+                for (int64_t i = 0; i < count; i++)
+                    if (array_push(arr, vm->stack + f->base + c) != 0) return 1;
                 break;
             }
 
             case OP_CALL: {
                 size_t a = (size_t)OP_A(ins);
-                Obj *callee = *(Obj **)(vm->stack + f->base + a);
+                Obj *callee = (Obj *)read_pointer(vm->stack + f->base + a);
                 Function *fn;
                 Closure *cl = NULL;
                 if (callee && callee->kind == OBJ_CLOSURE) {
@@ -1034,20 +1454,25 @@ int vm_run(VM *vm, Function *program) {
                     return 1;
                 }
                 if (vm->frame_count >= VM_FRAMES_MAX) {
+                    drop_call_arguments(vm, fn, f->base + a + sizeof(void *));
                     fprintf(stderr, "vm error: call stack overflow\n");
                     return 1;
                 }
-                size_t base = f->base + a + sizeof(void *);
-                if (!stack_ensure(vm, base + fn->frame_size + sizeof(void *))) return 1;
+                size_t source_base = f->base + a + sizeof(void *);
+                size_t base = fn->align_frame ? (source_base + 7u) & ~(size_t)7u : source_base;
+                if (!stack_ensure(vm, base + fn->frame_size + sizeof(void *))) {
+                    drop_call_arguments(vm, fn, source_base);
+                    fprintf(stderr, "vm error: out of memory\n");
+                    return 1;
+                }
+                if (base != source_base && fn->parameter_bytes)
+                    memmove(vm->stack + base, vm->stack + source_base, fn->parameter_bytes);
                 Frame *nf = &vm->frames[vm->frame_count++];
                 nf->fn = fn;
                 nf->closure = cl;
                 nf->ip = 0;
                 nf->base = base;
                 nf->ret_base = f->base + a;
-                nf->pool_base = vm->pool.count;
-                nf->arena_mark = arena_mark(&vm->arena);
-                nf->ret_own = (int)OP_N(ins);
                 f = nf;
                 break;
             }
@@ -1061,7 +1486,10 @@ int vm_run(VM *vm, Function *program) {
                     return 1;
                 }
                 Function *cfn = f->fn->consts[b].as.fn;
+                int own = (int)OP_N(ins);
+                if (own == OWN_ARENA) ob_set_arena(&vm->arena);
                 Closure *cl = closure_new(cfn, cfn->up_total);
+                if (own == OWN_ARENA) ob_set_arena(NULL);
                 if (cfn->up_total && !cl) {
                     fprintf(stderr, "vm error: out of memory\n");
                     return 1;
@@ -1072,9 +1500,7 @@ int vm_run(VM *vm, Function *program) {
                     memcpy(closure_up(cl) + cfn->up_off[i],
                            vm->stack + f->base + c + cfn->up_off[i],
                            cfn->up_size[i]);
-                R(a) = cl;
-                if (OP_N(ins) == OWN_POOLED && poolable((Obj *)cl))
-                    pool_add(vm, (Obj *)cl, POOL_TEMP);
+                SET_R(a, cl);
                 break;
             }
 
@@ -1094,130 +1520,114 @@ int vm_run(VM *vm, Function *program) {
             case OP_CALLNATIVE: {
                 size_t a = (size_t)OP_A(ins);
                 int bx = (int)OP_B(ins);
-                size_t block = (size_t)OP_C(ins);   /* argument block size */
                 int own = (int)OP_N(ins);
                 uint8_t *base = vm->stack + f->base + a;
-                /* The result overwrites the first argument's slot, so the
-                   alias guard needs its value from before the call. */
-                void *first = NULL;
-                if (own == OWN_POOLED || own == OWN_LOCAL)
-                    memcpy(&first, base, sizeof(void *));
                 /* An arena call site: whatever the native allocates for its
                    result dies with the frame's region. */
                 if (own == OWN_ARENA) ob_set_arena(&vm->arena);
                 OBY_ALLOC_NATIVE();
-                native_call(bx, base, base);
-                if (own == OWN_ARENA) ob_set_arena(NULL);
-                if (own == OWN_POOLED || own == OWN_LOCAL) {
-                    Obj *res = *(Obj **)base;
-                    if (poolable(res) && res != first && !arg_alias(base, block, res))
-                        pool_add(vm, res, own == OWN_LOCAL ? POOL_LOCAL : POOL_TEMP);
+                if ((size_t)bx >= vm->binding_count || !vm->bindings[bx].invoke) {
+                    fprintf(stderr, "vm error: unbound native import %d\n", bx); return 1;
                 }
+                const char *error = vm->bindings[bx].invoke(&vm->bindings[bx], base, base);
+                if (error) {
+                    fprintf(stderr, "vm error: %s\n", error);
+                    return 1;
+                }
+                if (own == OWN_ARENA) ob_set_arena(NULL);
+
+                break;
+            }
+
+            case OP_ADOPT: {
                 break;
             }
 
             case OP_PROMOTE: {
-                Obj *o = R(OP_A(ins));
-                if (o) {
-                    /* A durable store of an arena value would dangle at the
-                       next reset: codegen must have classified it as heap. */
-                    assert(!(o->flags & OBJ_F_ARENA));
-                    promote_target(o)->flags |= OBJ_F_PROMOTED;
-                }
+                /* No ownership effect: aliases do not escape their allocation. */
+                break;
+            }
+
+            case OP_MANUAL_OBJECT: {
                 break;
             }
 
             case OP_RELEASE: {
-                /* A store is about to overwrite R[A]. The old value may still
-                   be read while the new one is computed (`out = "${out}..."`),
-                   so it is not freed here: demoting it to a temporary lets the
-                   next collect reclaim it, once the statement is done. A value
-                   owned by an outer frame is that frame's to reclaim. */
-                Obj *o = R(OP_A(ins));
-                if (o && (o->flags & OBJ_F_POOLED)) {
-                    for (size_t i = f->pool_base; i < vm->pool.count; i++) {
-                        if (vm->pool.entries[i].obj == o) {
-                            vm->pool.entries[i].kind = POOL_TEMP;
-                            break;
-                        }
-                    }
-                }
+                /* Allocations, never local aliases, determine cleanup. */
                 break;
             }
 
-            case OP_COLLECT:
-                pool_collect(vm, f->pool_base, false);
-                arena_reset(&vm->arena, f->arena_mark);
+            case OP_SCOPE_ENTER: {
+                break;
+            }
+            case OP_KEEP_SCOPE: {
+                break;
+            }
+            case OP_SCOPE_LEAVE: {
+                break;
+            }
+            case OP_COLLECT: break;
+
+            case OP_TEMP_MARK:
+                break;
+
+            case OP_TEMP_REWIND:
+                /* lexical scope cleanup owns heap temporaries */
                 break;
 
             case OP_RETURN: {
-                size_t a = (size_t)OP_A(ins);
-                size_t b = (size_t)OP_B(ins);   /* bytes */
-                size_t ret_base = f->ret_base;
-                uint8_t *results = vm->stack + f->base + a;
-                Obj *carry = NULL;
-                PoolKind carry_kind = POOL_TEMP;
-                bool keep_arena = false;
-                if (OP_N(ins) && b >= sizeof(void *)) {
-                    Obj *res = *(Obj **)results;
-                    if (res && (res->flags & OBJ_F_ARENA)) {
-                        /* A String built in the callee's arena. The caller's
-                           slot decides: arena keeps it (its reset reclaims
-                           it), anything else gets a heap copy. */
-                        assert(res->kind == OBJ_STRING);
-                        if (f->ret_own == OWN_ARENA) {
-                            keep_arena = true;
-                        } else {
-                            String *s = (String *)res;
-                            String *copy = string_new_len(string_data(s), s->length);
-                            *(String **)results = copy;
-                            /* The copy is added after this frame's collect,
-                               like a carried entry. */
-                            if (copy && f->ret_own != OWN_DURABLE) {
-                                carry = (Obj *)copy;
-                                carry_kind = f->ret_own == OWN_LOCAL ? POOL_LOCAL : POOL_TEMP;
-                            }
-                        }
-                    } else if (res && (res->flags & OBJ_F_POOLED) &&
-                               !(res->flags & OBJ_F_PROMOTED)) {
-                        if (f->ret_own != OWN_DURABLE &&
-                            pool_remove(vm, f->pool_base, res)) {
-                            /* The caller's slot is frame-owned too: move the
-                               entry into the caller's region, so its collect
-                               (or its own store) reclaims the value. */
-                            carry = res;
-                            carry_kind = f->ret_own == OWN_LOCAL ? POOL_LOCAL : POOL_TEMP;
-                        } else {
-                            /* The caller owns it, or an outer frame does. */
-                            res->flags |= OBJ_F_PROMOTED;
-                        }
-                    } else if (res && (res->flags & OBJ_F_READONLY)) {
-                        /* A returned view: its parent must outlive it. */
-                        promote_target(res)->flags |= OBJ_F_PROMOTED;
-                    }
-                }
-                vm->frame_count--;
-                if (vm->frame_count == 0) {
-                    pool_collect(vm, f->pool_base, true);
-                    arena_reset(&vm->arena, f->arena_mark);
-                    return 0;
-                }
-                if (b) memmove(vm->stack + ret_base, results, b);
-                pool_collect(vm, f->pool_base, true);
-                /* A kept arena value sits above both marks, so this return
-                   skips the reset: the caller's next collect reclaims it (and
-                   the callee's other arena garbage with it). */
-                if (!keep_arena) arena_reset(&vm->arena, f->arena_mark);
-                if (carry) pool_add(vm, carry, carry_kind);
+                size_t a = OP_A(ins), b = OP_B(ins);
+                if (b && vm->frame_count > 1)
+                    memmove(vm->stack + f->ret_base, vm->stack + f->base + a, b);
+                if (--vm->frame_count == 0) return 0;
                 f = &vm->frames[vm->frame_count - 1];
                 break;
             }
 
             default:
+                /* Retain the compact jump table and its hot code layout. Wide
+                   operations use the existing out-of-range dispatch path. */
+                if (opcode_is_wide(OP_GET(ins)) || OP_GET(ins) == OP_TEST_WIDE_SKIP) {
+                    int status = vm_execute_wide(vm,f,ins);
+                    if (status) return status == 2 ? 0 : 1;
+                    f = &vm->frames[vm->frame_count - 1];
+                    break;
+                }
                 fprintf(stderr, "vm error: bad opcode %d\n", (int)OP_GET(ins));
                 return 1;
         }
     }
 
+#undef SET_R
 #undef R
+}
+
+int vm_run(VM *vm, Function *program) {
+    free(vm->bindings); vm->bindings = NULL; vm->binding_count = 0;
+    NativeImports *imports = program->imports;
+    if (imports && imports->count) {
+        if (!vm->host.resolve) {
+            fprintf(stderr, "vm error: native host is required\n"); return 1;
+        }
+        vm->bindings = calloc(imports->count, sizeof *vm->bindings);
+        if (!vm->bindings) return 1;
+        for (size_t i = 0; i < imports->count; i++) {
+            vm->bindings[i] = vm->host.resolve(vm->host.context, &imports->items[i]);
+            if (!vm->bindings[i].invoke) {
+                fprintf(stderr, "vm error: missing or incompatible native '%s'\n", imports->items[i].name);
+                return 1;
+            }
+        }
+        vm->binding_count = imports->count;
+    }
+
+    Arena *previous_arena = ob_arena();
+    if (vm->schema != program->schema) {
+        drop_schema_release(vm->schema);
+        vm->schema = drop_schema_retain(program->schema);
+    }
+    int status = vm_execute(vm, program);
+    if (status) unwind_frames(vm);
+    ob_set_arena(previous_arena);
+    return status;
 }

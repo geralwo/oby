@@ -1,0 +1,129 @@
+use "vendor/raylib/bindings.oby"
+
+// Change these variables to configure the demo. Zero means run until closed.
+int window_width = 960
+int window_height = 640
+int max_frames = 0
+String screenshot_path = ""
+
+run := (int width, int height, int frame_limit, String screenshot) {
+    // raylib.h: LOG_WARNING = 4, FLAG_WINDOW_RESIZABLE = 4.
+    Raylib::SetTraceLogLevel(4)
+    Raylib::SetConfigFlags(4)
+    title := "Oby + raylib | native C bindings"
+    Raylib::InitWindow(width, height, title.to_cstr())
+    if Raylib::IsWindowReady() == 0 {
+        panic("raylib could not create a window")
+    }
+    Raylib::SetWindowMinSize(800, 560)
+    Raylib::SetTargetFPS(60)
+
+    Raylib::Color background = [12, 18, 31, 255]
+    Raylib::Color panel = [20, 30, 48, 255]
+    Raylib::Color grid = [29, 42, 61, 255]
+    Raylib::Color foreground = [230, 237, 247, 255]
+    Raylib::Color muted = [139, 158, 183, 255]
+    Raylib::Color accent = [56, 189, 248, 255]
+    Raylib::Color warm = [251, 191, 36, 255]
+    Raylib::Color shadow = [7, 12, 22, 255]
+    Raylib::Color trail = [56, 100, 130, 255]
+    Raylib::Vector2 position = [float(width) * 0.5, float(height) * 0.55]
+    Raylib::Vector2 velocity = [175, 115]
+    float radius = 24
+    int bounces = 0
+    int paused = 0
+    int frames = 0
+
+    while Raylib::WindowShouldClose() == 0 and (frame_limit == 0 or frames < frame_limit) {
+        screen_width := Raylib::GetScreenWidth()
+        screen_height := Raylib::GetScreenHeight()
+        float dt = Raylib::GetFrameTime()
+        if dt > 0.05 { dt = 0.05 }
+
+        // raylib keyboard constants: SPACE=32, R=82, arrows=262..265.
+        if Raylib::IsKeyPressed(32) != 0 { paused = 1 - paused }
+        if Raylib::IsKeyPressed(82) != 0 {
+            position.x = float(screen_width) * 0.5
+            position.y = float(screen_height) * 0.55
+            velocity.x = 175
+            velocity.y = 115
+            bounces = 0
+        }
+        mouse := Raylib::GetMousePosition()
+        if paused == 0 {
+            if Raylib::IsKeyDown(262) != 0 { velocity.x += 400 * dt }
+            if Raylib::IsKeyDown(263) != 0 { velocity.x -= 400 * dt }
+            if Raylib::IsKeyDown(264) != 0 { velocity.y += 400 * dt }
+            if Raylib::IsKeyDown(265) != 0 { velocity.y -= 400 * dt }
+            if Raylib::IsMouseButtonDown(0) != 0 {
+                velocity.x += (mouse.x - position.x) * 2 * dt
+                velocity.y += (mouse.y - position.y) * 2 * dt
+            }
+            if velocity.x > 500 { velocity.x = 500 }
+            if velocity.x < -500 { velocity.x = -500 }
+            if velocity.y > 500 { velocity.y = 500 }
+            if velocity.y < -500 { velocity.y = -500 }
+            position.x += velocity.x * dt
+            position.y += velocity.y * dt
+
+            float left = 48 + radius
+            float right = float(screen_width) - 48 - radius
+            float top = 170 + radius
+            float bottom = float(screen_height) - 120 - radius
+            if position.x < left {
+                position.x = left
+                velocity.x = -velocity.x
+                bounces += 1
+            }
+            if position.x > right {
+                position.x = right
+                velocity.x = -velocity.x
+                bounces += 1
+            }
+            if position.y < top {
+                position.y = top
+                velocity.y = -velocity.y
+                bounces += 1
+            }
+            if position.y > bottom {
+                position.y = bottom
+                velocity.y = -velocity.y
+                bounces += 1
+            }
+        }
+
+        Raylib::BeginDrawing()
+        Raylib::ClearBackground(background)
+        Raylib::DrawText("OBY / RAYLIB".to_cstr(), 32, 26, 16, accent)
+        Raylib::DrawText("A native window. Pure Oby code.".to_cstr(), 32, 55, 30, foreground)
+        Raylib::DrawText("Header-generated bindings, C structs by value, and explicit string pointers.".to_cstr(), 32, 100, 16, muted)
+        Raylib::Rectangle area = [24, 142, float(screen_width - 48), float(screen_height - 248)]
+        Raylib::DrawRectangleRounded(area, 0.06, 12, panel)
+        for (x := 48; x < screen_width - 24; x += 32) {
+            Raylib::DrawLine(x, 166, x, screen_height - 130, grid)
+        }
+        for (y := 174; y < screen_height - 120; y += 32) {
+            Raylib::DrawLine(48, y, screen_width - 48, y, grid)
+        }
+        if Raylib::IsMouseButtonDown(0) != 0 { Raylib::DrawLineEx(position, mouse, 2, trail) }
+        Raylib::Vector2 shadow_position = [position.x + 5, position.y + 7]
+        Raylib::DrawCircleV(shadow_position, radius + 3, shadow)
+        Raylib::Color ball_color = accent
+        if Raylib::CheckCollisionPointCircle(mouse, position, radius) != 0 { ball_color = warm }
+        Raylib::DrawCircleLinesV(position, radius + 8, trail)
+        Raylib::DrawCircleV(position, radius, ball_color)
+        if paused != 0 { Raylib::DrawText("PAUSED".to_cstr(), 48, 160, 20, warm) }
+
+        status := "Bounces: ${bounces}    Position: ${position.x}, ${position.y}"
+        Raylib::DrawText(status.to_cstr(), 32, screen_height - 80, 18, foreground)
+        Raylib::DrawText("Arrows: steer    Mouse: attract    Space: pause    R: reset    Esc: close".to_cstr(), 32, screen_height - 46, 16, muted)
+        Raylib::DrawFPS(screen_width - 112, 28)
+        Raylib::EndDrawing()
+        frames += 1
+    }
+    if screenshot.length > 0 { Raylib::TakeScreenshot(screenshot.to_cstr()) }
+    Raylib::CloseWindow()
+    print("raylib example closed after ${frames} frames.\n")
+}
+
+run(window_width, window_height, max_frames, screenshot_path)

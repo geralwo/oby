@@ -1,0 +1,75 @@
+Node := type {
+    value := 0
+    text := ""
+    Node child = null
+    ref<Node> parent = null
+}
+
+identity := (Node node) -> ref<Node> { return node }
+consume := (move Node node) -> int { return node.value }
+forward := (move Node node) -> Node { return node }
+
+exercise := (int accepted) {
+    values := List<Node>()
+    Node node = { value = 7; text = "node ${accepted}" }
+    alias := node
+    if accepted { values.push(node) }
+    assert(alias.value == 7)
+    assert(identity(alias).text == "node ${accepted}")
+    // Reassignment destroys only the still-owned old value on this path.
+    node = { value = 9 }
+    assert(consume(node) == 9)
+
+    Node root = { value = 1; child = { value = 2 } }
+    child := move root.child
+    assert(root.child == null and child.value == 2)
+    child.parent = root
+    values.push(child)
+    other := List<Node>()
+    while values.length() > 0 { other.push(values.pop()) }
+    extracted := other.remove(0)
+    assert(extracted.value == 2)
+
+    manual := malloc<Node>()
+    manual.text = "manual ${accepted}"
+    manual.child = { value = 3 }
+    free(manual)
+    adopted := malloc<Node>()
+    adopted.value = 4
+    other.push(adopted)
+
+    empty := malloc<String>()
+    assert(empty.length == 0)
+    free(empty)
+    numbers := malloc<int[4]>()
+    assert(numbers.length == 4 and numbers[3] == 0)
+    free(numbers)
+
+    (move Node) -> int receiver = consume
+    Node indirect = { value = 11 }
+    assert(receiver(indirect) == 11)
+    result := forward({ value = 12 })
+    assert(result.value == 12)
+
+    // A skipped branch must not create a live temporary cleanup obligation.
+    assert((0 and "skipped ${1}".length) == 0)
+    assert((1 or "skipped ${2}".length) == 1)
+    count := 0
+    while "${count}".length > 0 {
+        count += 1
+        if count == 3 { break }
+    }
+    assert(count == 3)
+
+    Node renewed = {}
+    for (i := 0; i < 3; i += 1) {
+        renewed = { value = i }
+        assert(consume(renewed) == i)
+        continue
+    }
+}
+
+for (iteration := 0; iteration < 100; iteration += 1) {
+    exercise(iteration % 2)
+}
+print("static ownership ok\n")

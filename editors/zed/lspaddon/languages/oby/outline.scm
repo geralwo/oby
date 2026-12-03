@@ -10,10 +10,10 @@
   target: (identifier) @name
   value: (enum_literal)) @item
 
-; `X = packed T[N] { ... }`
+; `X = struct T[N] { ... }`
 (assignment
   target: (identifier) @name
-  value: (packed_literal)) @item
+  value: (struct_literal)) @item
 
 ; `name = (params) -> ret { ... }` and `name = <T>(params) -> ret { ... }`
 (assignment
@@ -34,8 +34,6 @@
 (binding
   name: (identifier) @name) @item
 
-(local_binding
-  name: (identifier) @name) @item
 
 ; `::name = value` in a type body.
 (static_member
@@ -65,3 +63,6 @@
     (parenthesized_expression)
     (global_variable)
   ]) @item
+
+(type_alias name: (identifier) @name) @item
+(extern_block name: (identifier) @name) @item

@@ -4,17 +4,17 @@
 
 // The parameter `x` and the member `x` collide: `{ x = x }` would bind the
 // value to the member (0), not the parameter.
-Thing = type {
-	x = 0
-	::new = (int x) -> Thing {
-		return { x = x }
+Thing := type {
+	x := 0
+	::new := (int x) -> Thing {
+		return { x := x }
 	}
 }
 
 // The member `inner` collides with the type `inner`.
-inner = type {
-	v = 0
+inner := type {
+	v := 0
 }
-holder = type {
-	inner = inner::new()
+holder := type {
+	inner := inner::new()
 }

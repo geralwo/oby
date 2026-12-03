@@ -1,0 +1,60 @@
+// A game's per-frame work without the terminal: entity state in an array,
+// movement with wall bounces, and an O(n^2) collision pass. This is the shape
+// a real game loop spends its time in, minus the I/O.
+
+Entity := type {
+	int x = 0
+	int y = 0
+	int dx = 0
+	int dy = 0
+
+	::new := () -> Entity { return {} }
+}
+
+step := (Entity[] es, int n) -> int {
+	for (i := 0; i < n; i += 1) {
+		e := es[i]
+		e.x += e.dx
+		e.y += e.dy
+		if e.x < 0 or e.x > 640 {
+			e.dx = -e.dx
+		}
+		if e.y < 0 or e.y > 480 {
+			e.dy = -e.dy
+		}
+	}
+
+	hits := 0
+	for (i := 0; i < n; i += 1) {
+		a := es[i]
+		for (j := i + 1; j < n; j += 1) {
+			b := es[j]
+			ddx := a.x - b.x
+			ddy := a.y - b.y
+			if ddx * ddx + ddy * ddy < 100 {
+				hits += 1
+			}
+		}
+	}
+	return hits
+}
+
+run := (int frames, int n) -> int {
+	Entity[] es = []
+	for (i := 0; i < n; i += 1) {
+		e := Entity()
+		e.x = (i * 37) % 640
+		e.y = (i * 53) % 480
+		e.dx = 1 + (i % 3)
+		e.dy = 1 + (i % 5)
+		es.push(e)
+	}
+
+	hits := 0
+	for (f := 0; f < frames; f += 1) {
+		hits += step(es, n)
+	}
+	return hits
+}
+
+print(int::to_str(run(200, 60)))

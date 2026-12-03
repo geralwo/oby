@@ -3,6 +3,8 @@
 #include <string.h>
 #include <limits.h>
 #include <inttypes.h>
+#include <float.h>
+#include <math.h>
 #include "native/strings.h"
 #include "native/native.h"
 #include "core/string.h"
@@ -13,6 +15,76 @@ typedef struct { String *a, *b; } concat_args;
 typedef struct { String *s; int32_t start, end; } slice_args;
 typedef struct { Array *bytes; int32_t start, count; } from_bytes_args;
 typedef struct { String *s; } str_args;
+
+typedef struct { float value; } from_float_args;
+typedef struct { float value; int32_t decimals; } from_float_fixed_args;
+
+/* Nonfinite spellings are independent of the C library's formatting choices. */
+static const char *float_special(float value) {
+    if (isnan(value)) return "nan";
+    if (isinf(value)) return signbit(value) ? "-inf" : "inf";
+    return NULL;
+}
+
+/* str_from_float(float) -> String: compact, lossless float conversion. */
+static void nat_str_from_float(void *args, void *result) {
+    from_float_args *a = args;
+    String *text = NULL;
+    const char *special = float_special(a->value);
+    if (special) text = string_new(special);
+    else {
+        char buf[48];
+        for (int precision = 1; precision <= FLT_DECIMAL_DIG; ++precision) {
+            int n = snprintf(buf, sizeof buf, "%.*g", precision, (double)a->value);
+            if (n < 0 || (size_t)n >= sizeof buf) {
+                native_error("from_float() could not format value");
+                memcpy(result, &text, sizeof text);
+                return;
+            }
+            /* Match String.to_float's strtod followed by a float conversion. */
+            if ((float)strtod(buf, NULL) == a->value) {
+                text = string_new_len(buf, (size_t)n);
+                break;
+            }
+        }
+    }
+    if (!text) native_error("out of memory formatting float");
+    memcpy(result, &text, sizeof text);
+}
+
+/* str_from_float_fixed(float, int) -> String: fixed decimal places. */
+static void nat_str_from_float_fixed(void *args, void *result) {
+    from_float_fixed_args *a = args;
+    String *text = NULL;
+    if (a->decimals < 0) native_error("from_float() requires a non-negative decimal count");
+    else {
+        const char *special = float_special(a->value);
+        if (special) text = string_new(special);
+        else {
+            int n = snprintf(NULL, 0, "%.*f", (int)a->decimals, (double)a->value);
+            if (n < 0 || (size_t)n > SIZE_MAX - sizeof(String) - 1) {
+                native_error("from_float() formatted value is too large");
+                memcpy(result, &text, sizeof text);
+                return;
+            }
+            text = string_alloc((size_t)n);
+            if (text) {
+                int written = snprintf(string_data_mut(text), (size_t)n + 1,
+                                       "%.*f", (int)a->decimals, (double)a->value);
+                if (written != n) {
+                    string_free(text);
+                    text = NULL;
+                    native_error("from_float() could not format value");
+                    memcpy(result, &text, sizeof text);
+                    return;
+                }
+                string_finalize(text, (size_t)n);
+            }
+        }
+        if (!text) native_error("out of memory formatting float");
+    }
+    memcpy(result, &text, sizeof text);
+}
 
 /* str_concat(String a, String b) -> String */
 static void nat_str_concat(void *args, void *result) {
@@ -33,6 +105,7 @@ static void nat_str_slice(void *args, void *result) {
     int64_t start = a->start;
     int64_t end = a->end;
     if (start < 0) start = 0;
+    if (start > (int64_t)s->length) start = (int64_t)s->length;
     if (end < start) end = start;
     if (end > (int64_t)s->length) end = (int64_t)s->length;
     *(String **)result = string_new_len(string_data(s) + start, (size_t)(end - start));
@@ -129,6 +202,20 @@ static void nat_str_to_float(void *args, void *result) {
     double v = strtod(buf, &end);
     if (end == buf || !only_space(end)) { *(float *)result = 0.0f; return; }
     *(float *)result = (float)v;
+}
+
+/* Generic decimal-to-binary64 primitive. No fixed token buffer or JSON rules.
+   Strings are NUL-terminated; the explicit length rejects embedded NUL input. */
+static void nat_str_to_double(void *args, void *result) {
+    str_args *a = args;
+    if (!a->s) { *(double *)result = 0.0; return; }
+    const char *text = string_data(a->s);
+    char *end = NULL;
+    double value = strtod(text, &end);
+    const char *limit = text + a->s->length;
+    if (end == text) { *(double *)result = 0.0; return; }
+    while (end < limit && (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')) end++;
+    *(double *)result = end == limit ? value : 0.0;
 }
 
 /* ------------------------------------------------------------------ */
@@ -267,18 +354,49 @@ static void nat_str_buf_build(void *args, void *result) {
     *(String **)result = s;
 }
 
+static void nat_str_from_cstr(void *args, void *result) {
+    const char *pointer;
+    memcpy(&pointer, args, sizeof pointer);
+    String *text = NULL;
+    if (!pointer) native_error("from_cstr() requires a non-null C string");
+    else {
+        text = string_new(pointer);
+        if (!text) native_error("out of memory copying C string");
+    }
+    memcpy(result, &text, sizeof text);
+}
+
+static void nat_str_to_cstr(void *args, void *result) {
+    String *text;
+    memcpy(&text, args, sizeof text);
+    const char *pointer = NULL;
+    if (!text) native_error("to_cstr() requires a non-null String");
+    else if (memchr(string_data(text), 0, text->length))
+        native_error("to_cstr() rejects embedded NUL bytes");
+    else pointer = string_data(text);
+    memcpy(result, &pointer, sizeof pointer);
+}
+
 void strings_register_natives(void) {
-    native_add("str_concat", nat_str_concat, "(String, String) -> String");
-    native_add("str_slice", nat_str_slice, "(String, int, int) -> String");
-    native_add("str_from_bytes", nat_str_from_bytes, "(byte[], int, int) -> String");
+    native_add_borrowing("str_from_float", nat_str_from_float, "(float) -> String", true);
+    native_add_borrowing("str_from_float_fixed", nat_str_from_float_fixed, "(float, int) -> String", true);
+    native_add_borrowing("str_from_cstr", nat_str_from_cstr, "(ref<byte>) -> String", true);
+    native_add("str_to_cstr", nat_str_to_cstr, "(String) -> ref<byte>");
+    native_add_borrowing("str_concat", nat_str_concat, "(String, String) -> String", true);
+    native_add_borrowing("str_slice", nat_str_slice, "(String, int, int) -> String", true);
+    native_add_borrowing("str_from_bytes", nat_str_from_bytes, "(byte[], int, int) -> String", true);
     native_add("str_to_int", nat_str_to_int, "(String) -> int");
     native_add("str_to_float", nat_str_to_float, "(String) -> float");
-    native_add("str_buf_add_str", nat_str_buf_add_str, "(byte[], String) -> byte[]");
-    native_add("str_buf_add_int", nat_str_buf_add_int, "(byte[], int64) -> byte[]");
-    native_add("str_buf_add_uint32", nat_str_buf_add_uint32, "(byte[], uint) -> byte[]");
-    native_add("str_buf_add_uint64", nat_str_buf_add_uint64, "(byte[], uint64) -> byte[]");
-    native_add("str_buf_add_float", nat_str_buf_add_float, "(byte[], double) -> byte[]");
-    native_add("str_buf_add_any", nat_str_buf_add_any, "(byte[], object) -> byte[]");
+    native_add("str_to_double", nat_str_to_double, "(String) -> double");
+    /* The buffer builders borrow and grow the caller's buffer in place (the
+       object keeps its identity) and return it; the result is never a fresh
+       allocation, so a stored-back result never double-frees. */
+    native_add_borrowing("str_buf_add_str", nat_str_buf_add_str, "(byte[], String) -> byte[]", false);
+    native_add_borrowing("str_buf_add_int", nat_str_buf_add_int, "(byte[], int64) -> byte[]", false);
+    native_add_borrowing("str_buf_add_uint32", nat_str_buf_add_uint32, "(byte[], uint) -> byte[]", false);
+    native_add_borrowing("str_buf_add_uint64", nat_str_buf_add_uint64, "(byte[], uint64) -> byte[]", false);
+    native_add_borrowing("str_buf_add_float", nat_str_buf_add_float, "(byte[], double) -> byte[]", false);
+    native_add_borrowing("str_buf_add_any", nat_str_buf_add_any, "(byte[], object) -> byte[]", false);
     native_add("str_buf_scratch", nat_str_buf_scratch, "() -> byte[]");
     native_add("str_buf_build", nat_str_buf_build, "(byte[]) -> String");
 }

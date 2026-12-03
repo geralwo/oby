@@ -1,0 +1,28 @@
+check := (int condition) {
+    assert(condition, "temporary checkpoint test failed")
+}
+
+left := () -> String {
+    return "left=${42}"
+}
+
+right := () -> String {
+    size := "${12345}".length
+    size += "${67890}".length
+    // The caller's left operand is still live through both rewinds.
+    check(size == 10)
+    return "left=${42}"
+}
+
+same := left() == right()
+check(same)
+
+total := 0
+total += "before ${12}".length
+total += "${total} after".length
+check(total == 16)
+
+// A short-circuit branch can skip all arena work in the statement.
+short := 0 and "${123}".length
+check(short == 0)
+print("temporary checkpoints ok\n")

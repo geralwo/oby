@@ -1,0 +1,73 @@
+==================
+Type-first nominal declarations and aliases
+==================
+type Counter = {
+    private value := 0
+    ::new := () -> Counter { return {} }
+    get := () -> int { return self.value }
+}
+type Box<T> = { T[] items = [] }
+type Alias = Counter
+type Bytes = byte[]
+type Split =
+{
+    value := 3
+}
+Legacy := type { value := 1 }
+
+---
+
+(source_file
+  (type_alias
+    (identifier)
+    (table_literal
+      (private_declaration
+        (assignment
+          (identifier)
+          (number)))
+      (static_member
+        (identifier)
+        (function_literal
+          (identifier)
+          (block
+            (return_statement
+              (table_literal)))))
+      (assignment
+        (identifier)
+        (function_literal
+          (identifier)
+          (block
+            (return_statement
+              (member_expression
+                (identifier)
+                (identifier))))))))
+  (type_alias
+    (identifier)
+    (type_parameters
+      (identifier))
+    (table_literal
+      (binding
+        (array_type
+          (identifier))
+        (identifier)
+        (array_literal))))
+  (type_alias
+    (identifier)
+    (identifier))
+  (type_alias
+    (identifier)
+    (array_type
+      (identifier)))
+  (type_alias
+    (identifier)
+    (table_literal
+      (assignment
+        (identifier)
+        (number))))
+  (assignment
+    (identifier)
+    (type_literal
+      (table_literal
+        (assignment
+          (identifier)
+          (number))))))

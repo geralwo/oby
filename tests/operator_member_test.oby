@@ -1,8 +1,8 @@
 // An operator is a member name: `::+` inside a type body (Decision 2).
-Vec = type {
-	x = 0
-	::new = () -> Vec { return {} }
-	::+ = (Vec a, Vec b) -> Vec { return a }
+Vec := type {
+	x := 0
+	::new := () -> Vec { return {} }
+	::+ := (Vec a, Vec b) -> ref<Vec> { return a }
 }
-v = Vec()
+v := Vec()
 print("ok ${v.x}\n")

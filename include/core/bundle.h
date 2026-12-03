@@ -6,10 +6,9 @@
 #include <stdint.h>
 #include <stdio.h>
 
-/* Standalone executables: a payload appended to the toolchain binary, followed
-   by a fixed footer. The OS loader ignores trailing bytes, so a bundled binary
-   is still a valid executable and an unbundled one behaves as the plain tool.
-   See plans/self_bundle.md. */
+/* Standalone applications: a serialized artifact appended to the runtime-only
+   runner, followed by a fixed footer. The development tool is not shipped.
+   See docs/backends.md. */
 
 #define OBY_BUNDLE_MAGIC "OBYBUNDLE"  /* 9 bytes, not NUL-terminated in the file */
 #define OBY_BUNDLE_FOOTER_SIZE 25
@@ -17,7 +16,7 @@
 _Static_assert(sizeof(OBY_BUNDLE_MAGIC) - 1 == 9, "bundle magic must be 9 bytes");
 
 enum {
-    OBY_BUNDLE_TYPE_IMAGE = 1, /* bytecode image (vm/image.h) */
+    OBY_BUNDLE_TYPE_IMAGE = 1, /* bytecode image (bytecode/image.h) */
 };
 
 /* The 25 bytes at the end of a bundled binary, in order:

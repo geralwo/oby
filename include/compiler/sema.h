@@ -2,6 +2,7 @@
 #define OBY_SEMA_H
 
 #include "compiler/ast.h"
+#include "interface/native.h"
 #include "compiler/type.h"
 #include "compiler/diag.h"
 #include "core/arena.h"
@@ -17,6 +18,7 @@ typedef struct {
     ASTNode *program;
     const char *file;
     const char *source;
+    bool is_prelude;
     /* The number of global symbols when this unit's types finished
        registering: the types this file (and its imports) can see. Files
        loaded later — the script after the prelude — sit past this point, so
@@ -39,27 +41,42 @@ typedef struct {
     bool had_error;
     Diagnostics *diag;
     Array *programs;        /* Array of ProgramUnit* (incl. imports) */
+    bool loading_prelude;
     Array *loaded;          /* Array of char* (resolved import paths) */
     const char *main_dir;   /* directory of the entry file */
     size_t global_size;     /* bytes of global storage assigned */
     int func_depth;         /* >0 while checking a function body */
+    Scope *ownership_scope; /* innermost lexical block, excluding for headers */
     int loop_depth;         /* >0 while checking a loop body */
     int cur_func;           /* nesting id of the function body being checked (0 = top level) */
     int func_seq;           /* source of `cur_func` ids */
     Array *func_stack;      /* Array of ASTNode* (function literals being checked, innermost last) */
-    int allow_local;        /* >0 while a `local` is permitted even outside a function */
     int in_default;         /* >0 while checking an instance member's initializer */
     Symbol *default_member;  /* the member whose initializer is being checked, or NULL */
+    int in_callee;          /* >0 while resolving a call's callee: not a value read */
+    int in_receiver;        /* >0 while resolving a call's receiver: a tracked
+                               borrow, verified once the method is picked */
     Scope *field_enclosing; /* scope around a `{}` literal whose members shadow it */
+    Type *access_owner;    /* lexical type granting private access */
     Type *cur_owner;        /* type whose member function body is being checked */
     Symbol *cur_receiver;   /* that method's receiver parameter, or NULL */
     int inst_depth;         /* >0 while checking an instantiated generic body */
     Array *inst_frames;     /* Array of InstFrame: bodies being checked, innermost last */
     bool defer_inst;        /* while registering: instances queue for checking */
     Array *pending_insts;   /* Array of Type* whose body has not been checked */
+    NativeCatalog natives; /* supplied declarations, no native implementations */
+    Array *source_natives; /* SourceNative: checked C declarations, data only */
+    Type *extern_namespace; /* current named C block, or NULL for global declarations */
     SourceReadFn read_source; /* optional `use` lookup (NULL: embedded + disk) */
     void *read_ctx;         /* its context */
 } Sema;
+
+typedef struct {
+    ASTNode *declaration;
+    const char *file;
+    const char *library;
+    const char *id;
+} SourceNative;
 
 void sema_init(Sema *s, Arena *arena, Diagnostics *diag);
 /* `path` is the entry file path; used to resolve relative `use` imports. */

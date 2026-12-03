@@ -1,0 +1,38 @@
+// Member enums are types, with no per-instance storage. Forward references
+// and simple names work in defaults, explicit members and method signatures.
+Token := type {
+	kind := Token::Type::Invalid
+	Type explicit = Type::Identifier
+	set := (Type kind) -> Type { self.kind = kind; return self.kind }
+	Type := enum { Identifier, Number, Invalid }
+}
+Token t = {}
+print("${t.kind} ${t.explicit} ${t.set(Token::Type::Number)}\n")
+Token::Type kind = Token::Type::Identifier
+print("${kind}\n")
+
+// Each owner has its own namespace, including qualified owner types.
+Outer := type {}
+Outer::Inner := type {
+	Type := enum { First = 4, Second }
+	Type value = Type::Second
+}
+Outer::Inner inner = {}
+print("${inner.value} ${Outer::Inner::Type::First}\n")
+
+// Enum values that need runtime initialization are emitted with the owner.
+Labels := type {
+	Name := enum { First = "first", Second = "second" }
+	name := Name::Second
+}
+Labels labels = {}
+print("${labels.name} ${Labels::Name::First}\n")
+
+// Generic owners collect a distinct enum for each instantiated body.
+Box := type<T> {
+	Kind := enum { Empty, Full }
+	Kind kind = Kind::Full
+}
+Box<int> a = {}
+Box<String> b = {}
+print("${a.kind} ${b.kind}\n")

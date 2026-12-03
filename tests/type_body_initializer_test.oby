@@ -1,0 +1,62 @@
+// A table body's initializer statements: `member.member = value` runs after
+// every member is built, in source order. The target must start at a member of
+// the object under construction — that is what keeps a table body a
+// declaration list rather than a statement list.
+
+// --- a type body: the nested member is wired at construction ---
+Box := type {
+	::new := () -> Box { return {} }
+	n := 0
+	inner := { x := 0 }
+	inner.x = 5
+}
+b := Box()
+print("${b.inner.x}\n")
+
+// --- a `{}` literal, structural and with a declared type ---
+o := { inner := { x := 0 }  inner.x = 6 }
+print("${o.inner.x}\n")
+
+// --- ordering: an initializer runs after *every* member, so it may read one
+// declared after it (a member default may not) ---
+Late := type {
+	::new := () -> Late { return {} }
+	inner := { x := 0 }
+	inner.x = n
+	n := 7
+}
+l := Late()
+print("${l.inner.x}\n")
+
+// --- a deeper path ---
+Deep := type {
+	::new := () -> Deep { return {} }
+	a := { b := { c := 0 } }
+	a.b.c = 8
+}
+d := Deep()
+print("${d.a.b.c}\n")
+
+// --- every construction runs them, and each gets its own nested object ---
+first := Box()
+second := Box()
+second.inner.x = 9
+print("${first.inner.x} ${second.inner.x}\n")
+
+// --- the composition pattern: a plain function member wired into a nested
+// object, with no constructor and no closure ---
+type UpdateFn = (float) -> void
+
+GameObject := type {
+	::new := () -> GameObject { return {} }
+	UpdateFn update = null
+}
+
+Ctrl := type {
+	go := GameObject()
+	UpdateFn update = (float dt) -> void { print("tick ${dt}\n") }
+	go.update = update
+	::new := () -> Ctrl { return {} }
+}
+c := Ctrl()
+c.go.update(1.5f)

@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include "interface/native.h"
 
 /*
  * Native (C) functions callable from OBY through `extern`.
@@ -19,7 +20,7 @@
  * A tagged argument (String, Array, `{}`, function, closure) is a pointer to
  * its `Obj`; `null` is NULL. A packed argument is its raw bytes.
  */
-typedef void (*NativeFn)(void *args, void *result);
+
 
 /* Registry lifecycle. The other functions call this lazily, so an explicit
    call is only needed to control when the table is first allocated. */
@@ -28,9 +29,13 @@ void native_init(void);
 /* Register `fn` under `name` (the C symbol written after `extern`), with its
    signature in the compiler's own rendering (`(int, byte[], int) -> int`).
    The compiler checks every `extern` declaration against it, so the two cannot
-   drift, and the image fingerprint covers it. Returns false if the name is
+   drift, and artifacts carry their own referenced declaration table. Returns false if the name is
    already registered. */
 bool native_add(const char *name, NativeFn fn, const char *sig);
+/* Audited native that never retains, frees, or returns an alias of an argument. */
+bool native_add_borrowing(const char *name, NativeFn fn, const char *sig, bool returns_owned);
+bool native_borrows_arguments(int id);
+bool native_returns_owned(int id);
 
 /* Look up a native by name. Returns its id, or -1 if not found. */
 int native_find(const char *name);
@@ -45,15 +50,14 @@ const char *native_sig(int id);
 /* Invoke the native with `id`: `slots` is the argument block and `result` the
    result slot (the same address, in the VM). Does nothing for an invalid id. */
 void native_call(int id, void *slots, void *result);
+void native_error(const char *message);
+const char *native_last_error(void);
 
 /* Register the built-in natives the prelude depends on. Idempotent. */
 void native_register_std(void);
 
-/* A hash of the registered native names and signatures in id order. A bytecode
-   image records the fingerprint of the table that compiled it; a runner whose
-   table differs refuses the image instead of calling the wrong C function.
-   Registers the built-in natives first, so the value is the same in every
-   process. */
-uint64_t native_fingerprint(void);
+/* Explicit application wiring for compiler declarations and VM implementations. */
+NativeCatalog native_catalog(void);
+const NativeHost *native_host(void);
 
 #endif // OBY_NATIVE_H

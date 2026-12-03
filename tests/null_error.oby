@@ -4,20 +4,20 @@
 int n = null
 
 // A binding cannot take its type from null.
-x = null
+x := null
 
-f = () -> int {
-	local y = null
+f := () -> int {
+	y := null
 	return 0
 }
 
 // Nor can a member.
-Holder = type {
-	s = null
+Holder := type {
+	s := null
 }
 
 // Nor an array's element type.
-arr = [null, null]
+arr := [null, null]
 
 // Ordering against null is meaningless.
-cmp = null < 5
+cmp := null < 5

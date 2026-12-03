@@ -1,0 +1,63 @@
+// Static storage owns the singleton; member chains must continue through its value.
+Drawable := type {
+    draws := 0
+    draw := () -> void { draws += 1 }
+}
+
+RenderServer := type {
+    private RenderServer ::instance = null
+    objects := List<ref<Drawable>>()
+    frame_count := 0
+    ::new := () -> ref<RenderServer> {
+        if RenderServer::instance == null { RenderServer::instance = {} }
+        return RenderServer::instance
+    }
+    register := (ref<Drawable> d) { objects.push(d) }
+    ::render := () {
+        if RenderServer::instance == null { return }
+        RenderServer::instance.objects.foreach((ref<Drawable> d) { d.draw() })
+        RenderServer::instance.frame_count += 1
+    }
+    ::frames := () -> int {
+        if RenderServer::instance == null { return 0 }
+        return RenderServer::instance.frame_count
+    }
+    ::set_frames := (int n) { RenderServer::instance.frame_count = n }
+    ::count := () -> int { return RenderServer::instance.objects.length() }
+    ::drawer := () -> () -> void { return RenderServer::instance.objects.clear }
+}
+
+RenderServer::render()
+assert(RenderServer::frames() == 0)
+// Discarding the borrowed constructor result must leave the static owner alive.
+RenderServer()
+RenderServer::render()
+assert(RenderServer::frames() == 1 and RenderServer::count() == 0)
+server := RenderServer()
+Drawable d = {}
+server.register(d)
+RenderServer::render()
+RenderServer::render()
+assert(d.draws == 2 and RenderServer::frames() == 3)
+RenderServer::set_frames(10)
+assert(RenderServer::frames() == 10)
+clear := RenderServer::drawer()
+clear()
+assert(RenderServer::count() == 0)
+RenderServer::render()
+assert(d.draws == 2 and RenderServer::frames() == 11)
+
+Point := struct { int x; int y }
+Box := type {
+    Point point = Point()
+}
+Holder := type {
+    Box ::instance = { point = Point(3, 4) }
+}
+assert(Holder::instance.point.x == 3)
+Holder::instance.point.x = 7
+assert(Holder::instance.point.x == 7 and Holder::instance.point.y == 4)
+// A static accessed through a null value must not evaluate that value's fields.
+Holder missing = null
+assert(missing::instance.point.x == 7)
+print("static instance chains ok\n")

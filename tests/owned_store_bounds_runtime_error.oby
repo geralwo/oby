@@ -1,0 +1,7 @@
+run := () {
+    values := ["value ${1}"]
+    replacement := "value ${2}"
+    values[3] = replacement
+}
+
+run()

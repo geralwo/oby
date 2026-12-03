@@ -4,14 +4,14 @@ A `{}` object (dynamic or nominal) is a heap block:
 
 ```c
 typedef struct Object {
-    Obj base;   /* kind = OBJ_OBJECT; size = the field bytes */
+    Obj base;   /* kind = OBJ_OBJECT; size = bytes after Obj */
     /* the field bytes follow */
 } Object;
 ```
 
-- **`base.size`** is the total bytes of field storage, fixed when the object is
-  created. The compiler lays every member out at a byte offset sized from its
-  type, so the layout is known statically.
+- **`base.size`** covers the bytes after `Obj`, including the remainder of the
+  header and the fixed field storage. The compiler lays out field byte offsets
+  from their types.
 - The field bytes follow the header **in the same allocation** and are zeroed,
   so every field starts zeroed: a packed field is `0`, a tagged field is
   `null`.
@@ -26,13 +26,24 @@ struct. A packed member (`vec2i`, `int`, ...) is stored inline with no boxing;
 a tagged member (`String`, array, nested object) takes a pointer slot.
 `player.pos.x = 9` writes four bytes and leaves `pos.y` alone.
 
-A tagged member holds a pointer to its heap value. Objects are freed manually
-(`object_free`); there is no GC.
+A tagged member holds a pointer. Ordinary heap fields own their stored
+allocations; `ref<T>` fields are non-owning. Both nominal objects and bare `{}`
+objects receive compiler-generated lexical cleanup. `malloc<T>()` deliberately
+creates a manual allocation; `free(value)` destroys it using its concrete type.
+The 8-byte header contains no ownership or descriptor pointer. A shared static
+destruction schema describes owned fields. See [memory](memory.md).
 
 `String` and `Array` are heap values too — every heap value starts with the
 same `Obj` header (`core/object.h`) — but they are not `Object`s: their
 intrinsic fields (`buffer`, `length`) are addressed by index and computed by
 the VM.
+
+Nominal single inheritance preserves the complete base storage prefix, including
+padding and method offsets. Overrides replace inherited function slots; generic
+virtual method specializations receive shared slots before layout is finalized.
+Instance calls and bound callbacks load these slots. No vtable pointer or runtime
+type descriptor is added. Concrete cleanup schemas cover base and child fields;
+polymorphic base views are non-owning.
 
 ## Not yet
 

@@ -1,0 +1,11 @@
+// `sort_list` needs `<` on the element type. The error is at the call, not at
+// the instantiation of the list: a `List<Thing>` is fine on its own.
+
+Thing := type {
+	int x = 0
+	::new := () -> Thing { return {} }
+}
+
+xs := List<Thing>()
+xs.push(Thing())
+sort_list(xs)

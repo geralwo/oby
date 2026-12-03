@@ -1,0 +1,41 @@
+type Early extends Late = {
+    seed = 12
+    override step := (int amount) -> int { return super.step(amount) + 10 }
+    override external := () -> int { return super.external() + 1 }
+}
+type Late = {
+    seed := 2
+    doubled := seed * 2
+    step := (int amount) -> int { return self.seed + amount }
+    step := (String text) -> int { return text.length }
+}
+Late.external := () -> int { return self.seed }
+Early early = {}
+ref<Late> view = early
+assert(early.doubled == 24)
+assert(view.step(3) == 25)
+assert(early.step("hello") == 5)
+assert(view.external() == 13)
+bound := view.external
+assert(bound() == 13)
+read := (Late value) -> int { return value.external() }
+assert(read(early) == 13)
+
+type WithDefault = {
+    read := () -> int { return 1 }
+    initial := read()
+}
+type Specialized extends WithDefault = {
+    override read := () -> int { return 9 }
+}
+Specialized specialized = {}
+assert(specialized.initial == 9)
+
+type ExternalBase = {}
+type ExternalChild extends ExternalBase = {}
+ExternalBase.number := () -> int { return 3 }
+override ExternalChild.number := () -> int { return super.number() + 4 }
+ExternalChild external = {}
+ref<ExternalBase> base = external
+assert(base.number() == 7)
+print("advanced inheritance ok\n")

@@ -1,0 +1,169 @@
+check := (int ok, String label) {
+    if not ok { panic("regex check failed: ${label}") }
+}
+check("abc123" =~ /\d+/, "substring operator")
+check(not ("abc" =~ /\d+/), "operator no match")
+check(/\d+/.full_match("123"), "full match")
+check(not /\d+/.full_match("abc123"), "full match rejects prefix")
+check(not /\d+/.full_match("123abc"), "full match rejects suffix")
+check(not /\d+/.full_match(""), "plus requires input")
+check(/a|ab/.full_match("ab"), "full match revisits alternatives")
+check(/a*?/.full_match("aaa"), "full match revisits lazy repetition")
+
+r := /(\d{4})-(\d{2})-(\d{2})/
+m := r.find("Date: 2026-11-30!")
+check(m != null, "date found")
+check(m.group(0) == "2026-11-30", "whole capture")
+check(m.group(1) == "2026" and m.group(2) == "11" and m.group(3) == "30", "date captures")
+check(m.start() == 6 and m.end() == 16, "absolute whole offsets")
+check(m.start(2) == 11 and m.end(2) == 13, "absolute capture offsets")
+check(m.group_count() == 3, "group count")
+check(m.group(-1) == null and m.group(4) == null, "invalid groups")
+check(m.start(-1) == -1 and m.end(4) == -1, "invalid offsets")
+
+optional := /(a)?()b/.find("b")
+check(optional.group(1) == null and optional.start(1) == -1, "unmatched capture")
+check(optional.group(2) == "" and optional.start(2) == 0 and optional.end(2) == 0, "empty capture")
+repeated := /(\d)+/.find("123")
+check(repeated.group(0) == "123" and repeated.group(1) == "3", "last repeated capture")
+nested := /((a)(?:b(c)))/.find("abc")
+check(nested.group_count() == 3 and nested.group(1) == "abc" and nested.group(2) == "a" and nested.group(3) == "c", "nested numbering")
+
+first := /a|aa/.find("aa")
+check(first.group(0) == "a", "ordered alternatives")
+longest := /aa|a/.find("aa")
+check(longest.group(0) == "aa", "higher priority pending match")
+greedy := /a+/.find("baaa!")
+check(greedy.group(0) == "aaa" and greedy.start() == 1, "greedy")
+lazy := /a+?/.find("baaa!")
+check(lazy.group(0) == "a", "lazy")
+backtrack := /(a*)a/.find("aaa")
+check(backtrack.group(0) == "aaa" and backtrack.group(1) == "aa", "greedy capture priority")
+history := /(?:(a)|b)+/.find("ab")
+check(history.group(1) == "a", "last participating capture retained")
+empty_loop := /((?:a?)*)b/.find("aaab")
+check(empty_loop.group(0) == "aaab", "nullable repetition terminates")
+check(/(?:)*/.is_match(""), "empty star terminates")
+check(/(?:)+/.is_match(""), "empty plus terminates")
+nullable_capture := /(a?)*/.find("aaa")
+check(nullable_capture.group(0) == "aaa" and nullable_capture.group(1) == "", "last empty iteration capture")
+nullable_priority := /(|a)*/.find("aaa")
+check(nullable_priority.group(0) == "" and nullable_priority.group(1) == "", "preferred empty alternative")
+nullable_nested := /((ab)?)*/.find("ab")
+check(nullable_nested.group(1) == "" and nullable_nested.group(2) == "ab", "nested nullable capture history")
+
+check(/a{0}/.full_match(""), "zero repeat")
+check(/a{3}/.full_match("aaa"), "exact repeat")
+check(/a{2,4}/.full_match("aaa") and not /a{2,4}/.full_match("a"), "bounded repeat")
+check(/a{2,}/.full_match("aaaaa"), "unbounded repeat")
+bounded_lazy := /a{2,4}?/.find("aaaa")
+check(bounded_lazy.group(0) == "aa", "lazy bounded repeat")
+check(/a?b/.full_match("b") and /a?b/.full_match("ab"), "optional")
+check(/a??/.find("a").group(0) == "", "lazy optional")
+check(/a|/.is_match(""), "empty alternative")
+
+check(/[a-c0-2_]+/.full_match("abc_012"), "class ranges")
+check(/[^a-c]+/.full_match("XYZ"), "negated class")
+check(/[\dA-F]+/.full_match("A019F"), "class shorthand")
+check(/[\D]+/.full_match("abc"), "class complement shorthand")
+check(/[-a]+/.full_match("-a"), "leading hyphen")
+check(/[a-]+/.full_match("a-"), "trailing hyphen")
+check(/[\]\[]+/.full_match("]["), "escaped brackets")
+check(/\W+/.full_match("! -"), "nonword")
+check(/\s+/.full_match(" \t\r\n\x0b\x0c"), "ASCII whitespace")
+check(/\S+/.full_match("abc"), "nonspace")
+check(/\bword\b/.is_match("a word!"), "word boundaries")
+check(not /\bword\b/.is_match("sword"), "word boundary rejection")
+check(/\Bord/.is_match("word"), "nonboundary")
+check(/\b/.is_match("a") and not /\b/.is_match(""), "edge word boundaries")
+
+check(/^abc$/.is_match("abc") and not /^abc$/.is_match("abc\n"), "strict default anchors")
+check(/^abc$/m.is_match("x\nabc\ny"), "multiline anchors")
+check(not /\Aabc\z/m.is_match("x\nabc\ny"), "absolute anchors")
+check(/\Aabc\z/.is_match("abc"), "absolute complete match")
+check(not /a.b/.is_match("a\nb") and /a.b/s.is_match("a\nb"), "dotall")
+check(/abc/i.full_match("AbC"), "ASCII case folding")
+check(/[a-z]+/i.full_match("aBcZ"), "case folded range")
+check(not /[^a]/i.is_match("A"), "fold before class negation")
+check(/^a.b$/ims.is_match("A\nB"), "combined flags")
+check(/café/.is_match("un café"), "UTF-8 literal bytes")
+check(not /^.$/.is_match("é") and /^..$/.is_match("é"), "dot consumes bytes")
+check(not /\w/.is_match("é"), "word is ASCII")
+check(/\xFF\0/.full_match("\xff\0"), "high byte and embedded NUL")
+check(/\n\r\t\x41/.full_match("\n\r\tA"), "escape decoding")
+check(/a\/b/.full_match("a/b") and /[/]/.full_match("/"), "slash delimiters")
+check(/\\/.full_match("\\"), "literal backslash")
+check(/\_\!/.full_match("_!"), "escaped punctuation")
+check(/\$\{x\}/.full_match("\${x}"), "literal has no interpolation")
+check(/=/.full_match("=") and /=~/.full_match("=~"), "slash equal rescanning")
+
+empty := /(?:)/.find("abc", 2)
+check(empty.start() == 2 and empty.end() == 2, "empty match offset")
+check(/a/.find("a", -1).start() == 0, "negative offset clamped")
+check(/(?:)/.find("a", 1).start() == 1, "empty match at end")
+check(/(?:)/.find("a", 2) == null, "past end")
+check(/^a/.find("ba", 1) == null, "offset retains original anchors")
+check(/\ba/.find("ba", 1) == null, "offset retains boundary context")
+check(/a/.find("aba", 1).start() == 2, "search from offset")
+check(/a/.find(null) == null and not /a/.is_match(null) and not /a/.full_match(null), "null input")
+Regex missing = null
+check(not ("a" =~ missing), "null regex")
+
+dynamic := Regex::compile("\\d+", "i")
+check(dynamic != null and dynamic.is_match("x12"), "dynamic pattern")
+check(Regex::compile("(") == null and Regex::last_error().contains("byte"), "compile error")
+check(Regex::compile("a") != null and Regex::last_error() == "", "compile clears error")
+check(Regex::compile(null) == null and Regex::compile("a", null) == null, "null compile arguments")
+check(Regex::compile("a", "ii") == null and Regex::compile("a", "q") == null, "invalid flags")
+invalid := ["[", "[]", "[z-a]", "[\\d-a]", "a{3,2}", "a{", "a{,2}", "a**", "a++", "a{2}+", "\\1", "\\k", "(?=a)", "(?<x>a)", "(?i)a", "\\x0", "\\", ")"]
+for (i := 0; i < invalid.length; i += 1) {
+    check(Regex::compile(invalid[i]) == null, "reject ${invalid[i]}")
+}
+check(Regex::compile("a{65537}") == null, "count limit")
+check(Regex::compile("(a{1000}){1000}") == null, "expansion limit")
+builder := StringBuilder::new()
+for (i := 0; i < 129; i += 1) { builder.append("()") }
+check(Regex::compile(builder.to_string()) == null, "capture limit")
+builder.clear()
+for (i := 0; i < 257; i += 1) { builder.append("(?:") }
+check(Regex::compile(builder.to_string()) == null, "nesting limit")
+builder.clear()
+for (i := 0; i < 256; i += 1) { builder.append("(?:") }
+builder.append("a")
+for (i := 0; i < 256; i += 1) { builder.append(")") }
+deep := Regex::compile(builder.to_string())
+check(deep != null and deep.full_match("a"), "256 levels use explicit stack")
+builder.clear()
+for (i := 0; i < 500; i += 1) { builder.append("a") }
+check(not /(a+)+b/.is_match(builder.to_string()), "nested repetition failure")
+check(not /(?:a?)*b/.is_match(builder.to_string()), "nullable repetition failure")
+
+survive := () -> RegexMatch {
+    input := "prefix ".copy() + "abc123 suffix"
+    pattern := /(abc)(\d+)/
+    return pattern.find(input)
+}
+owned := survive()
+capture := owned.group(2)
+free(owned)
+check(capture == "123", "capture independent of match and input")
+for (i := 0; i < 20; i += 1) {
+    again := r.find("2026-11-30")
+    check(again.group(2) == "11", "repeat searches")
+}
+// Delimiter handling must also work in interpolation's code scanner.
+check("${"123" =~ /\d{3}/}" == "1", "regex in interpolation")
+check("${/\}/.is_match("}")}" == "1", "brace regex in interpolation")
+check("${/[/]/.is_match("/")}" == "1", "class slash in interpolation")
+check("${12 / 3}" == "4", "division in interpolation")
+check("${'}'}" == "125", "byte brace in interpolation")
+divisor := 12
+divisor /= 3
+check(divisor == 4 and 12 / 3 == 4, "division unchanged")
+order := StringBuilder::new()
+left := () -> String { $order.append("L"); return "123" }
+right := () -> Regex { $order.append("R"); return /\d+/ }
+check(left() =~ right(), "operator function operands")
+check(order.to_string() == "LR", "operands evaluated once left to right")
+// comment /\d+/ remains a comment
+print("regex ok\n")

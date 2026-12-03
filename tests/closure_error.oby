@@ -1,8 +1,8 @@
 // Assigning to a captured variable is an error: closures capture by value.
 
-outer = () -> int {
-	local n = 1
-	local f = () -> int {
+outer := () -> int {
+	n := 1
+	f := () -> int {
 		n += 1
 		return n
 	}
@@ -10,9 +10,9 @@ outer = () -> int {
 }
 
 // A plain assignment through a captured reference value is fine, though.
-box = () -> int {
-	local state = { n = 0 }
-	local bump = () -> int {
+box := () -> int {
+	state := { n := 0 }
+	bump := () -> int {
 		state.n += 1
 		return state.n
 	}

@@ -1,8 +1,8 @@
 // Character-literal diagnostics.
 
 // Exactly one character.
-bad = 'ab'
+bad := 'ab'
 
 // Unterminated.
-other = 'x
+other := 'x
 print("done\n")

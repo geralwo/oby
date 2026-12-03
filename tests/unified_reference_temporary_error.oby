@@ -1,0 +1,2 @@
+inc := (ref<int> value) { value = 1 }
+inc(2 + 3)

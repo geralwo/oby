@@ -1,0 +1,41 @@
+type Entity = {
+    hp := 100
+    name := "entity"
+    update := (int amount = 1) -> int { self.hp += amount; return self.hp }
+    draw := () -> String { return self.name.copy() }
+    tick := () -> int { return self.update() }
+}
+type Player extends Entity = {
+    hp = 150
+    name = "player"
+    score := 5
+    override update := (int amount = 2) -> int {
+        self.score += amount
+        return super.update(amount * 2)
+    }
+    override draw := () -> String { return "hero" }
+}
+type Enemy extends Entity = {
+    override update := (int amount = 1) -> int { return super.update(-amount) }
+}
+type Boss extends Enemy = {
+    override draw := () -> String { return "boss" }
+}
+Player player = {}
+Enemy enemy = {}
+Boss boss = {}
+ref<Entity> view = player
+assert(player.hp == 150)
+assert(view.draw() == "hero")
+assert(view.update(3) == 156)
+assert(player.score == 8)
+callback := view.draw
+assert(callback() == "hero")
+assert(view.tick() == 158)
+assert(enemy.update(4) == 96)
+ref<Entity>[] objects = [player, enemy, boss]
+assert(objects[0].draw() == "hero")
+assert(objects[2].draw() == "boss")
+ref<Entity> explicit_view = ref<Entity>(player)
+assert(explicit_view.hp == 158)
+print("inheritance ok\n")

@@ -1,0 +1,72 @@
+Graphics := type {}
+Graphics::Color := struct { byte r; byte g; byte b; byte a }
+Graphics::Vector2 := struct { float x; float y }
+color := Graphics::Color(255, 128, 0, 255)
+assert(color.r == 255 and color.g == 128 and color.b == 0 and color.a == 255)
+position := Graphics::Vector2(100, 200)
+assert(position.x == 100.0f and position.y == 200.0f)
+zero := Graphics::Color()
+assert(zero.r == 0 and zero.a == 0)
+type ColorAlias = Graphics::Color
+assert(ColorAlias(1, 2, 3, 4).a == 4)
+
+Vertex := struct { byte tag; Graphics::Vector2 pos; Graphics::Color color; double weight }
+vertex := Vertex(7, Graphics::Vector2(1, 2), color, 0.1)
+assert(vertex.pos.y == 2.0f and vertex.color.g == 128)
+assert(vertex.weight == double(0.1))
+literal := Vertex(3, [4, 5], [6, 7, 8, 9], 1.5)
+assert(literal.pos.x == 4.0f and literal.color.a == 9)
+
+InitPair := struct { int x; int y }
+pair := InitPair(1, 2)
+pair = InitPair(pair.y, pair.x)
+assert(pair.x == 2 and pair.y == 1)
+calls := 0
+next := () -> int { $calls += 1; return $calls }
+ordered := InitPair(next(), next())
+assert(calls == 2 and ordered.x == 1 and ordered.y == 2)
+make_pair := (int n) -> InitPair { return InitPair(n, n + 1) }
+sum := (InitPair value) -> int { return value.x + value.y }
+assert(sum(make_pair(3)) == 7)
+construct := <T>(int x, int y) -> T { return T(x, y) }
+assert(construct<InitPair>(5, 6).y == 6)
+Triple := struct int[3]
+triple := Triple(10, 20, 30)
+assert(triple[2] == 30)
+Single := struct { double value }
+assert(Single(0.1).value == double(0.1))
+
+WithConstructor := struct { int value }
+WithConstructor::new := (int value = 5) -> WithConstructor { return [value + 10] }
+assert(WithConstructor(7).value == 17)
+assert(WithConstructor().value == 15)
+Alternative := struct { int x; int y }
+Alternative::new := (int value) -> Alternative { return [value, value] }
+assert(Alternative(4).y == 4)
+assert(Alternative(2, 3).y == 3)
+assert(Alternative().x == 0)
+
+PrivateValue := struct {
+    private int hidden
+    ::new := (int n) -> PrivateValue { return [n + 1] }
+    ::read := (PrivateValue value) -> int { return value.hidden }
+}
+assert(PrivateValue::read(PrivateValue(9)) == 10)
+ReferenceValue := struct { ref<int> pointer }
+number := 4
+reference := ReferenceValue(number)
+reference.pointer = 12
+assert(number == 12)
+Kind := enum { First = 1, Second }
+Tagged := struct { Kind kind; int value }
+assert(Tagged(Kind::Second, 7).kind == Kind::Second)
+
+Block := struct int[80]
+Wide := struct { byte tag; Block data; double tail }
+wide := Wide(5, Block(), 0.1)
+assert(wide.tag == 5 and wide.data[79] == 0 and wide.tail == double(0.1))
+type Sprite = { tint := Graphics::Color(255, 255, 255, 255) }
+type PlayerSprite extends Sprite = { tint = Graphics::Color(0, 128, 255, 255) }
+PlayerSprite player = {}
+assert(player.tint.g == 128 and player.tint.r == 0)
+print("struct initializers ok\n")

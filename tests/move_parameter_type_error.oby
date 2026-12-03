@@ -1,0 +1,4 @@
+Node := type { value := 0 }
+consume := (move Node node) {}
+type Reader = (Node) -> void
+Reader reader = consume

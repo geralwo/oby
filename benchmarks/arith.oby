@@ -1,0 +1,41 @@
+// Integer and floating-point arithmetic: the packed kinds the VM's kind
+// sub-switch covers. `int` (32-bit), `int64`, `double`, and the bitwise kit.
+
+ints := (int n) -> int {
+	acc := 0
+	for (i := 0; i < n; i += 1) {
+		acc += i * 3 - (i / 7) + (i % 5)
+	}
+	return acc
+}
+
+longs := (int n) -> int64 {
+	acc := 0
+	for (i := 0; i < n; i += 1) {
+		acc += int64(i) * 1000003
+	}
+	return acc
+}
+
+doubles := (int n) -> double {
+	acc := 0.0
+	for (i := 0; i < n; i += 1) {
+		acc = acc * 1.0000001 + 0.5
+	}
+	return acc
+}
+
+bits := (int n) -> int {
+	acc := 0
+	for (i := 0; i < n; i += 1) {
+		acc = acc ^ (i << 3)
+		acc = acc | (i >> 1)
+		acc = acc & 0xFFFFFF
+	}
+	return acc
+}
+
+print(int::to_str(ints(1000000)))
+print(int64::to_str(longs(200000)))
+print(double::to_str(doubles(500000)))
+print(int::to_str(bits(500000)))

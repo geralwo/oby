@@ -3,15 +3,15 @@
 
 int int = 2
 
-test = type {
-	v = 0
+test := type {
+	v := 0
 }
-test test = { v = 1 }
+test test = { v := 1 }
 
-f = () {
-	local int = 1
+f := () {
+	int := 1
 }
 
-g = (int int) -> int {
+g := (int int) -> int {
 	return 0
 }

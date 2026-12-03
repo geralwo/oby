@@ -1,0 +1,39 @@
+State := type { count := 0 }
+
+make_counter := () -> () -> int {
+    State state = {}
+    return () [move state] -> int { state.count += 1; return state.count }
+}
+
+run := () {
+    counter := make_counter()
+    assert(counter() == 1 and counter() == 2)
+    counters := List<() -> int>()
+    counters.push(counter)
+    assert(counter() == 3)
+    free(counters)
+
+    State state = {}
+    ref<State> reference = state
+    first := () -> int { return reference.count }
+    second := () -> int { return reference.count + 1 }
+    state.count = 7
+    assert(first() == 7 and second() == 8)
+    free(first)
+    free(second)
+    assert(state.count == 7)
+
+    text := "before"
+    for (i := 0; i < 100; i += 1) {
+        text = "iteration ${i}"
+        if i == 10 { continue }
+        if i == 20 { break }
+    }
+    assert(text == "iteration 20")
+    original := "independent ${42}"
+    copied := original.copy()
+    free(original)
+    assert(copied == "independent 42")
+}
+for (i := 0; i < 100; i += 1) { run() }
+print("simple closures ok\n")

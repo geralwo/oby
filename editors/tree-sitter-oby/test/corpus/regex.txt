@@ -1,0 +1,70 @@
+==================
+Regex literals, captures and division
+==================
+r := /(\d{4})-(\d{2})/im
+hit := "2026-11" =~ r
+slash := /[/]/
+equal := /=/
+operator := /=~/
+empty := /(?:)/
+result := /a+/.find("aa")
+ratio := 12 / 3
+ratio /= 2
+// /this remains a comment/
+factory := () -> Regex { return /\}/ }
+text := "${"12" =~ /\d{2}/}"
+
+---
+
+(source_file
+  (assignment
+    (identifier)
+    (regex_literal))
+  (assignment
+    (identifier)
+    (binary_expression
+      (string)
+      (identifier)))
+  (assignment
+    (identifier)
+    (regex_literal))
+  (assignment
+    (identifier)
+    (regex_literal))
+  (assignment
+    (identifier)
+    (regex_literal))
+  (assignment
+    (identifier)
+    (regex_literal))
+  (assignment
+    (identifier)
+    (call_expression
+      (member_expression
+        (regex_literal)
+        (identifier))
+      (string)))
+  (assignment
+    (identifier)
+    (binary_expression
+      (number)
+      (number)))
+  (compound_assignment
+    (identifier)
+    (compound_operator)
+    (number))
+  (comment)
+  (assignment
+    (identifier)
+    (function_literal
+      (identifier)
+      (block
+        (return_statement
+          (regex_literal)))))
+  (assignment
+    (identifier)
+    (string
+      (interpolation
+        (binary_expression
+          (string)
+          (regex_literal))))))

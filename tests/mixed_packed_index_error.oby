@@ -1,0 +1,3 @@
+Pair := struct { int x; float y }
+p := Pair()
+x := p[0]

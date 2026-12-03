@@ -6,8 +6,8 @@
 #include <string.h>
 #include "core/bundle.h"
 #include "core/object.h"
-#include "vm/image.h"
-#include "vm/opcode.h"
+#include "bytecode/image.h"
+#include "bytecode/opcode.h"
 
 #define DIR    "build/image_scratch"
 #define BINARY DIR "/app"
@@ -57,6 +57,8 @@ int main(void) {
     function_emit(helper, INSTR_ABC(OP_HALT, 0, 0, 0));
     helper->param_count = 1;
     helper->frame_size = 16;
+    helper->parameter_bytes = 4;
+    helper->align_frame = true;
     function_add_const(helper, const_int(-1));
     function_add_const(helper, const_string(string_new("")));
 
@@ -89,6 +91,7 @@ int main(void) {
                           m->code[1] == main_fn->code[1]);
         check("frame size", m->frame_size == 32 && h->frame_size == 16);
         check("param count", m->param_count == 0 && h->param_count == 1);
+        check("addressable frame metadata", h->parameter_bytes == 4 && h->align_frame && !m->align_frame);
         check("closure metadata",
               m->up_count == 2 && m->up_total == 8 && m->up_off[1] == 4 &&
                   m->up_size[0] == 4 && h->up_count == 0);
@@ -130,7 +133,7 @@ int main(void) {
     free_built(main_fn);
     free_built(helper);
 
-    /* Appending a minimal image (just HALT) to a copy of `oby` is exactly what
+    /* Appending a minimal image (just HALT) to a copy of the runner is exactly what
        `--bundle` produces: it must run, from any directory, ignoring argv. */
     check("scratch directory", system("mkdir -p " DIR) == 0);
 
@@ -141,7 +144,7 @@ int main(void) {
     unsigned char *tiny_image = image_write(one, 1, 0, 0, &tiny_len);
     check("minimal image written", tiny_image && tiny_len > 0);
 
-    check("oby copied", system("cp build/oby " BINARY) == 0);
+    check("runner copied", system("cp build/oby-run " BINARY) == 0);
     FILE *out = fopen(BINARY, "ab");
     bool bundled = false;
     if (out) {
@@ -159,7 +162,7 @@ int main(void) {
           system("cd tests && ../" BINARY " --help whatever") == 0);
 
     /* A payload type this build does not know is refused, not ignored. */
-    check("oby copied for the unknown type", system("cp build/oby " BINARY) == 0);
+    check("runner copied for the unknown type", system("cp build/oby-run " BINARY) == 0);
     FILE *weird = fopen(BINARY, "ab");
     bool footer_written = weird && bundle_write_footer(weird, 0, 9);
     if (weird) fclose(weird);

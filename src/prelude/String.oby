@@ -1,17 +1,43 @@
 // String helpers: slicing, building from bytes, and parsing numbers.
 
+// Read one byte at a byte offset. Bounds are checked by the array view;
+// UTF-8 code points may occupy several bytes. Strings stay immutable.
+String.[] := (int i) -> byte {
+	return self.buffer[i]
+}
+
 // A copy of `s` from `start` up to (not including) `end`. Out-of-range bounds
 // are clamped, so a bad slice is empty rather than an error.
-String::slice = extern str_slice(String s, int start, int end) -> String
+String.slice := extern str_slice(int start, int end) -> String
+// Borrow NUL-terminated storage. Keep self alive; C must not write or free it.
+String.to_cstr := extern str_to_cstr() -> ref<byte>
+// Copy a valid NUL-terminated C string into independently owned Oby storage.
+String::from_cstr := extern str_from_cstr(ref<byte> text) -> String
+// Explicitly allocate an independent string.
+String.copy := () -> String { return self.slice(0, self.length) }
 
 // A String built from `count` bytes of a byte array, starting at `start`.
-String::from_bytes = extern str_from_bytes(byte[] bytes, int start, int count) -> String
+String::from_bytes := extern str_from_bytes(byte[] bytes, int start, int count) -> String
+
+// Without a decimal count, use the fewest significant digits that round-trip
+// to the original float. With a count, round and keep that many decimal places.
+String::from_float := extern str_from_float(float value) -> String
+String::from_float := extern str_from_float_fixed(float value, int decimals) -> String
+
+// One byte as a one-character String: `String::from_byte('A')` is `"A"`, and
+// so is `String::from_byte(byte(65))`. For many bytes at once, push them onto
+// a `byte[]` and call `String::from_bytes` once (see `String::to_upper`).
+String::from_byte := (byte c) -> String {
+	return String::from_bytes([c], 0, 1)
+}
 
 // Parse the whole text as an integer: decimal, `0x` hex, or `0b` binary, with
 // `_` between digits as a separator; surrounding spaces are ignored. Text that
 // is not a number gives 0 — there are no exceptions to signal it.
-String::to_int = extern str_to_int(String s) -> int
-String::to_float = extern str_to_float(String s) -> float
+String.to_int := extern str_to_int() -> int
+String.to_float := extern str_to_float() -> float
+// Full-precision decimal conversion; invalid whole input gives zero.
+String.to_double := extern str_to_double() -> double
 
 // ------------------------------------------------------------------ //
 // Searching, splitting and trimming. These are written in OBY over the
@@ -20,24 +46,24 @@ String::to_float = extern str_to_float(String s) -> float
 
 // The index of `needle` in `s` at or after `from`, or -1. An empty `needle`
 // matches at `from`, clamped to the length.
-String::find_from = (String s, String needle, int from) -> int {
-	local start = from
+String.find_from := (String needle, int from) -> int {
+	start := from
 	if start < 0 {
 		start = 0
 	}
-	local n = needle.length
+	n := needle.length
 	if n == 0 {
-		if start > s.length {
-			return s.length
+		if start > self.length {
+			return self.length
 		}
 		return start
 	}
-	local last = s.length - n
+	last := self.length - n
 	while start <= last {
-		local j = 0
-		local hit = 1
+		j := 0
+		hit := 1
 		while j < n {
-			if s.buffer[start + j] != needle.buffer[j] {
+			if self.buffer[start + j] != needle.buffer[j] {
 				hit = 0
 				break
 			}
@@ -52,85 +78,85 @@ String::find_from = (String s, String needle, int from) -> int {
 }
 
 // The first index of `needle`, or -1.
-String::find = (String s, String needle) -> int {
-	return s.find_from(needle, 0)
+String.find := (String needle) -> int {
+	return self.find_from(needle, 0)
 }
 
-String::contains = (String s, String needle) -> int {
-	if s.find(needle) >= 0 {
+String.contains := (String needle) -> int {
+	if self.find(needle) >= 0 {
 		return 1
 	}
 	return 0
 }
 
-String::starts_with = (String s, String prefix) -> int {
-	if prefix.length > s.length {
+String.starts_with := (String prefix) -> int {
+	if prefix.length > self.length {
 		return 0
 	}
-	return s.find_from(prefix, 0) == 0
+	return self.find_from(prefix, 0) == 0
 }
 
-String::ends_with = (String s, String suffix) -> int {
-	local n = suffix.length
-	if n > s.length {
+String.ends_with := (String suffix) -> int {
+	n := suffix.length
+	if n > self.length {
 		return 0
 	}
-	return s.find_from(suffix, s.length - n) == s.length - n
+	return self.find_from(suffix, self.length - n) == self.length - n
 }
 
 // The parts of `s` around each `sep`. An empty `sep` gives `s` itself, and
 // places where `sep` touches are empty parts (`"a,,b".split(",")` has three).
-String::split = (String s, String sep) -> String[] {
+String.split := (String sep) -> String[] {
 	String[] parts = []
 	if sep.length == 0 {
-		parts.push(s)
+		parts.push(self.slice(0, self.length))
 		return parts
 	}
-	local start = 0
+	start := 0
 	while 1 {
-		local i = s.find_from(sep, start)
+		i := self.find_from(sep, start)
 		if i < 0 {
-			parts.push(s.slice(start, s.length))
+			parts.push(self.slice(start, self.length))
 			return parts
 		}
-		parts.push(s.slice(start, i))
+		parts.push(self.slice(start, i))
 		start = i + sep.length
 	}
 	return parts
 }
 
 // Whitespace is space, tab, carriage return and newline.
-String::trim_start = (String s) -> String {
-	local i = 0
-	while i < s.length {
-		local c = s.buffer[i]
+String.trim_start := () -> String {
+	i := 0
+	while i < self.length {
+		c := self.buffer[i]
 		if c != ' ' and c != '\t' and c != '\r' and c != '\n' {
 			break
 		}
 		i += 1
 	}
-	return s.slice(i, s.length)
+	return self.slice(i, self.length)
 }
 
-String::trim_end = (String s) -> String {
-	local i = s.length
+String.trim_end := () -> String {
+	i := self.length
 	while i > 0 {
-		local c = s.buffer[i - 1]
+		c := self.buffer[i - 1]
 		if c != ' ' and c != '\t' and c != '\r' and c != '\n' {
 			break
 		}
 		i -= 1
 	}
-	return s.slice(0, i)
+	return self.slice(0, i)
 }
 
-String::trim = (String s) -> String {
-	return s.trim_start().trim_end()
+String.trim := () -> String {
+	return self.trim_start().trim_end()
 }
 
 // 1 when `s` is empty or only whitespace.
-String::is_blank = (String s) -> int {
-	if s.trim().length == 0 {
+String.is_blank := () -> int {
+	if self.trim().length == 0 {
 		return 1
 	}
 	return 0
@@ -141,10 +167,10 @@ String::is_blank = (String s) -> int {
 // ------------------------------------------------------------------ //
 
 // ASCII case conversion: `A`-`Z` and `a`-`z` only; other bytes copy through.
-String::to_lower = (String s) -> String {
+String.to_lower := () -> String {
 	byte[] out = []
-	for (local i = 0; i < s.length; i += 1) {
-		local c = s.buffer[i]
+	for (i := 0; i < self.length; i += 1) {
+		c := self.buffer[i]
 		if c >= 'A' and c <= 'Z' {
 			c += 32
 		}
@@ -153,10 +179,10 @@ String::to_lower = (String s) -> String {
 	return String::from_bytes(out, 0, out.length)
 }
 
-String::to_upper = (String s) -> String {
+String.to_upper := () -> String {
 	byte[] out = []
-	for (local i = 0; i < s.length; i += 1) {
-		local c = s.buffer[i]
+	for (i := 0; i < self.length; i += 1) {
+		c := self.buffer[i]
 		if c >= 'a' and c <= 'z' {
 			c -= 32
 		}
@@ -168,19 +194,19 @@ String::to_upper = (String s) -> String {
 // Every occurrence of `from` replaced with `to`, left to right: `"aaa"` with
 // `("aa", "b")` is `"ba"`. An empty `from` returns `s` (nothing to find), and
 // a replacement is never rescanned.
-String::replace = (String s, String from, String to) -> String {
+String.replace := (String from, String to) -> String {
 	if from.length == 0 {
-		return s
+		return self.copy()
 	}
-	local out = ""
-	local start = 0
+	out := ""
+	start := 0
 	while 1 {
-		local i = s.find_from(from, start)
+		i := self.find_from(from, start)
 		if i < 0 {
-			local rest = s.slice(start, s.length)
+			rest := self.slice(start, self.length)
 			return "${out}${rest}"
 		}
-		local head = s.slice(start, i)
+		head := self.slice(start, i)
 		out = "${out}${head}${to}"
 		start = i + from.length
 	}
@@ -188,13 +214,13 @@ String::replace = (String s, String from, String to) -> String {
 }
 
 // The parts joined with `sep` between them, the inverse of `split`.
-String::join = (String[] parts, String sep) -> String {
-	local out = ""
-	for (local i = 0; i < parts.length; i += 1) {
+String::join := (String[] parts, String sep) -> String {
+	out := ""
+	for (i := 0; i < parts.length; i += 1) {
 		if i > 0 {
 			out = "${out}${sep}"
 		}
-		local part = parts[i]
+		part := parts[i]
 		out = "${out}${part}"
 	}
 	return out
@@ -203,14 +229,14 @@ String::join = (String[] parts, String sep) -> String {
 // `s` without one line ending: a trailing `\n`, and a `\r` before it (so LF
 // and CRLF lines both work). Nothing else is touched — `trim` would also eat
 // meaningful spaces. What `read_line` leaves on.
-String::chomp = (String s) -> String {
-	if s.ends_with("\n") == 0 {
-		return s
+String.chomp := () -> String {
+	if self.ends_with("\n") == 0 {
+		return self.copy()
 	}
-	if s.length >= 2 and s.buffer[s.length - 2] == '\r' {
-		return s.slice(0, s.length - 2)
+	if self.length >= 2 and self.buffer[self.length - 2] == '\r' {
+		return self.slice(0, self.length - 2)
 	}
-	return s.slice(0, s.length - 1)
+	return self.slice(0, self.length - 1)
 }
 
 // ------------------------------------------------------------------ //
@@ -221,69 +247,67 @@ String::chomp = (String s) -> String {
 
 // Formatting straight into a buffer: the native formats into a stack buffer
 // and appends, so a number costs no intermediate String.
-str_buf_add_int = extern str_buf_add_int(byte[] buf, int64 n) -> byte[]
-str_buf_add_float = extern str_buf_add_float(byte[] buf, double x) -> byte[]
+str_buf_add_int := extern str_buf_add_int(byte[] buf, int64 n) -> ref<byte[]>
+str_buf_add_float := extern str_buf_add_float(byte[] buf, double x) -> ref<byte[]>
 
-StringBuilder = type {
+StringBuilder := type {
 	byte[] bytes = []
 
-	::new = () -> StringBuilder {
+	::new := () -> StringBuilder {
 		return {}
 	}
 
 	// Append the bytes of `s`.
-	append = (String s) {
-		for (local i = 0; i < s.length; i += 1) {
-			bytes.push(s.buffer[i])
+	append := (String s) {
+		for (i := 0; i < s.length; i += 1) {
+			self.bytes.push(s.buffer[i])
 		}
 	}
 
-	append_byte = (byte b) {
-		bytes.push(b)
+	append_byte := (byte b) {
+		self.bytes.push(b)
 	}
 
-	append_int = (int64 n) {
-		str_buf_add_int(bytes, n)
+	append_int := (int64 n) {
+		str_buf_add_int(self.bytes, n)
 	}
 
-	append_float = (double x) {
-		str_buf_add_float(bytes, x)
+	append_float := (double x) {
+		str_buf_add_float(self.bytes, x)
 	}
 
-	length = () -> int {
-		return bytes.length
+	length := () -> int {
+		return self.bytes.length
 	}
 
-	clear = () {
-		while bytes.length > 0 {
-			bytes.pop()
+	clear := () {
+		while self.bytes.length > 0 {
+			self.bytes.pop()
 		}
 	}
 
-	to_string = () -> String {
-		return String::from_bytes(bytes, 0, bytes.length)
+	to_string := () -> String {
+		return String::from_bytes(self.bytes, 0, self.bytes.length)
 	}
 }
 
 // The lines of `s`: split on `\n`, with a trailing `\r` dropped from each line
 // (LF and CRLF text give the same lines), and a final newline not counting as
 // an empty last line. Empty text has no lines.
-String::lines = (String s) -> String[] {
+String.lines := () -> String[] {
 	String[] out = []
-	if s.length == 0 {
-		return out
-	}
-	String[] parts = s.split("\n")
-	local count = parts.length
-	if s.ends_with("\n") {
-		count -= 1
-	}
-	for (local i = 0; i < count; i += 1) {
-		local line = parts[i]
-		if line.ends_with("\r") {
-			line = line.slice(0, line.length - 1)
+	start := 0
+	for (i := 0; i <= self.length; i += 1) {
+		if i == self.length {
+			if start == i { break }
+		} else if self.buffer[i] != '\n' {
+			continue
 		}
-		out.push(line)
+		end := i
+		if end > start and self.buffer[end - 1] == '\r' { end -= 1 }
+		out.push(self.slice(start, end))
+		if i == self.length { break }
+		start = i + 1
 	}
 	return out
 }

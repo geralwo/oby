@@ -1,4 +1,4 @@
-tests/long_line_test.oby:5:152: warning: 'x' is undeclared; the assignment declares a new local (write 'local x = ...')
- 5 | ...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); x = 1 }
-   |                                                                                                 ^
+tests/long_line_test.oby:5:163: warning: '=-' assigns the negation; to subtract in place, write '-='
+ 5 | ...aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"); x := 1; x =- 1 }
+   |                                                                                                   ^
 0 errors, 1 warning

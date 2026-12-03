@@ -1,0 +1,12 @@
+// A plain function member has no receiver, so a bare sibling name is an error
+// rather than a silent read of nothing: `n` means `self.n`, and there is no
+// self. (A method — no declared type, or a declared type whose first parameter
+// is the owner — reads siblings by bare name.)
+
+type Fn = (float) -> void
+
+Ctrl := type {
+	n := 5
+	Fn cb = (float dt) -> void { print(int::to_str(self.n)) }
+	::new := () -> Ctrl { return {} }
+}

@@ -4,14 +4,15 @@
 daemon, no network. Any LSP-capable editor can use it — build it with
 `bash compile.sh`, and the server is `build/oby --lsp`. The client's language
 id is `oby` for `*.oby` files. (`editors/nvim/` holds Neovim syntax files and
-an install script for them.)
+an install script for them; `editors/vscode/` is a dependency-free client
+extension.)
 
 | Feature | Method | Notes |
 |---|---|---|
 | Live diagnostics | `textDocument/publishDiagnostics` | On open, on every change; cleared on close |
-| Hover | `textDocument/hover` | The resolved type, as a fenced markdown block |
+| Hover | `textDocument/hover` | The resolved type; a function shows its declaration with the parameters named (`(int a) -> int`), as a fenced markdown block |
 | Go to definition | `textDocument/definition` | Declarations in this file or an import; the embedded prelude has no file to jump to |
-| Completion | `textDocument/completion` | Members after `.`, statics and enum constants after `::`, names elsewhere |
+| Completion | `textDocument/completion` | Members after `.`, statics and enum constants after `::` (qualified names too, `Input::Key::`), names elsewhere |
 | Document symbols | `textDocument/documentSymbol` | Outline: types, functions, globals; members and enum constants as children |
 | Semantic tokens | `textDocument/semanticTokens/full` | Whole-file, identifiers only: declarations, references and members, with `declaration`, `static` and `defaultLibrary` |
 
@@ -35,6 +36,11 @@ What the client needs to know:
   `editors/zed/README.md`).
 * **Completion works while typing**: `.` and `::` complete members and statics,
   and the text on the line does not have to parse.
+* **Semantic tokens are identifiers only** — the names the checker resolved.
+  Keywords, strings, numbers, comments and punctuation stay the grammar's job,
+  so a client should layer the tokens over syntax highlighting rather than
+  replace it with them: in Zed that is `"semantic_tokens": "combined"` (off
+  by default there; see `editors/zed/README.md`).
 
 Not there yet: formatting, rename, find references, workspace symbols.
 
@@ -104,16 +110,21 @@ somewhere it can fetch from. The language server works either way.
 
 Then `M-x eglot` in an `oby` buffer.
 
+## VS Code
+
+`editors/vscode/` is the client extension: dependency-free, no build step,
+installed by copying it into VS Code's extensions directory. Its README covers
+the two settings (`oby.languageServer.path` and `.arguments`), the
+Remote - WSL shape (the extension runs where the files are, so the binary path
+is the Linux one there), and `node editors/vscode/smoke-test.js`, which drives
+the extension against a real `oby --lsp` and checks each feature.
+
 ## Others
 
-VS Code has no built-in way to attach a server to a language it does not know,
-so it needs a small client extension (`vscode-languageclient` with
-`documentSelector: [{ language: "oby" }]` and the server command
-`{ command: "oby", args: ["--lsp"] }`). Zed is the same story, with one
-wrinkle that works in our favor: the server *command* lives in settings
-(`lsp.oby.binary`), so only the name registration needs an extension.
-`editors/zed/README.md` lays out the routes, including a no-Rust one that
-reuses a stub wasm.
+Zed needs no client extension of ours: the server *command* lives in settings
+(`lsp.oby.binary`), so only the name registration needs one, and the addon's
+stub wasm is it. `editors/zed/README.md` lays out the routes, the semantic
+token styling, and what a remote project changes.
 
 Highlighting is the tree-sitter grammar in `editors/tree-sitter-oby/`. It is
 wired into Zed, which reaches it inside this repository through the extension's

@@ -1,6 +1,6 @@
 // Character literals: one byte each.
 
-check = (int cond) {
+check := (int cond) {
 	print(int::to_str(1 / cond))
 }
 
@@ -13,7 +13,7 @@ check(int('\\') == 92)
 check(int('\x41') == 65)
 
 // Byte-typed, so it compares directly against a string's bytes.
-s = "hi"
+s := "hi"
 check(s.buffer[0] == 'h')
 check(s.buffer[1] == 'i')
 
@@ -21,3 +21,12 @@ check(s.buffer[1] == 'i')
 byte[] digits = ['0', '1', '2']
 check(digits[2] == '2')
 check(int('9') - int('0') == 9)
+
+// One byte, one String — the way back from a char literal to text.
+print(String::from_byte('h'))
+print(String::from_byte('i'))
+print("\n")
+check(String::from_byte(byte(65)) == "A")
+check(String::from_byte('\x41') == "A")
+check(String::from_byte('A').length == 1)
+check(String::from_byte('\n') == "\n")

@@ -1,0 +1,5 @@
+// error: expected '=' after the type name, found ':='
+// error: unexpected '}'
+type Wrong := {}
+// error: expected '}' to close the table literal, found end of file
+type Open = { value := 1

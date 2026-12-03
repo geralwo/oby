@@ -1,0 +1,77 @@
+==================
+Indexing operator declarations and calls
+==================
+
+Box := type {
+    [] := (int key) -> int { return key }
+    ::[ ] := (Box b, String key) -> int { return key.length }
+}
+Box::[] := (Box b, byte key) -> int { return int(key) }
+x := b[0]
+y := b.[](1)
+z := Box::[](b, "key")
+
+---
+
+(source_file
+  (assignment
+    (identifier)
+    (type_literal
+      (table_literal
+        (index_method
+          (function_literal
+            (parameter
+              (identifier)
+              (identifier))
+            (identifier)
+            (block
+              (return_statement
+                (identifier)))))
+        (static_member
+          (function_literal
+            (parameter
+              (identifier)
+              (identifier))
+            (parameter
+              (identifier)
+              (identifier))
+            (identifier)
+            (block
+              (return_statement
+                (member_expression
+                  (identifier)
+                  (identifier)))))))))
+  (assignment
+    (member_expression
+      (identifier))
+    (function_literal
+      (parameter
+        (identifier)
+        (identifier))
+      (parameter
+        (identifier)
+        (identifier))
+      (identifier)
+      (block
+        (return_statement
+          (call_expression
+            (identifier)
+            (identifier))))))
+  (assignment
+    (identifier)
+    (array_type
+      (identifier)
+      (number)))
+  (assignment
+    (identifier)
+    (call_expression
+      (member_expression
+        (identifier))
+      (number)))
+  (assignment
+    (identifier)
+    (call_expression
+      (member_expression
+        (identifier))
+      (identifier)
+      (string))))

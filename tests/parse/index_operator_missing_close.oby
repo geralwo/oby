@@ -1,0 +1,2 @@
+// error: expected ] to close the '[]' member name, found =
+Reader.[ := (int key) -> int { return key }

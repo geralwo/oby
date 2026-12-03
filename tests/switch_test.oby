@@ -1,11 +1,11 @@
 // `switch`: match one value against cases. Each case has its own block and
 // there is no fallthrough.
 
-check = (int cond) {
+check := (int cond) {
 	print(int::to_str(1 / cond))
 }
 
-name = (int k) -> String {
+name := (int k) -> String {
 	switch k {
 	case 0 {
 		return "zero"
@@ -28,7 +28,7 @@ check(name(2) == "two")
 check(name(9) == "many")
 
 // No fallthrough: only the matching body runs.
-count = 0
+count := 0
 switch 2 {
 case 1 {
 	count += 1
@@ -43,12 +43,12 @@ case 3 {
 check(count == 10)
 
 // Works on enums, characters, and tagged values.
-Color = enum {
+Color := enum {
 	RED
 	GREEN
 }
 
-describe = (Color c) -> String {
+describe := (Color c) -> String {
 	switch c {
 	case Color::RED {
 		return "red"
@@ -64,7 +64,7 @@ describe = (Color c) -> String {
 
 check(describe(Color::GREEN) == "green")
 
-kind_of = (String s) -> String {
+kind_of := (String s) -> String {
 	switch s {
 	case "" {
 		return "empty"
@@ -83,8 +83,8 @@ check(kind_of("a") == "a")
 check(kind_of("zz") == "other")
 
 // A `break` inside a switch leaves the enclosing loop, not the switch.
-seen = 0
-i = 0
+seen := 0
+i := 0
 while i < 5 {
 	i += 1
 	switch i {
@@ -99,8 +99,8 @@ while i < 5 {
 check(seen == 2)
 
 // `continue` inside a switch targets the loop too.
-odd = 0
-for (local n = 0; n < 6; n += 1) {
+odd := 0
+for (n := 0; n < 6; n += 1) {
 	switch n % 2 {
 	case 1 {
 		continue
@@ -114,7 +114,7 @@ check(odd == 3)
 // Ranges: half-open `[lo, hi)`, constant bounds, integer or enum values.
 // ------------------------------------------------------------------ //
 
-band = (int n) -> String {
+band := (int n) -> String {
 	switch n {
 	case -10..0 {
 		return "negative"
@@ -146,7 +146,7 @@ default {
 }
 
 // First match wins when ranges overlap.
-overlap = (int n) -> int {
+overlap := (int n) -> int {
 	switch n {
 	case 0..10 {
 		return 1
@@ -162,7 +162,7 @@ check(overlap(7) == 1)     // both hold; the first case wins
 check(overlap(12) == 2)
 
 // A statement switch with no match and no default does nothing.
-ran = 0
+ran := 0
 switch 42 {
 case 1..10 {
 	ran = 1
@@ -174,7 +174,7 @@ check(ran == 0)
 // Guards: `case value if cond` needs both to match.
 // ------------------------------------------------------------------ //
 
-describe2 = (int n) -> String {
+describe2 := (int n) -> String {
 	switch n {
 	case 0..10 if n % 2 == 0 {
 		return "small even"
@@ -191,7 +191,7 @@ check(describe2(4) == "small even")
 check(describe2(5) == "small odd")   // the guard failed; the next case gets it
 check(describe2(99) == "big")
 
-pick = (int n, int limit) -> String {
+pick := (int n, int limit) -> String {
 	switch n {
 	case 7 if n > limit {
 		return "big seven"
@@ -211,7 +211,7 @@ check(pick(7, 9) == "seven")
 // Enums: ranges over item values, and switches that cover every item.
 // ------------------------------------------------------------------ //
 
-Shade = enum {
+Shade := enum {
 	DARK
 	MID
 	LIGHT
@@ -219,7 +219,7 @@ Shade = enum {
 
 // `Shade::DARK..Shade::LIGHT` covers DARK and MID; LIGHT is its own case. The
 // switch is total, so the function needs no trailing return.
-warmth = (Shade s) -> String {
+warmth := (Shade s) -> String {
 	switch s {
 	case Shade::DARK..Shade::LIGHT {
 		return "dim"
@@ -238,7 +238,7 @@ check(warmth(Shade::LIGHT) == "bright")
 // uint switch reads `case 1` and its ranges stay plain constants.
 // ------------------------------------------------------------------ //
 
-size_name = (byte b) -> String {
+size_name := (byte b) -> String {
 	switch b {
 	case 0 {
 		return "none"
@@ -259,7 +259,7 @@ check(size_name(byte(1)) == "small")
 check(size_name(byte(200)) == "large")
 check(size_name(byte(255)) == "max")
 
-flags = (uint u) -> String {
+flags := (uint u) -> String {
 	switch u {
 	case 0 {
 		return "none"

@@ -1,0 +1,4 @@
+int b = 1
+ref<int> a = b
+ref<ref<int>> c = ref a
+c = b

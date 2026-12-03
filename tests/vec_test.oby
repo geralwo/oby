@@ -1,45 +1,45 @@
-a = vec2i(1, 2)
-b = vec2i(10, 20)
+a := vec2i(1, 2)
+b := vec2i(10, 20)
 a += b
-print(vec2i::to_str(a))
+print((a).to_str())
 a -= b
-print(vec2i::to_str(a))
+print((a).to_str())
 a *= b
-print(vec2i::to_str(a))
+print((a).to_str())
 
-p = vec3i(1, 2, 3)
+p := vec3i(1, 2, 3)
 p += vec3i(1, 1, 1)
-print(vec3i::to_str(p))
+print((p).to_str())
 
-f = vec2(1.5, 2.5)
+f := vec2(1.5, 2.5)
 f += vec2(0.5, 0.5)
-print(vec2::to_str(f))
+print((f).to_str())
 
-g = vec3(1.0, 2.0, 3.0)
+g := vec3(1.0, 2.0, 3.0)
 g *= vec3(2.0, 2.0, 2.0)
-print(vec3::to_str(g))
+print((g).to_str())
 
-z = vec2i()
-print(vec2i::to_str(z))
+z := vec2i()
+print((z).to_str())
 
-w = vec2i(4, 6)
+w := vec2i(4, 6)
 w /= vec2i(2, 3)
-print(vec2i::to_str(w))
+print((w).to_str())
 
-s = vec2i(2, 4)
+s := vec2i(2, 4)
 s *= 3
-print(vec2i::to_str(s))
+print((s).to_str())
 s /= 2
-print(vec2i::to_str(s))
+print((s).to_str())
 
-t = vec2(1.0, 2.0)
+t := vec2(1.0, 2.0)
 t *= 2.5
-print(vec2::to_str(t))
+print((t).to_str())
 
-print(vec2i::to_str(a + b))
-print(vec2i::to_str(b - a))
-print(vec2i::to_str(a * 3))
-print(vec2i::to_str(b / a))
+print((a + b).to_str())
+print((b - a).to_str())
+print((a * 3).to_str())
+print((b / a).to_str())
 print(int::to_str(a == b))
 print(int::to_str(a != b))
 print(int::to_str(a == vec2i(1, 2)))

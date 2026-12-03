@@ -1,0 +1,62 @@
+// Calls: direct function calls, method calls on a `{}` receiver, and closures.
+// The three shapes the VM's CALL path covers.
+
+add := (int a, int b) -> int { return a + b }
+
+Counter := type {
+	int n = 0
+
+	::new := () -> Counter { return {} }
+
+	bump := (int by) -> int {
+		self.n += by
+		return self.n
+	}
+}
+
+direct := (int n) -> int {
+	total := 0
+	for (i := 0; i < n; i += 1) {
+		total = add(total, i)
+	}
+	return total
+}
+
+method := (int n) -> int {
+	c := Counter::new()
+	for (i := 0; i < n; i += 1) {
+		c.bump(1)
+	}
+	return c.n
+}
+
+closure := (int n) -> int {
+	k := 3
+	scale := (int x) -> int { return x * k }
+	total := 0
+	for (i := 0; i < n; i += 1) {
+		total += scale(i)
+	}
+	return total
+}
+
+recursive := (int n) -> int {
+	if n <= 0 {
+		return 0
+	}
+	return n + recursive(n - 1)
+}
+
+deep := (int n) -> int {
+	total := 0
+	for (i := 0; i < n; i += 1) {
+		total += recursive(100)
+	}
+	return total
+}
+
+total := direct(300000)
+total += method(300000)
+total += closure(300000)
+total += deep(2000)
+print(int::to_str(total))

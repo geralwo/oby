@@ -16,7 +16,7 @@
 #include <string.h>
 
 #include "compiler/frontend.h"
-#include "compiler/codegen.h"
+#include "backend/bytecode.h"
 #include "core/alloc_stats.h"
 #include "core/os.h"
 #include "native/native.h"
@@ -87,14 +87,15 @@ int main(int argc, char **argv) {
 
     Frontend fe;
     frontend_init(&fe);
+    fe.natives = native_catalog();
     if (!frontend_run(&fe, path, src)) { diag_summary(&fe.diag); return 1; }
     phase("frontend");
 
-    CompiledProgram *prog = codegen_run(&fe.sema, &fe.arena);
+    BytecodeProgram *prog = bytecode_generate(&fe.sema, &fe.arena);
     phase("codegen");
 
     VM vm;
-    vm_init(&vm, prog->global_size);
+    vm_init(&vm, prog->global_size, native_host());
     phase("vm_init");
 
     stats_reset();
@@ -102,7 +103,7 @@ int main(int argc, char **argv) {
     phase("vm_run");
 
     vm_free(&vm);
-    compiled_program_free(prog);
+    bytecode_program_free(prog);
     frontend_free(&fe);
     phase("teardown");
 

@@ -1,0 +1,2 @@
+Node := type { value := 0 }
+wrong := (Node node) -> Node { return node }

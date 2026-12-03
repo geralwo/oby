@@ -1,0 +1,43 @@
+use "vendor/fixture/bindings.oby"
+
+run := () {
+    // Structs pass by value using the library's C calling convention.
+    FixturePoint point = [40, 2.5]
+    shifted := fixture_shift(point, 2)
+    assert(shifted.id == 42 and point.id == 40)
+    print("Shifted point: ${shifted.id}, ${shifted.weight}\n")
+
+    // Foreign handles are raw refs. Explicitly call the matching C destructors.
+    session := fixture_session_create()
+    assert(session != null)
+    widget := fixture_widget_create(session, 42)
+    assert(widget != null)
+    value := fixture_widget_value(widget)
+    fixture_widget_destroy(widget)
+    assert(value == 42)
+    print("Widget value: ${value}\n")
+
+    // Explicit conversion in each direction; the C allocation is released here.
+    prefix := "hello"
+    ref<byte> label_pointer = fixture_label(session, prefix.to_cstr(), 42)
+    label := String::from_cstr(label_pointer)
+    fixture_label_release(session, label_pointer)
+    assert(label == "hello:42")
+    print("Label: ${label}\n")
+
+    // Pass the buffer address and length explicitly; the C library borrows them.
+    byte[] bytes = [1, 2, 3]
+    total := fixture_sum(ref bytes[0], uint64(bytes.length))
+    assert(total == 6)
+    fixture_invert(ref bytes[0], uint64(bytes.length))
+    assert(bytes[0] == 254 and bytes[1] == 253 and bytes[2] == 252)
+    print("Buffer sum: ${total}; inverted: ${bytes[0]}, ${bytes[1]}, ${bytes[2]}\n")
+
+    stats := fixture_stats(session)
+    assert(stats.live == 0 and stats.created == stats.destroyed)
+    assert(stats.strings_created == stats.strings_freed)
+    assert(stats.wrong_thread == 0)
+    fixture_session_destroy(session)
+    print("All native resources released.\n")
+}
+run()

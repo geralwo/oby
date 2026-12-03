@@ -1,12 +1,12 @@
 // Inline function types: parens that are not a function type's parameter list
 // group one type, so a function type can be parenthesized and take a suffix.
 
-check = (int cond) {
+check := (int cond) {
 	print(int::to_str(1 / cond))
 }
 
-dbl = (int x) -> int { return x * 2 }
-trp = (int x) -> int { return x * 3 }
+dbl := (int x) -> int { return x * 2 }
+trp := (int x) -> int { return x * 3 }
 
 // An inline element type, no alias needed.
 ((int) -> int)[] fs = [dbl, trp]
@@ -15,10 +15,10 @@ check(fs[0](2) == 4)
 check(fs[1](2) == 6)
 
 // Inline parameter and return types.
-apply = (((int) -> int) f, int x) -> int { return f(x) }
+apply := (((int) -> int) f, int x) -> int { return f(x) }
 check(apply(dbl, 5) == 10)
 
-pick = (int n) -> ((int) -> int) {
+pick := (int n) -> ((int) -> int) {
 	if n > 0 {
 		return dbl
 	}
@@ -28,7 +28,7 @@ check(pick(1)(2) == 4)
 check(pick(0)(2) == 6)
 
 // As a generic argument.
-l = List<((int) -> int)>::new()
+l := List<((int) -> int)>::new()
 l.push(trp)
 check(l.at(0)(3) == 9)
 
@@ -37,7 +37,7 @@ check(l.at(0)(3) == 9)
 check(xs[1] == 2)
 
 // Via a function-type alias.
-IntFn = (int) -> int
+IntFn := (int) -> int
 IntFn[] afs = [dbl, trp]
 check(afs.length == 2)
 check(afs[1](2) == 6)
@@ -48,35 +48,35 @@ pushed.push(dbl)
 check(pushed[0](3) == 6)
 
 // Inference from the elements, no annotation.
-inferred = [dbl, trp]
+inferred := [dbl, trp]
 check(inferred[0](10) == 20)
 
 // Anonymous function literals.
-lits = [() -> int { return 5 }, () -> int { return 6 }]
+lits := [() -> int { return 5 }, () -> int { return 6 }]
 check(lits[1]() == 6)
 
 // Function arrays as members, alias and inline.
-Cbs = type {
+Cbs := type {
 	IntFn[] fs = []
 	((int) -> int)[] gs = []
-	::new = () -> Cbs { return {} }
+	::new := () -> Cbs { return {} }
 }
-c = Cbs::new()
+c := Cbs::new()
 c.fs.push(dbl)
 c.gs.push(trp)
 check(c.fs[0](4) == 8)
 check(c.gs[0](4) == 12)
 
 // A function-valued member.
-Slots = type {
+Slots := type {
 	IntFn f = dbl
-	::new = () -> Slots { return {} }
+	::new := () -> Slots { return {} }
 }
-s = Slots::new()
+s := Slots::new()
 check(s.f(5) == 10)
 
 // As a parameter, a return value, and a chain off a call result.
-len_of = (IntFn[] xs) -> int { return xs.length }
+len_of := (IntFn[] xs) -> int { return xs.length }
 check(len_of([dbl, trp]) == 2)
-make = () -> IntFn[] { return [dbl] }
+make := () -> IntFn[] { return [dbl] }
 check(make()[0](6) == 12)

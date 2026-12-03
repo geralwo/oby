@@ -1,0 +1,60 @@
+Token := type { text := "" }
+Bucket := type {
+    Token[] items = []
+    add := (move Token item) { self.items.push(item) }
+    replace := (int index, move Token item) { self.items[index] = item }
+}
+
+type Reader = (Bucket) -> ref<Token>
+
+first := (Bucket source) -> ref<Token> { return source.items[0] }
+last := (Bucket source) -> ref<Token> {
+    return source.items[source.items.length - 1]
+}
+
+read := (Reader reader, Bucket source) -> ref<Token> { return reader(source) }
+identity := (String text) -> ref<String> { return text }
+optional := (int choose, String text) -> ref<String> {
+    alias := text
+    return choose ? alias : "empty"
+}
+array_identity := (Token[] items) -> ref<Token[]> { return items }
+Chooser := type {
+    choose := (String text) -> ref<String> { return text }
+}
+conditional := (int choose, Bucket source) -> ref<Token> {
+    return choose ? source.items[0] : source.items[source.items.length - 1]
+}
+
+exercise := () {
+    Bucket bucket = {}
+    bucket.add({ text = "first ${1}" })
+    bucket.add({ text = "last ${2}" })
+    Reader reader = first
+    reader = last
+    result := read(reader, bucket)
+    assert(result.text == "last 2")
+    assert(conditional(1, bucket).text == "first 1")
+    // The borrow has ended, so replacing the entry is allowed.
+    bucket.replace(1, { text = "replacement ${3}" })
+    assert(reader(bucket).text == "replacement 3")
+    assert(array_identity(bucket.items).length == 2)
+    free(bucket)
+
+    text := "caller ${42}"
+    view := identity(text)
+    assert(view == "caller 42")
+    assert(optional(1, text) == text)
+    assert(optional(0, text) == "empty")
+    Chooser chooser = {}
+    choose := chooser.choose
+    assert(choose(text) == text)
+    free(text)
+}
+
+for (i := 0; i < 100; i += 1) { exercise() }
+global_text := "global ${42}"
+global_view := identity(global_text)
+assert(global_view == "global 42")
+free(global_text)
+print("borrow results ok\n")

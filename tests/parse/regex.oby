@@ -1,0 +1,18 @@
+regex := /(\d{4})-(\d{2})/im
+slash := /[/]/
+equal := /=/
+operator := /=~/
+empty := /(?:)/
+escaped := /a\/b[\]\/]/
+text := "123"
+matched := text =~
+    /\d+/
+call := /a+/.find("aa")
+ratio := 12 / 3
+ratio /= 2
+// /this is a comment/
+interpolated := "${"12" =~ /\d{2}/} ${/\}/.is_match("}")}"
+factory := () -> Regex { return /a/ }
+apply := (Regex r) -> int { return "a" =~ r }
+choose := 1 ? /a/ : /b/
+arrays := [/a/, /b/]

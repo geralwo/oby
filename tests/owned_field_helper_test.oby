@@ -1,0 +1,30 @@
+peek := (List<String> source) -> ref<String> { return source.at(0) }
+
+indirect_peek := (List<String> source) -> ref<String> {
+    alias := source
+    borrowed := peek(alias)
+    return borrowed
+}
+
+replace := (List<String> source) { source.set(0, "after ${2}") }
+update := (List<String> source) { replace(source) }
+
+run := () {
+    values := List<String>()
+    values.push("before ${1}")
+    other := List<String>()
+    other.push("separate ${3}")
+    view := indirect_peek(values)
+    update(other)
+    assert(view == "before 1")
+    update(values)
+    assert(peek(values) == "after 2")
+    (List<String>) -> void callback = replace
+    callback = replace
+    final_view := peek(values)
+    assert(final_view == "after 2")
+    callback(values)
+}
+
+run()
+print("helper ownership ok\n")

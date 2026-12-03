@@ -29,6 +29,7 @@ bool frontend_parse(Frontend *fe, const char *label, char *source) {
 
 bool frontend_check(Frontend *fe, const char *label) {
     sema_init(&fe->sema, &fe->arena, &fe->diag);
+    fe->sema.natives = fe->natives;
     fe->sema.read_source = fe->read_source;
     fe->sema.read_ctx = fe->read_ctx;
     sema_check(&fe->sema, fe->program, label);
@@ -41,8 +42,10 @@ bool frontend_run(Frontend *fe, const char *label, char *source) {
 }
 
 void frontend_free(Frontend *fe) {
+    NativeCatalog natives = fe->natives;
     arena_free(&fe->arena);
     diag_free(&fe->diag);
     free(fe->source);
     frontend_init(fe);
+    fe->natives = natives;
 }

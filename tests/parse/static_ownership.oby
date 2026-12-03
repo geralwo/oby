@@ -1,0 +1,8 @@
+Node := type { Node child = null }
+consume := (move Node node) -> Node { return move node.child }
+identity := (ref<String> text) -> ref<String> { return text }
+callback := (move Node) -> Node
+factory := () {
+    node := Node()
+    return () [move node] -> Node { return move node }
+}

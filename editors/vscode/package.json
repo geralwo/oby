@@ -1,0 +1,52 @@
+{
+  "name": "oby",
+  "displayName": "OBY",
+  "description": "OBY language support: the client for `oby --lsp`",
+  "version": "0.1.0",
+  "publisher": "oby",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:oby"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "oby",
+        "aliases": [
+          "OBY",
+          "oby"
+        ],
+        "extensions": [
+          ".oby"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "configuration": {
+      "title": "OBY",
+      "properties": {
+        "oby.languageServer.path": {
+          "type": "string",
+          "default": "oby",
+          "markdownDescription": "The `oby` binary that runs the language server, or a launcher for it (`wsl.exe` with arguments when the build lives in WSL and VS Code runs on Windows)."
+        },
+        "oby.languageServer.arguments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "--lsp"
+          ],
+          "markdownDescription": "Arguments for the language server."
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,22 @@
+// Handwritten bindings for the SDK proof. Header generation is a later phase.
+FixturePoint := struct { int id; double weight }
+FixtureHandle := struct { ref<void> address }
+FixtureStats := struct {
+    int live
+    int created
+    int destroyed
+    int strings_created
+    int strings_freed
+    int wrong_thread
+}
+shift_point := extern fixture_shift(FixturePoint point, int delta) -> FixturePoint
+create_widget := extern fixture_create(int value) -> FixtureHandle
+widget_value := extern fixture_value(FixtureHandle widget) -> int
+destroy_widget := extern fixture_destroy(FixtureHandle widget)
+make_label := extern fixture_label(String prefix, int value) -> String
+sum_bytes := extern fixture_sum(byte[] values) -> int
+invert_bytes := extern fixture_invert(byte[] values)
+fixture_stats := extern fixture_stats() -> FixtureStats
+fixture_fail := extern fixture_fail()
+
+require := extern fixture_require(int condition)

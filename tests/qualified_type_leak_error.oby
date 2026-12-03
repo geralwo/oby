@@ -1,0 +1,9 @@
+// The simple name of a member type does not leak to the top level: `Box` is
+// only reachable through its owner (`Outer::Box`).
+
+Outer := type {}
+Outer::Box := type {
+	::new := () -> Box { return {} }
+}
+b := Outer::Box()
+c := Box()                   // unknown name 'Box'

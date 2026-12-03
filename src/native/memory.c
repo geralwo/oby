@@ -4,6 +4,8 @@
 #include "core/string.h"
 #include "core/array.h"
 #include "core/object.h"
+#include <stdio.h>
+#include <stdlib.h>
 
 /*
  * ob_free(object o) -> void : free a heap value.
@@ -34,6 +36,13 @@ static void nat_free(void *args, void *result) {
     }
 }
 
+static void nat_panic(void *args, void *result) {
+    (void)result;
+    String *message = ((free_args *)args)->o ? (String *)((free_args *)args)->o : NULL;
+    native_error(message ? string_data(message) : "panic");
+}
+
 void memory_register_natives(void) {
+    native_add("ob_panic", nat_panic, "(String) -> void");
     native_add("ob_free", nat_free, "(object) -> void");
 }

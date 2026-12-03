@@ -1,0 +1,63 @@
+// A method value read from a receiver **remembers it**: `pc.update` is a
+// `(float) -> void` closure over `pc`, which is what makes the composition
+// pattern one assignment instead of a hand-written closure.
+
+// --- the motivating case: a controller wiring its own method into the object
+// it owns, in the type body ---
+type UpdateFn = (float) -> void
+
+GameObject := type {
+	::new := () -> GameObject { return {} }
+	pos := vec2i()
+	UpdateFn update = null
+}
+
+Ctrl := type {
+	go := GameObject()
+	update := (float dt) -> void { self.go.pos -= vec2i(0,-1) }
+	go.update = update
+	::new := () -> Ctrl { return {} }
+}
+c := Ctrl()
+c.go.update(1.0f)
+print("${(c.go.pos).to_str()}\n")
+
+// --- a bound value read out and called later, and the direct call ---
+Counter := type {
+	n := 0
+	bump := (int by) -> int {
+		self.n += by
+		return self.n
+	}
+	::new := () -> Counter { return {} }
+}
+a := Counter()
+b := Counter()
+fa := a.bump
+fb := b.bump
+print("${fa(1)} ${fa(2)} ${fb(10)}\n")   // each carries its own receiver
+print("${a.n} ${b.n}\n")
+print("${a.bump(100)}\n")                 // the sugar is still a direct call
+print("${a.n}\n")
+
+// --- a method with no extra parameters, and one returning a value ---
+Ticker := type {
+	ticks := 0
+	tick := () { self.ticks += 1 }
+	::new := () -> Ticker { return {} }
+}
+t := Ticker()
+f := t.tick
+f()
+f()
+print("${t.ticks}\n")
+
+// --- a plain function member is not a method, so it is not bound ---
+Plain := type {
+	Fn cb = (float dt) -> void { print("plain ${dt}\n") }
+	::new := () -> Plain { return {} }
+}
+type Fn = (float) -> void
+p := Plain()
+g := p.cb
+g(2.5f)

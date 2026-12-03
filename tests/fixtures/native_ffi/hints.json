@@ -1,0 +1,48 @@
+{
+  "functions": {
+    "fixture_label": {
+      "parameters": {
+        "prefix": "String"
+      },
+      "result": "String",
+      "release": {
+        "symbol": "fixture_label_release",
+        "context": 0
+      },
+      "alias": "make_label"
+    },
+    "fixture_sum": {
+      "buffers": {
+        "data": {
+          "length": "size",
+          "access": "read"
+        }
+      },
+      "alias": "sum_bytes"
+    },
+    "fixture_invert": {
+      "buffers": {
+        "data": {
+          "length": "size",
+          "access": "write"
+        }
+      },
+      "alias": "invert_bytes"
+    },
+    "fixture_failure": {
+      "result": "String"
+    },
+    "fixture_null_string": {
+      "result": "String"
+    },
+    "fixture_text": {
+      "parameters": {
+        "value": "String"
+      },
+      "result": "String",
+      "release": {
+        "symbol": "fixture_text_release"
+      }
+    }
+  }
+}

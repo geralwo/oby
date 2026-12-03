@@ -3,7 +3,7 @@
 // type-checked against everything and left codegen guessing a width — an
 // `int64`, `float` or `String` argument came back as garbage. A function
 // parameter takes its signature inline.
-apply = (fn, int x) -> int { return fn(x) }
+apply := (fn value, int x) -> int { return fn(x) }
 
 // A misspelled receiver is the same error.
-vec2i::twice = (vec2j, vec2i b) -> vec2i { return b }
+vec2i::twice := (vec2j value, vec2i b) -> vec2i { return b }

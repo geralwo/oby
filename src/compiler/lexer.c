@@ -188,57 +188,59 @@ static bool scan_end(const char *p, const char *end) {
     return end ? p >= end : *p == '\0';
 }
 
-static const char *body_end_from(const char *p, const char *end, const char **bad);
-
-/* Skip a string literal inside a body (`p` is its opening quote). Escapes are
-   the ordinary ones here: the body is code, so the enclosing literal's escapes
-   do not apply to it. NULL when the input runs out. */
-static const char *skip_body_string(const char *p, const char *end, const char **bad) {
-    p++; /* the opening quote */
-    while (!scan_end(p, end)) {
-        if (*p == '\\') {
-            p++;
-            if (scan_end(p, end)) return NULL;
-            p++;
-            continue;
-        }
-        if (*p == '"') return p + 1;
-        if (*p == '$' && !scan_end(p + 1, end) && p[1] == '{') {
-            const char *close = body_end_from(p + 2, end, bad);
-            if (!close) return NULL;
-            p = close + 1;
-            continue;
-        }
-        p++;
-    }
-    return NULL;
-}
-
 /* The body of a `${...}`: `p` is just after the `{`. Returns its matching `}`,
-   or NULL when the input runs out first. */
+   or NULL when the input runs out first. Tokenize code so braces/backslashes
+   inside regex, character and string literals or comments remain opaque. */
 static const char *body_end_from(const char *p, const char *end, const char **bad) {
+    Lexer body;
+    lexer_init(&body, p);
+    body.end = end;
     int depth = 1;
-    while (!scan_end(p, end)) {
-        char c = *p;
-        if (c == '"') {
-            const char *after = skip_body_string(p, end, bad);
-            if (!after) return NULL;
-            p = after;
+    bool operand = true;
+    TokenKind previous = TOKEN_EOF;
+    while (!scan_end(body.current, end)) {
+        Token t = scan_token(&body);
+        if (operand && (t.kind == TOKEN_SLASH || t.kind == TOKEN_SLASH_EQUAL))
+            t = scan_regex(&body, t);
+        if (t.kind == TOKEN_ERROR) {
+            if (t.start && *t.start == '\\') {
+                if (bad) *bad = t.start;
+                return NULL;
+            }
+            if (t.message && strncmp(t.message, "unterminated", 12) == 0) return NULL;
+            // Other bad tokens belong to the nested parser's diagnostics.
+            operand = true;
+            previous = t.kind;
             continue;
         }
-        if (c == '\\') {
-            /* At this level we are looking at code, where a backslash is never
-               valid: say so rather than "the body never ended". */
-            if (bad) *bad = p;
-            return NULL;
+        if (t.kind == TOKEN_EOF) return NULL;
+        if (t.kind == TOKEN_LEFT_BRACE) depth++;
+        if (t.kind == TOKEN_RIGHT_BRACE && --depth == 0) return t.start;
+        switch (t.kind) {
+            case TOKEN_IDENTIFIER:
+                operand = previous != TOKEN_DOT && previous != TOKEN_COLON_COLON && (
+                          (t.length == 3 && memcmp(t.start, "not", 3) == 0) ||
+                          (t.length == 3 && memcmp(t.start, "and", 3) == 0) ||
+                          (t.length == 2 && memcmp(t.start, "or", 2) == 0) ||
+                          (t.length == 6 && memcmp(t.start, "return", 6) == 0) ||
+                          (t.length == 2 && memcmp(t.start, "if", 2) == 0) ||
+                          (t.length == 5 && memcmp(t.start, "while", 5) == 0) ||
+                          (t.length == 6 && memcmp(t.start, "switch", 6) == 0) ||
+                          (t.length == 4 && memcmp(t.start, "case", 4) == 0) ||
+                          (t.length == 4 && memcmp(t.start, "move", 4) == 0) ||
+                          (t.length == 3 && memcmp(t.start, "ref", 3) == 0));
+                break;
+            case TOKEN_NUMBER: case TOKEN_FLOAT: case TOKEN_STRING:
+            case TOKEN_CHAR: case TOKEN_REGEX: case TOKEN_RIGHT_PAREN:
+            case TOKEN_RIGHT_BRACKET: case TOKEN_RIGHT_BRACE:
+            case TOKEN_DOT: case TOKEN_COLON_COLON:
+                operand = false;
+                break;
+            default:
+                operand = true;
+                break;
         }
-        if (c == '{') {
-            depth++;
-        } else if (c == '}') {
-            depth--;
-            if (depth == 0) return p;
-        }
-        p++;
+        previous = t.kind;
     }
     return NULL;
 }
@@ -253,6 +255,27 @@ static int line_at(const char *from, const char *at, int line) {
     for (; from < at; from++)
         if (*from == '\n') line++;
     return line;
+}
+
+Token scan_regex(Lexer *l, Token slash) {
+    l->start = slash.start;
+    l->current = slash.start + 1;
+    bool in_class = false;
+    while (!is_at_end(l) && peek(l) != '\n' && peek(l) != '\r') {
+        char c = advance(l);
+        if (c == '\\') {
+            if (is_at_end(l) || peek(l) == '\n' || peek(l) == '\r') break;
+            advance(l);
+        } else if (c == '[' && !in_class) {
+            in_class = true;
+        } else if (c == ']' && in_class) {
+            in_class = false;
+        } else if (c == '/' && !in_class) {
+            while (isalpha((unsigned char)peek(l))) advance(l);
+            return make_token(l, TOKEN_REGEX);
+        }
+    }
+    return error_token(l, "unterminated regex literal");
 }
 
 static Token string(Lexer *l) {
@@ -363,11 +386,15 @@ Token scan_token(Lexer *l) {
         case ',': return make_token(l, TOKEN_COMMA);
         case '.': return make_token(l, match(l, '.') ? TOKEN_DOT_DOT : TOKEN_DOT);
         case '$': return make_token(l, TOKEN_DOLLAR);
-        case ':': return make_token(l, match(l, ':') ? TOKEN_COLON_COLON : TOKEN_COLON);
+        case '?': return make_token(l, TOKEN_QUESTION);
+        case ':':
+            if (match(l, '=')) return make_token(l, TOKEN_DECLARE);
+            return make_token(l, match(l, ':') ? TOKEN_COLON_COLON : TOKEN_COLON);
         case '-':
             if (match(l, '>')) return make_token(l, TOKEN_ARROW);
             return make_token(l, match(l, '=') ? TOKEN_MINUS_EQUAL : TOKEN_MINUS);
-        case '=': return make_token(l, match(l, '=') ? TOKEN_EQUAL_EQUAL : TOKEN_EQUAL);
+        case '=': return make_token(l, match(l, '=') ? TOKEN_EQUAL_EQUAL :
+                                    match(l, '~') ? TOKEN_REGEX_MATCH : TOKEN_EQUAL);
         case '!':
             if (match(l, '=')) return make_token(l, TOKEN_BANG_EQUAL);
             snprintf(l->errbuf, sizeof(l->errbuf), "unexpected character '!' (use 'not')");
@@ -414,6 +441,7 @@ const char *token_kind_name(TokenKind kind) {
         case TOKEN_RIGHT_BRACKET:return "']'";
         case TOKEN_SEMICOLON:    return "';'";
         case TOKEN_COLON:        return "':'";
+        case TOKEN_QUESTION:     return "'?'";
         case TOKEN_COLON_COLON:  return "'::'";
         case TOKEN_COMMA:        return "','";
         case TOKEN_DOT:          return "'.'";
@@ -421,7 +449,10 @@ const char *token_kind_name(TokenKind kind) {
         case TOKEN_DOLLAR:       return "'$'";
         case TOKEN_ARROW:        return "'->'";
         case TOKEN_EQUAL:        return "'='";
+        case TOKEN_DECLARE:      return "':='";
         case TOKEN_EQUAL_EQUAL:  return "'=='";
+        case TOKEN_REGEX_MATCH:  return "'=~'";
+        case TOKEN_REGEX:        return "regex literal";
         case TOKEN_BANG_EQUAL:   return "'!='";
         case TOKEN_PLUS:         return "'+'";
         case TOKEN_MINUS:        return "'-'";

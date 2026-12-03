@@ -1,0 +1,14 @@
+Point := struct { int x; double y }
+extern "C" "lib/example.so" {
+    shift(Point point, int delta) -> Point
+    title() -> ref<byte>
+    replace(ref<ref<int>> slot, ref<int> value)
+    close()
+}
+Native := extern "C" "lib/example.so" {
+    Point := struct { int x; double y }
+    Nested := struct { Point value; int tag }
+    type Count = int
+    shift(Point point, Count delta) -> Point
+    nested(Point point, int tag) -> Nested
+}

@@ -1,5 +1,7 @@
 # Array Primitive in OBY
 
+For Oby 0.9 cleanup and `ref<T>` storage semantics, see [memory](memory.md).
+
 The `Array` type in OBY is a dynamic, generic array primitive designed for the virtual machine. It provides a flexible way to store and manipulate collections of data.
 
 ## Structure
@@ -52,3 +54,12 @@ typedef struct {
 ## Future Considerations
 - **GC Integration**: An Array is a heap value like any other (an `Obj` header, kind `OBJ_ARRAY`), so a GC would find it through the same header.
 - **Slicing**: Future updates may include support for views/slices into existing arrays to avoid unnecessary copies.
+
+## Script ownership and C storage
+
+Script `T[]` arrays destroy owned heap elements using shared compiler metadata;
+`ref<T>[]` arrays release storage only. Reads reference elements, and
+`move array[index]` extracts ownership and clears the slot without changing
+length. `array_destroy` and the raw C array operations manage buffers only;
+host code needing recursive destruction must call `ob_destroy` with a schema.
+See [memory](memory.md).

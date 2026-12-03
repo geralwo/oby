@@ -2,10 +2,10 @@
 A type with members
 ==================
 
-Point = type {
-	x = 0
-	::count = 3
-	move = (int dx) -> void { x += dx }
+Point := type {
+	x := 0
+	::count := 3
+	move := (int dx) -> void { self.x += dx }
 }
 
 ---
@@ -30,7 +30,9 @@ Point = type {
             (identifier)
             (block
               (compound_assignment
-                (identifier)
+                (member_expression
+                  (identifier)
+                  (identifier))
                 (compound_operator)
                 (identifier)))))))))
 
@@ -38,12 +40,12 @@ Point = type {
 An enum and a switch
 ==================
 
-Color = enum {
+Color := enum {
 	RED = 1
 	GREEN
 }
 
-name = (Color c) -> String {
+name := (Color c) -> String {
 	switch c {
 	case Color::RED { return "red" }
 	case Color::GREEN if seen { return "green" }
@@ -96,17 +98,17 @@ name = (Color c) -> String {
 Expressions and strings
 ==================
 
-xs = [1, 2, 3]
-heap = T[4]
-m = {
-	a = 1
-	b = 2
+xs := [1, 2, 3]
+heap := T[4]
+m := {
+	a := 1
+	b := 2
 }
-s = "n = ${m.get("a", 0) + 1}"
-b = i < 5 and not done
-first = xs[0]
-y = xs.pop()
-fn = (int a, int b) -> int { return a + b }
+s := "n = ${m.get("a", 0) + 1}"
+b := i < 5 and not done
+first := xs[0]
+y := xs.pop()
+fn := (int a, int b) -> int { return a + b }
 
 ---
 
@@ -182,16 +184,16 @@ fn = (int a, int b) -> int { return a + b }
 Generics and externs
 ==================
 
-Box = type<T> {
-	items = T[] {}
+Box := type<T> {
+	items := T[] {}
 
-	push = (T x) { items.push(x) }
-	map = <U>((T) -> U f) -> Box<U> { return Box<U>() }
+	push := (T x) { items.push(x) }
+	map := <U>((T) -> U f) -> Box<U> { return Box<U>() }
 }
 
-nested = Map<String, List<int>>
+nested := Map<String, List<int>>
 inner = Box<int>()
-free = extern ob_free(object o) -> void
+free := extern ob_free(object o) -> void
 
 ---
 

@@ -62,6 +62,7 @@ static bool is_keyword(Token t, const char *kw) {
 static bool is_member_name(Token t) {
     switch (t.kind) {
         case TOKEN_IDENTIFIER:
+        case TOKEN_LEFT_BRACKET:  /* the two-token member name `[]` */
         case TOKEN_PLUS:
         case TOKEN_MINUS:
         case TOKEN_STAR:
@@ -90,6 +91,7 @@ static bool is_member_name(Token t) {
    operator, an opening bracket, or a member-access/assignment operator. */
 static bool continues_line(Token t) {
     switch (t.kind) {
+        case TOKEN_REGEX_MATCH:
         case TOKEN_COMMA:
         case TOKEN_PLUS:
         case TOKEN_MINUS:
@@ -123,8 +125,11 @@ static bool continues_line(Token t) {
         case TOKEN_LEFT_BRACKET:
         case TOKEN_DOT:
         case TOKEN_COLON_COLON:
+        case TOKEN_QUESTION:
+        case TOKEN_COLON:
         case TOKEN_ARROW:
         case TOKEN_EQUAL:
+        case TOKEN_DECLARE:
             return true;
         case TOKEN_IDENTIFIER:
             return is_keyword(t, "and") || is_keyword(t, "or") || is_keyword(t, "not");
@@ -223,6 +228,23 @@ static void expect(Parser *p, TokenKind kind, const char *what) {
     if (match(p, kind)) return;
     parser_report(p, p->current, "expected %s %s, found %s",
                   token_kind_name(kind), what, token_kind_name(p->current.kind));
+}
+
+/* Consume a member name, keeping its source span for tooling. `[]` is two
+   tokens but one canonical name, even when whitespace separates them. */
+static void advance_member_name(Parser *p, Token *name) {
+    advance(p);
+    if (name->kind == TOKEN_LEFT_BRACKET) {
+        if (check(p, TOKEN_RIGHT_BRACKET)) {
+            name->length = (size_t)(p->current.start + p->current.length - name->start);
+        }
+        expect(p, TOKEN_RIGHT_BRACKET, "to close the '[]' member name");
+    }
+}
+
+static char *member_name_text(Parser *p, Token name) {
+    if (name.kind == TOKEN_LEFT_BRACKET) return arena_strndup(p->arena, "[]", 2);
+    return arena_strndup(p->arena, name.start, name.length);
 }
 
 /* A recursive descent parser recurses with the nesting it reads, and the
@@ -545,11 +567,14 @@ static ASTNode *parse_expr(Parser *p);
 static ASTNode *parse_stmt(Parser *p);
 static ASTNode *parse_block(Parser *p);
 static ASTNode *parse_type_ref(Parser *p);
-static ASTNode *parse_term(Parser *p);
 static ASTNode *try_parse_func_literal(Parser *p);
 static ASTNode *try_parse_type_alias(Parser *p);
 static ASTNode *parse_extern_def(Parser *p);
+static ASTNode *parse_extern_signature(Parser *p, Token start);
 
+
+
+/* primary ::= INT | STRING | NAME | '(' expr ')' | '{' ... '}' */
 static ASTNode *make_binary(Parser *p, ASTNode *left, Token op, ASTNode *right) {
     ASTNode *node = ast_node_new(p->arena, AST_BINARY_EXPR, op);
     node->as.binary.left = left;
@@ -557,10 +582,51 @@ static ASTNode *make_binary(Parser *p, ASTNode *left, Token op, ASTNode *right) 
     node->as.binary.right = right;
     return node;
 }
+/* Regex sugar stays an ordinary call throughout checking and code generation.
+   Its source token lets source emission preserve the literal/operator. */
+static ASTNode *regex_call(Parser *p, Token source, const char *method) {
+    ASTNode *path = ast_node_new(p->arena, AST_PATH, source);
+    path->as.path.parts = arena_array_new(p->arena, sizeof(PathSegment));
+    PathSegment type = { "Regex", false, NULL, source };
+    PathSegment member = { arena_strndup(p->arena, method, strlen(method)), true, NULL, source };
+    array_push(path->as.path.parts, &type);
+    array_push(path->as.path.parts, &member);
+    ASTNode *call = ast_node_new(p->arena, AST_CALL, source);
+    call->as.call.callee = path;
+    call->as.call.args = arena_array_new(p->arena, sizeof(ASTNode *));
+    return call;
+}
 
-/* primary ::= INT | STRING | NAME | '(' expr ')' | '{' ... '}' */
+static ASTNode *regex_text(Parser *p, Token source, const char *text, size_t len) {
+    Token token = source;
+    token.kind = TOKEN_STRING;
+    ASTNode *s = ast_node_new(p->arena, AST_STRING_LITERAL, token);
+    s->as.literal.value = arena_strndup(p->arena, text, len);
+    s->as.literal.len = len;
+    return s;
+}
+
 static ASTNode *parse_primary(Parser *p) {
     Token t = p->current;
+
+    if (t.kind == TOKEN_SLASH || t.kind == TOKEN_SLASH_EQUAL) {
+        t = scan_regex(p->lexer, t);
+        p->current = t;
+        if (t.kind == TOKEN_ERROR) {
+            parser_report(p, t, "%s", t.message);
+            advance(p);
+            return NULL;
+        }
+        size_t closing = t.length - 1;
+        while (closing > 0 && t.start[closing] != '/') closing--;
+        ASTNode *call = regex_call(p, t, "literal");
+        ASTNode *pattern = regex_text(p, t, t.start + 1, closing - 1);
+        ASTNode *flags = regex_text(p, t, t.start + closing + 1, t.length - closing - 1);
+        array_push(call->as.call.args, &pattern);
+        array_push(call->as.call.args, &flags);
+        advance(p);
+        return call;
+    }
 
     if (t.kind == TOKEN_NUMBER || t.kind == TOKEN_FLOAT) {
         advance(p);
@@ -647,14 +713,21 @@ static ASTNode *parse_primary(Parser *p) {
             ASTNode *field = parse_stmt(p);
             if (field) {
                 /* A table body holds member forms only (`docs/grammar.md`):
-                   a bare expression or a statement used to be passed on for
-                   sema to complain about; it is a parse mistake. */
-                if (field->kind == AST_ASSIGN || field->kind == AST_BIND ||
-                    field->kind == AST_MEMBER_ASSIGN) {
+                   `name = value`, `Type name = value`, the static
+                   `::name = value`, and the initializer
+                   `member.member = value`, and member enum declarations.
+                   A bare expression or any other
+                   statement used to be passed on for sema to complain about;
+                   it is a parse mistake. */
+                bool member_form =
+                    field->kind == AST_ASSIGN || field->kind == AST_BIND ||
+                    field->kind == AST_MEMBER_ASSIGN || field->kind == AST_ENUM_DEF;
+                if (member_form) {
                     array_push(node->as.table.fields, &field);
                 } else {
                     parser_report(p, field->token,
-                                  "expected 'name = value' or 'Type name = value' "
+                                  "expected 'name = value', 'Type name = value', "
+                                  "'::name = value' or 'member.member = value' "
                                   "in a table member");
                 }
             }
@@ -714,6 +787,8 @@ static ASTNode *parse_primary(Parser *p) {
    so a comparison chain such as `a < b` is untouched; `> ::` is a syntax error
    today, so committing on `::` reinterprets nothing. The arguments attach to the
    last segment: `Box<int>()` names a type, `xs.map<int>(f)` a generic method. */
+
+
 static void try_expression_type_args(Parser *p, ASTNode *left) {
     if (!left || left->kind != AST_PATH || left->as.path.is_global) return;
     if (array_length(left->as.path.parts) == 0 || !check(p, TOKEN_LT)) return;
@@ -723,8 +798,11 @@ static void try_expression_type_args(Parser *p, ASTNode *left) {
     PathSegment *seg = (PathSegment *)array_get(left->as.path.parts,
                                                 array_length(left->as.path.parts) - 1);
     parse_type_args(p, seg);
+    bool method_value = array_length(left->as.path.parts) > 1 && !seg->is_static &&
+        (p->current.line > p->previous.line || check(p, TOKEN_NEWLINE) || check(p, TOKEN_SEMICOLON) || check(p, TOKEN_EOF) ||
+         check(p, TOKEN_COMMA) || check(p, TOKEN_RIGHT_PAREN) || check(p, TOKEN_RIGHT_BRACE) || check(p, TOKEN_RIGHT_BRACKET));
     bool committed = seg->type_args &&
-                     (check(p, TOKEN_COLON_COLON) || check(p, TOKEN_LEFT_PAREN));
+                     (check(p, TOKEN_COLON_COLON) || check(p, TOKEN_LEFT_PAREN) || method_value);
     p->quiet = saved_quiet;
     if (!committed) {
         seg->type_args = NULL;
@@ -733,7 +811,6 @@ static void try_expression_type_args(Parser *p, ASTNode *left) {
         parser_flush(p);
     }
 }
-
 /* postfix ::= primary { '.' NAME | '::' NAME | '(' args ')' | '[' expr ']' } */
 static ASTNode *parse_postfix(Parser *p) {
     ASTNode *left = parse_primary(p);
@@ -756,9 +833,9 @@ static ASTNode *parse_postfix(Parser *p) {
                               is_static ? "::" : ".");
                 break;
             }
-            advance(p);
+            advance_member_name(p, &name);
             if (left && left->kind == AST_PATH) {
-                PathSegment seg = { arena_strndup(p->arena, name.start, name.length), is_static, NULL, name };
+                PathSegment seg = { member_name_text(p, name), is_static, NULL, name };
                 array_push(left->as.path.parts, &seg);
                 /* `xs.map<int>(f)`: the arguments follow the last segment. */
                 try_expression_type_args(p, left);
@@ -766,7 +843,7 @@ static ASTNode *parse_postfix(Parser *p) {
                 /* Member access on a non-path expression, e.g. `1.to_str`. */
                 ASTNode *node = ast_node_new(p->arena, AST_MEMBER_ACCESS, name);
                 node->as.member_access.object = left;
-                node->as.member_access.member = arena_strndup(p->arena, name.start, name.length);
+                node->as.member_access.member = member_name_text(p, name);
                 node->as.member_access.member_tok = name;
                 node->as.member_access.is_static = is_static;
                 left = node;
@@ -842,7 +919,21 @@ static ASTNode *parse_unary(Parser *p) {
    and `+=` is what such a line means. The same goes for the other reversed
    assignment spellings (`=*`, `=/`, ...): no operator but `-` can start an
    expression, and `=-` is flagged because `-=` is almost always meant. */
+static bool move_prefix(Parser *p) {
+    if (!is_keyword(p->current, "move")) return false;
+    Lexer look = *p->lexer;
+    Token next = scan_token(&look);
+    if (next.kind == TOKEN_IDENTIFIER || next.kind == TOKEN_DOLLAR) return true;
+    return next.kind == TOKEN_LEFT_PAREN && next.start > p->current.start + p->current.length;
+}
+
 static ASTNode *parse_unary_inner(Parser *p) {
+    /* A typed reference construction is a generic call, while `ref value`
+       remains the address-taking prefix operator. */
+    if (is_keyword(p->current, "ref")) {
+        Lexer look = *p->lexer;
+        if (scan_token(&look).kind == TOKEN_LT) return parse_postfix(p);
+    }
     if (check(p, TOKEN_MINUS) && p->previous.kind == TOKEN_EQUAL && tokens_touch(p)) {
         if (!p->quiet)
             diag_warning(p->diag, p->current,
@@ -857,7 +948,7 @@ static ASTNode *parse_unary_inner(Parser *p) {
         return parse_unary(p);
     }
     const char *compound = compound_assignment_spelling(p->current.kind);
-    if (compound) {
+    if (compound && !check(p, TOKEN_SLASH)) {
         if (p->previous.kind == TOKEN_EQUAL)
             parser_report(p, p->current,
                           "%s cannot start an expression; did you mean '%s'?",
@@ -869,7 +960,7 @@ static ASTNode *parse_unary_inner(Parser *p) {
         return parse_unary(p);
     }
     if (check(p, TOKEN_MINUS) || check(p, TOKEN_TILDE) ||
-        is_keyword(p->current, "not")) {
+        is_keyword(p->current, "not") || is_keyword(p->current, "ref") || move_prefix(p)) {
         Token op = p->current;
         advance(p);
         ASTNode *node = ast_node_new(p->arena, AST_UNARY_EXPR, op);
@@ -881,6 +972,7 @@ static ASTNode *parse_unary_inner(Parser *p) {
 }
 
 /* sum ::= term { ( '+' | '-' ) term } */
+static ASTNode *parse_term(Parser *p);
 static ASTNode *parse_sum(Parser *p) {
     ASTNode *left = parse_term(p);
     while (check(p, TOKEN_PLUS) || check(p, TOKEN_MINUS)) {
@@ -892,6 +984,8 @@ static ASTNode *parse_sum(Parser *p) {
 }
 
 /* term ::= unary { ( '*' | '/' | '%' ) unary } */
+
+
 static ASTNode *parse_term(Parser *p) {
     ASTNode *left = parse_unary(p);
     while (check(p, TOKEN_STAR) || check(p, TOKEN_SLASH) || check(p, TOKEN_PERCENT)) {
@@ -901,7 +995,6 @@ static ASTNode *parse_term(Parser *p) {
     }
     return left;
 }
-
 /* shift ::= sum { ( '<<' | '>>' ) sum } */
 static ASTNode *parse_shift(Parser *p) {
     ASTNode *left = parse_sum(p);
@@ -948,6 +1041,16 @@ static ASTNode *parse_bitor(Parser *p) {
 /* cmp ::= bitor [ ( '==' | '!=' | '<' | '>' | '<=' | '>=' ) bitor ] */
 static ASTNode *parse_cmp(Parser *p) {
     ASTNode *left = parse_bitor(p);
+    if (check(p, TOKEN_REGEX_MATCH)) {
+        Token op = p->current;
+        advance(p);
+        ASTNode *right = parse_bitor(p);
+        if (!left || !right) return NULL;
+        ASTNode *call = regex_call(p, op, "test");
+        array_push(call->as.call.args, &left);
+        array_push(call->as.call.args, &right);
+        return call;
+    }
     if (check(p, TOKEN_EQUAL_EQUAL) || check(p, TOKEN_BANG_EQUAL) ||
         check(p, TOKEN_LT) || check(p, TOKEN_GT) ||
         check(p, TOKEN_LESS_EQUAL) || check(p, TOKEN_GREATER_EQUAL)) {
@@ -983,6 +1086,14 @@ static ASTNode *parse_or(Parser *p) {
 static ASTNode *parse_expr(Parser *p) {
     bool ok = enter_nested(p);
     ASTNode *node = ok ? parse_or(p) : NULL;
+    if (ok && match(p, TOKEN_QUESTION)) {
+        ASTNode *conditional = ast_node_new(p->arena, AST_CONDITIONAL_EXPR, p->previous);
+        conditional->as.conditional.cond = node;
+        conditional->as.conditional.then_expr = parse_expr(p);
+        expect(p, TOKEN_COLON, "in a conditional expression");
+        conditional->as.conditional.else_expr = parse_expr(p);
+        node = conditional;
+    }
     leave_nested(p);
     return node;
 }
@@ -990,6 +1101,93 @@ static ASTNode *parse_expr(Parser *p) {
 /* ------------------------------------------------------------------ */
 /* Statements                                                         */
 /* ------------------------------------------------------------------ */
+
+/* Mixed inline fields use the same type/name spelling as parameters. */
+static TokenKind token_after_paren(Parser *p, Token open);
+
+/* Recognize a declaration modifier without reserving an identifier. In a
+   struct, `private name` can still name a field whose type is called private. */
+static bool take_private_modifier(Parser *p, bool struct_field) {
+    if (!is_keyword(p->current, "private")) return false;
+    ParserState st = save_state(p);
+    Token word = p->current;
+    advance(p);
+    bool modifier = false;
+    if (check(p, TOKEN_IDENTIFIER)) {
+        advance(p);
+        modifier = !check(p, TOKEN_EQUAL);
+        if (struct_field && (check(p, TOKEN_NEWLINE) || check(p, TOKEN_SEMICOLON) ||
+                             check(p, TOKEN_RIGHT_BRACE))) modifier = false;
+    } else if (check(p, TOKEN_COLON_COLON) && p->current.start > word.start + word.length) {
+        advance(p);
+        if (is_member_name(p->current)) {
+            advance(p);
+            modifier = check(p, TOKEN_DECLARE) || check(p, TOKEN_EQUAL);
+        }
+    } else if (check(p, TOKEN_LEFT_PAREN)) {
+        modifier = token_after_paren(p, p->current) == TOKEN_ARROW;
+    } else if (check(p, TOKEN_LEFT_BRACKET)) {
+        advance(p);
+        modifier = match(p, TOKEN_RIGHT_BRACKET) && check(p, TOKEN_DECLARE);
+    }
+    restore_state(p, st);
+    if (modifier) advance(p);
+    return modifier;
+}
+
+static ASTNode *try_parse_explicit_bind(Parser *p, bool in_table);
+
+static Array *parse_packed_fields(Parser *p, ASTNode **body) {
+    expect(p, TOKEN_LEFT_BRACE, "to open the struct fields");
+    Array *fields = arena_array_new(p->arena, sizeof(ASTNode *));
+    skip_terminators(p);
+    while (!check(p, TOKEN_RIGHT_BRACE) && !check(p, TOKEN_EOF)) {
+        bool privacy = take_private_modifier(p, true);
+        ASTNode *member = NULL;
+        if (check(p, TOKEN_COLON_COLON)) {
+            p->in_table_stmt = true;
+            member = parse_stmt(p);
+        } else {
+            member = try_parse_explicit_bind(p, true);
+        }
+        if (member) {
+            if (member->kind != AST_MEMBER_ASSIGN || !member->as.member_assign.is_static) {
+                parser_report(p, member->token, "struct fields use 'Type name'; only static members have initializers");
+                return fields;
+            }
+            member->is_private = privacy;
+            if (!*body) {
+                *body = ast_node_new(p->arena, AST_TABLE_LITERAL, member->token);
+                (*body)->as.table.fields = arena_array_new(p->arena, sizeof(ASTNode *));
+            }
+            array_push((*body)->as.table.fields, &member);
+            skip_terminators(p);
+            continue;
+        }
+        ASTNode *type = parse_type_ref(p);
+        if (!type || !check(p, TOKEN_IDENTIFIER)) {
+            parser_report(p, p->current, "expected 'Type name' in a struct field");
+            p->had_error = true;
+            return fields;
+        }
+        Token name = p->current;
+        advance(p);
+        ASTNode *field = ast_node_new(p->arena, AST_PARAM, name);
+        field->is_private = privacy;
+        field->as.param.type = type;
+        field->as.param.name = arena_strndup(p->arena, name.start, name.length);
+        array_push(fields, &field);
+        if (!check(p, TOKEN_RIGHT_BRACE) && !check(p, TOKEN_NEWLINE) &&
+            !check(p, TOKEN_SEMICOLON)) {
+            parser_report(p, p->current, "expected a newline or ';' after the struct field");
+            p->had_error = true;
+            return fields;
+        }
+        skip_terminators(p);
+    }
+    expect(p, TOKEN_RIGHT_BRACE, "to close the struct fields");
+    return fields;
+}
 
 /* Try to parse an explicit binding: `Type name = value`.
    Distinguished from `name = value` by the extra identifier. A `(` can start a
@@ -1005,6 +1203,26 @@ static ASTNode *try_parse_explicit_bind(Parser *p, bool in_table) {
     ASTNode *type = parse_type_ref(p);
     p->quiet = saved_quiet;
     bool clean = (p->deferred ? array_length(p->deferred) : 0) == deferred_before;
+    if (in_table && type && check(p, TOKEN_COLON_COLON)) {
+        advance(p);
+        Token name = p->current;
+        if (is_member_name(name)) {
+            advance_member_name(p, &name);
+            if (match(p, TOKEN_EQUAL)) {
+                ASTNode *node = ast_node_new(p->arena, AST_MEMBER_ASSIGN, name);
+                node->as.member_assign.member = member_name_text(p, name);
+                node->as.member_assign.member_tok = name;
+                node->as.member_assign.declared_type = type;
+                node->as.member_assign.value = parse_expr(p);
+                node->as.member_assign.is_static = true;
+                node->as.member_assign.is_declaration = true;
+                parser_flush(p);
+                return node;
+            }
+        }
+        restore_state(p, s);
+        return NULL;
+    }
     if (!type || !check(p, TOKEN_IDENTIFIER)) {
         restore_state(p, s);
         return NULL;
@@ -1044,7 +1262,7 @@ static ASTNode *parse_stmt_inner(Parser *p);
 static ASTNode *make_name_path(Parser *p, Token name) {
     ASTNode *node = ast_node_new(p->arena, AST_PATH, name);
     node->as.path.parts = arena_array_new(p->arena, sizeof(PathSegment));
-    PathSegment seg = { arena_strndup(p->arena, name.start, name.length), false, NULL, name };
+    PathSegment seg = { member_name_text(p, name), false, NULL, name };
     array_push(node->as.path.parts, &seg);
     return node;
 }
@@ -1055,7 +1273,25 @@ static ASTNode *parse_stmt(Parser *p) {
         advance(p);
         return NULL;
     }
+    bool privacy = take_private_modifier(p, false);
+    bool overriding = is_keyword(p->current, "override");
+    if (overriding) {
+        ParserState st = save_state(p);
+        advance(p);
+        overriding = check(p, TOKEN_IDENTIFIER) || check(p, TOKEN_LEFT_BRACKET);
+        restore_state(p, st);
+        if (overriding) advance(p);
+    }
     ASTNode *node = parse_stmt_inner(p);
+    if (node) node->is_override = overriding;
+    if (node && privacy) {
+        node->is_private = true;
+        bool decl = node->kind == AST_BIND || node->kind == AST_TYPE_DEF ||
+                    node->kind == AST_PACKED_DEF || node->kind == AST_ENUM_DEF ||
+                    (node->kind == AST_ASSIGN && node->as.assign.is_declaration) ||
+                    (node->kind == AST_MEMBER_ASSIGN && node->as.member_assign.is_declaration);
+        if (!decl) parser_report(p, node->token, "'private' requires a member declaration");
+    }
     leave_nested(p);
     return node;
 }
@@ -1064,6 +1300,26 @@ static ASTNode *parse_stmt_inner(Parser *p) {
     bool in_table = p->in_table_stmt;   /* a table field, for this call only */
     p->in_table_stmt = false;
     p->near_miss_msg = NULL;            /* no stale near miss from a failed guess */
+
+    /* An instance indexing method in a type body: `[] = (K key) -> V { ... }`.
+       Outside this declaration, `[]` keeps its array-literal meaning. */
+    if (in_table && check(p, TOKEN_LEFT_BRACKET)) {
+        ParserState st = save_state(p);
+        Token name = p->current;
+        advance(p);
+        if (check(p, TOKEN_RIGHT_BRACKET)) {
+            name.length = (size_t)(p->current.start + p->current.length - name.start);
+            advance(p);
+            if (match(p, TOKEN_DECLARE)) {
+                ASTNode *node = ast_node_new(p->arena, AST_ASSIGN, name);
+                node->as.assign.is_declaration = true;
+                node->as.assign.target = make_name_path(p, name);
+                node->as.assign.value = parse_expr(p);
+                return node;
+            }
+        }
+        restore_state(p, st);
+    }
 
     /* Static member declaration inside a table literal: `::name = value` */
     if (check(p, TOKEN_COLON_COLON)) {
@@ -1074,8 +1330,9 @@ static ASTNode *parse_stmt_inner(Parser *p) {
             parser_report(p, name, "expected a member name after '::'");
             return NULL;
         }
-        advance(p);
-        if (!match(p, TOKEN_EQUAL)) {
+        advance_member_name(p, &name);
+        bool declaration = match(p, TOKEN_DECLARE);
+        if (!declaration && !match(p, TOKEN_EQUAL)) {
             parser_report(p, p->current,
                           "expected '=' after static member name (to reference a static "
                           "member use 'Type::name'), found %s",
@@ -1085,10 +1342,11 @@ static ASTNode *parse_stmt_inner(Parser *p) {
         ASTNode *value = parse_expr(p);
         ASTNode *node = ast_node_new(p->arena, AST_MEMBER_ASSIGN, t);
         node->as.member_assign.target = NULL;
-        node->as.member_assign.member = arena_strndup(p->arena, name.start, name.length);
+        node->as.member_assign.member = member_name_text(p, name);
         node->as.member_assign.member_tok = name;
         node->as.member_assign.value = value;
         node->as.member_assign.is_static = true;
+        node->as.member_assign.is_declaration = declaration;
         return node;
     }
 
@@ -1228,6 +1486,7 @@ static ASTNode *parse_stmt_inner(Parser *p) {
         node->as.ret.value = NULL;
         if (!check(p, TOKEN_RIGHT_BRACE) && !check(p, TOKEN_EOF) &&
             !check(p, TOKEN_NEWLINE)) {
+
             node->as.ret.value = parse_expr(p);
         }
         return node;
@@ -1249,45 +1508,9 @@ static ASTNode *parse_stmt_inner(Parser *p) {
 
     /* local [ Type ] name = value — declares in the current block scope. */
     if (is_keyword(p->current, "local")) {
-        advance(p);
-
-        /* `local Type name = value` shares the explicit-bind grammar. */
-        ASTNode *bind = try_parse_explicit_bind(p, false);
-        if (bind) {
-            bind->as.bind.is_local = true;
-            return bind;
-        }
-        if (p->near_miss_msg) {
-            /* `local Type name` with no `=`: the same binding error. */
-            parser_report(p, p->near_miss_tok, "%s", p->near_miss_msg);
-            p->near_miss_msg = NULL;
-            synchronize(p);
-            return NULL;
-        }
-
-        /* `local name = value` infers the type from the value. */
-        if (!check(p, TOKEN_IDENTIFIER)) {
-            parser_report(p, p->current, "expected a name after 'local', found %s",
-                       token_kind_name(p->current.kind));
-            p->had_error = true;
-            return NULL;
-        }
-        Token name = p->current;
-        advance(p);
-        if (!match(p, TOKEN_EQUAL)) {
-            parser_report(p, p->current,
-                       "expected '=' after the local name, found %s",
-                       token_kind_name(p->current.kind));
-            p->had_error = true;
-            return NULL;
-        }
-        ASTNode *value = parse_expr(p);
-        ASTNode *node = ast_node_new(p->arena, AST_BIND, name);
-        node->as.bind.type = NULL;
-        node->as.bind.name = arena_strndup(p->arena, name.start, name.length);
-        node->as.bind.value = value;
-        node->as.bind.is_local = true;
-        return node;
+        parser_report(p, p->current, "'local' was removed; use 'name := value' or 'Type name = value'");
+        synchronize(p);
+        return NULL;
     }
 
     /* `extern NAME(...)` — a native declaration. Tried before the binding
@@ -1295,9 +1518,9 @@ static ASTNode *parse_stmt_inner(Parser *p) {
        only parsed through the expression fallback because of it. */
     if (is_keyword(p->current, "extern")) return parse_extern_def(p);
 
-    /* `type Name [<T, ...>] = <type>` declares a type name for any type
-       (`plans/general_type_aliases.md`): an alias, or a packed definition when
-       the right side is `packed BASE[N]`. The keyword-free form
+    /* `type Name [<T, ...>] = { ... }` defines a nominal type. A type reference
+       on the right declares an alias, or a packed definition when
+       the right side is `struct BASE[N]`. The keyword-free form
        (`Name = (T) -> R`) stays. A `type` that is not followed by a name is a
        plain name (`type = 5`), so the trial rewinds. */
     if (is_keyword(p->current, "type")) {
@@ -1309,6 +1532,11 @@ static ASTNode *parse_stmt_inner(Parser *p) {
             Token name = p->current;
             advance(p);
             Array *params = check(p, TOKEN_LT) ? parse_type_params(p) : NULL;
+            ASTNode *super_type = NULL;
+            if (is_keyword(p->current, "extends")) {
+                advance(p);
+                super_type = parse_type_ref(p);
+            }
             if (!match(p, TOKEN_EQUAL)) {
                 parser_report(p, p->current,
                               "expected '=' after the type name, found %s",
@@ -1316,18 +1544,37 @@ static ASTNode *parse_stmt_inner(Parser *p) {
                 p->had_error = true;
                 return NULL;
             }
-            if (is_keyword(p->current, "packed")) {
+            if (check(p, TOKEN_LEFT_BRACE)) {
+                ASTNode *body = parse_primary(p);
+                ASTNode *node = ast_node_new(p->arena, AST_TYPE_DEF, st.cur_tok);
+                node->as.type_def.target = make_name_path(p, name);
+                node->as.type_def.body = body;
+                node->as.type_def.type_params = params;
+                node->as.type_def.super_type = super_type;
+                return node;
+            }
+            if (super_type) {
+                parser_report(p, p->current, "an inherited type requires a table body");
+                return NULL;
+            }
+            if (is_keyword(p->current, "struct")) {
                 Token pt = p->current;
                 advance(p);
                 if (params) {
-                    parser_report(p, pt, "a packed type takes no type parameters");
+                    parser_report(p, pt, "a struct type takes no type parameters");
                     p->had_error = true;
                     return NULL;
+                }
+                if (check(p, TOKEN_LEFT_BRACE)) {
+                    ASTNode *node = ast_node_new(p->arena, AST_PACKED_DEF, pt);
+                    node->as.packed_def.target = make_name_path(p, name);
+                    node->as.packed_def.fields = parse_packed_fields(p, &node->as.packed_def.body);
+                    return node;
                 }
                 ASTNode *typeref = parse_type_ref(p);
                 if (!typeref || typeref->kind != AST_ARRAY_TYPE ||
                     !typeref->as.array_type.has_length) {
-                    parser_report(p, pt, "expected 'BASE[N]' after 'packed', found %s",
+                    parser_report(p, pt, "expected 'BASE[N]' after 'struct', found %s",
                                   token_kind_name(p->current.kind));
                     p->had_error = true;
                     return NULL;
@@ -1404,7 +1651,8 @@ static ASTNode *parse_stmt_inner(Parser *p) {
         return node;
     }
 
-    if (match(p, TOKEN_EQUAL)) {
+    bool declaration = match(p, TOKEN_DECLARE);
+    if (declaration || match(p, TOKEN_EQUAL)) {
         /* `name = <T, ...>(params) -> ret { ... }` defines a generic function
            (`plans/done/generics.md` Phase 7). */
         Array *fn_type_params = check(p, TOKEN_LT) ? parse_type_params(p) : NULL;
@@ -1412,9 +1660,15 @@ static ASTNode *parse_stmt_inner(Parser *p) {
         /* `name = type { ... }` defines a nominal obj type; `name = type<T>` a
            generic one (parsed here, resolved in `plans/done/generics.md` Phase 3). */
         if (is_keyword(p->current, "type")) {
+            if (!declaration) parser_report(p, expr->token, "use ':=' to declare a type");
             Token t = p->current;
             advance(p);
             Array *type_params = check(p, TOKEN_LT) ? parse_type_params(p) : NULL;
+            ASTNode *super_type = NULL;
+            if (is_keyword(p->current, "extends")) {
+                advance(p);
+                super_type = parse_type_ref(p);
+            }
             if (!check(p, TOKEN_LEFT_BRACE)) {
                 parser_report(p, p->current, "expected '{' after 'type', found %s",
                            token_kind_name(p->current.kind));
@@ -1426,11 +1680,13 @@ static ASTNode *parse_stmt_inner(Parser *p) {
             node->as.type_def.target = expr;
             node->as.type_def.body = body;
             node->as.type_def.type_params = type_params;
+            node->as.type_def.super_type = super_type;
             return node;
         }
 
         /* `name = enum { ... }` defines an enum type. */
         if (is_keyword(p->current, "enum")) {
+            if (!declaration) parser_report(p, expr->token, "use ':=' to declare a type");
             Token t = p->current;
             advance(p);
             if (!check(p, TOKEN_LEFT_BRACE)) {
@@ -1471,14 +1727,21 @@ static ASTNode *parse_stmt_inner(Parser *p) {
             return node;
         }
 
-        /* `name = packed BASE[N] { ... }` defines a packed type. */
-        if (is_keyword(p->current, "packed")) {
+        /* `name = struct BASE[N] { ... }` defines a packed type. */
+        if (is_keyword(p->current, "struct")) {
+            if (!declaration) parser_report(p, expr->token, "use ':=' to declare a type");
             Token t = p->current;
             advance(p);
+            if (check(p, TOKEN_LEFT_BRACE)) {
+                ASTNode *node = ast_node_new(p->arena, AST_PACKED_DEF, t);
+                node->as.packed_def.target = expr;
+                node->as.packed_def.fields = parse_packed_fields(p, &node->as.packed_def.body);
+                return node;
+            }
             ASTNode *typeref = parse_type_ref(p);
             if (!typeref || typeref->kind != AST_ARRAY_TYPE ||
                 !typeref->as.array_type.has_length) {
-                parser_report(p, t, "expected 'BASE[N]' after 'packed', found %s",
+                parser_report(p, t, "expected 'BASE[N]' after 'struct', found %s",
                            token_kind_name(p->current.kind));
                 p->had_error = true;
                 return NULL;
@@ -1495,6 +1758,17 @@ static ASTNode *parse_stmt_inner(Parser *p) {
 
         ASTNode *value = parse_expr(p);
 
+        if (value && value->kind == AST_EXTERN_BLOCK) {
+            if (!declaration || fn_type_params || expr->kind != AST_PATH ||
+                expr->as.path.is_global || array_length(expr->as.path.parts) != 1) {
+                parser_report(p, expr->token, "a named extern block requires 'Name := extern ...'");
+                return value;
+            }
+            PathSegment *name = array_get(expr->as.path.parts, 0);
+            value->as.extern_block.name = name->name;
+            value->token = name->tok;
+            return value;
+        }
         if (fn_type_params) {
             if (!value || value->kind != AST_FUNC_LITERAL) {
                 parser_report(p, p->current,
@@ -1516,6 +1790,7 @@ static ASTNode *parse_stmt_inner(Parser *p) {
             node->as.member_assign.member_tok = seg.tok;
             node->as.member_assign.value = value;
             node->as.member_assign.is_static = seg.is_static;
+            node->as.member_assign.is_declaration = declaration;
             return node;
         }
 
@@ -1527,6 +1802,7 @@ static ASTNode *parse_stmt_inner(Parser *p) {
             node->as.member_assign.member_tok = expr->as.member_access.member_tok;
             node->as.member_assign.value = value;
             node->as.member_assign.is_static = expr->as.member_access.is_static;
+            node->as.member_assign.is_declaration = declaration;
             return node;
         }
 
@@ -1534,6 +1810,9 @@ static ASTNode *parse_stmt_inner(Parser *p) {
         ASTNode *node = ast_node_new(p->arena, AST_ASSIGN, expr->token);
         node->as.assign.target = expr;
         node->as.assign.value = value;
+        node->as.assign.is_declaration = declaration;
+        if (declaration && (expr->kind != AST_PATH || expr->as.path.is_global))
+            parser_report(p, expr->token, "':=' requires a declaration name");
         return node;
     }
 
@@ -1654,6 +1933,9 @@ static ASTNode *parse_type_suffix(Parser *p, ASTNode *element) {
 
 /* Types nest too: `((((int))))`, `Foo<Foo<Foo<...>>>`. */
 static ASTNode *parse_type_ref_inner(Parser *p);
+
+/* Contextual result contract; a type named `borrow` is still a normal type. */
+
 static ASTNode *parse_type_ref(Parser *p) {
     bool ok = enter_nested(p);
     ASTNode *node = ok ? parse_type_ref_inner(p) : NULL;
@@ -1669,13 +1951,17 @@ static ASTNode *parse_type_ref_inner(Parser *p) {
         advance(p);
         ASTNode *node = ast_node_new(p->arena, AST_FUNC_TYPE, lp);
         node->as.func_type.params = arena_array_new(p->arena, sizeof(ASTNode *));
+        node->as.func_type.param_moves = arena_array_new(p->arena, sizeof(bool));
         node->as.func_type.ret = NULL;
         bool saw_comma = false;
         if (!check(p, TOKEN_RIGHT_PAREN) && !check(p, TOKEN_EOF)) {
             for (;;) {
+                bool owns = is_keyword(p->current, "move");
+                if (owns) advance(p);
                 ASTNode *pt = parse_type_ref(p);
                 if (!pt) break;
                 array_push(node->as.func_type.params, &pt);
+                array_push(node->as.func_type.param_moves, &owns);
                 if (!match(p, TOKEN_COMMA)) break;
                 saw_comma = true;
             }
@@ -1692,6 +1978,9 @@ static ASTNode *parse_type_ref_inner(Parser *p) {
             parser_report(p, p->current,
                           "expected '->' before the function type's return type, found %s",
                           token_kind_name(p->current.kind));
+
+        if (false) advance(p);
+
         node->as.func_type.ret = parse_type_ref(p);
         /* A function type without a result is not a type: `(int) -> >`
            used to keep a node with no return type. */
@@ -1711,6 +2000,20 @@ static ASTNode *parse_type_ref_inner(Parser *p) {
     array_push(node->as.path.parts, &seg);
 
     while (check(p, TOKEN_COLON_COLON) || check(p, TOKEN_DOT)) {
+        /* `T ::member = value` ends the type before its static name. This
+           also handles operator names and function types' return types. */
+        if (check(p, TOKEN_COLON_COLON)) {
+            ParserState st = save_state(p);
+            advance(p);
+            bool static_name = is_member_name(p->current);
+            if (static_name) {
+                Token member = p->current;
+                advance_member_name(p, &member);
+            }
+            bool declaration = static_name && check(p, TOKEN_EQUAL);
+            restore_state(p, st);
+            if (declaration) break;
+        }
         bool is_static = check(p, TOKEN_COLON_COLON);
         Token sep = p->current;
         advance(p);
@@ -1752,7 +2055,7 @@ static ASTNode *try_parse_type_alias(Parser *p) {
     bool ok = params == NULL || array_length(params) > 0;
     bool ends = false;
     size_t deferred_before = p->deferred ? array_length(p->deferred) : 0;
-    if (ok && match(p, TOKEN_EQUAL)) {
+    if (ok && match(p, TOKEN_DECLARE)) {
         typeref = parse_type_ref(p);
         ends = check(p, TOKEN_NEWLINE) || check(p, TOKEN_RIGHT_BRACE) ||
                check(p, TOKEN_EOF);
@@ -1784,8 +2087,10 @@ static ASTNode *try_parse_type_alias(Parser *p) {
     return alias;
 }
 
-/* param ::= [ typeRef ] NAME */
+/* param ::= [ typeRef ] NAME [ '=' expr ] */
 static ASTNode *parse_param(Parser *p) {
+    bool owns = is_keyword(p->current, "move");
+    if (owns) advance(p);
     ASTNode *first = parse_type_ref(p);
     if (!first) return NULL;
 
@@ -1815,6 +2120,10 @@ static ASTNode *parse_param(Parser *p) {
     ASTNode *node = ast_node_new(p->arena, AST_PARAM, at);
     node->as.param.type = type;
     node->as.param.name = name;
+    node->as.param.moves = owns;
+
+
+    if (match(p, TOKEN_EQUAL)) node->as.param.default_value = parse_expr(p);
     return node;
 }
 
@@ -1849,7 +2158,7 @@ static ASTNode *try_parse_func_literal(Parser *p) {
     /* Only this shape can be a function literal. Checking it first keeps
        nested groups linear; if it fails, the same parens read as a group. */
     TokenKind after = token_after_paren(p, p->current);
-    if (after != TOKEN_LEFT_BRACE && after != TOKEN_ARROW) return NULL;
+    if (after != TOKEN_LEFT_BRACE && after != TOKEN_ARROW && after != TOKEN_LEFT_BRACKET) return NULL;
 
     ParserState s = save_state(p);
     bool saved_quiet = p->quiet;
@@ -1869,8 +2178,37 @@ static ASTNode *try_parse_func_literal(Parser *p) {
 
     if (!match(p, TOKEN_RIGHT_PAREN)) { p->quiet = saved_quiet; restore_state(p, s); return NULL; }
 
+    Array *captures = NULL;
+    if (match(p, TOKEN_LEFT_BRACKET)) {
+        captures = arena_array_new(p->arena, sizeof(ASTNode *));
+        do {
+            if (!is_keyword(p->current, "move")) {
+                parser_report(p, p->current, "an owning capture is 'move name'");
+                break;
+            }
+            advance(p);
+            if (!check(p, TOKEN_IDENTIFIER)) {
+                parser_report(p, p->current, "expected a captured local name");
+                break;
+            }
+            Token name = p->current;
+            advance(p);
+            ASTNode *capture = ast_node_new(p->arena, AST_PATH, name);
+            capture->as.path.parts = arena_array_new(p->arena, sizeof(PathSegment));
+            PathSegment part = {arena_strndup(p->arena, name.start, name.length), false, NULL, name};
+            array_push(capture->as.path.parts, &part);
+            array_push(captures, &capture);
+        } while (match(p, TOKEN_COMMA));
+        expect(p, TOKEN_RIGHT_BRACKET, "to close owning captures");
+    }
+
     ASTNode *ret_type = NULL;
+
+
     if (match(p, TOKEN_ARROW)) {
+
+
+
         ret_type = parse_type_ref(p);
     }
 
@@ -1891,7 +2229,10 @@ static ASTNode *try_parse_func_literal(Parser *p) {
 
     ASTNode *node = ast_node_new(p->arena, AST_FUNC_LITERAL, start);
     node->as.func.params = params;
+    node->as.func.move_captures = captures;
     node->as.func.ret_type = ret_type;
+
+
     node->as.func.body = body;
     return node;
 }
@@ -1901,6 +2242,58 @@ static ASTNode *parse_extern_def(Parser *p) {
     Token start = p->current; /* 'extern' */
     advance(p);
 
+    if (check(p, TOKEN_STRING)) {
+        advance(p);
+        ASTNode *abi = parse_string(p);
+        if (abi->kind != AST_STRING_LITERAL || abi->as.literal.len != 1 ||
+            memcmp(abi->as.literal.value, "C", 1))
+            parser_report(p, abi->token, "only the C calling convention is supported");
+        if (!check(p, TOKEN_STRING)) {
+            parser_report(p, p->current, "expected a library path after extern calling convention");
+            return NULL;
+        }
+        advance(p);
+        ASTNode *path = parse_string(p);
+        if (path->kind != AST_STRING_LITERAL || !path->as.literal.len ||
+            memchr(path->as.literal.value, 0, path->as.literal.len)) {
+            parser_report(p, path->token, "extern library path must be a nonempty literal without NUL bytes");
+            return NULL;
+        }
+        ASTNode *block = ast_node_new(p->arena, AST_EXTERN_BLOCK, start);
+        block->as.extern_block.library = path->as.literal.value;
+        block->as.extern_block.declarations = arena_array_new(p->arena, sizeof(ASTNode *));
+        skip_terminators(p);
+        if (!check(p, TOKEN_LEFT_BRACE)) {
+            expect(p, TOKEN_LEFT_BRACE, "to open extern declarations");
+            return block;
+        }
+        advance(p);
+        skip_terminators(p);
+        while (!check(p, TOKEN_RIGHT_BRACE) && !check(p, TOKEN_EOF)) {
+            Lexer look = *p->lexer;
+            bool signature = check(p, TOKEN_IDENTIFIER) && scan_token(&look).kind == TOKEN_LEFT_PAREN;
+            ASTNode *decl = signature ? parse_extern_signature(p, p->current) : parse_stmt(p);
+            if (!decl) break;
+            if (decl->kind == AST_EXTERN_DEF) decl->as.extern_def.library = block->as.extern_block.library;
+            else if (decl->kind != AST_PACKED_DEF && decl->kind != AST_TYPE_ALIAS) {
+                parser_report(p, decl->token, "extern blocks contain struct/type declarations and C function signatures");
+                break;
+            }
+            array_push(block->as.extern_block.declarations, &decl);
+            if (!check(p, TOKEN_RIGHT_BRACE) && !check(p, TOKEN_NEWLINE) &&
+                !check(p, TOKEN_SEMICOLON) && p->current.line <= decl->token.line) {
+                parser_report(p, p->current, "expected a separator after C function declaration");
+                break;
+            }
+            skip_terminators(p);
+        }
+        expect(p, TOKEN_RIGHT_BRACE, "to close extern declarations");
+        return block;
+    }
+    return parse_extern_signature(p, start);
+}
+
+static ASTNode *parse_extern_signature(Parser *p, Token start) {
     if (!check(p, TOKEN_IDENTIFIER)) {
         parser_report(p, p->current, "expected a name after 'extern', found %s",
                    token_kind_name(p->current.kind));
@@ -1922,6 +2315,8 @@ static ASTNode *parse_extern_def(Parser *p) {
         do {
             ASTNode *param = parse_param(p);
             if (!param) break;
+            if (param->as.param.default_value)
+                parser_report(p, param->token, "extern parameters cannot have defaults");
             array_push(params, &param);
         } while (match(p, TOKEN_COMMA));
     }

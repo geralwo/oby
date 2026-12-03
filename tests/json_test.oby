@@ -1,104 +1,118 @@
 // JSON: parsing into a Json tree, reading it, building and mutating values,
 // serializing back, and the parse error message.
 
-check = (int cond) {
+check := (int cond) {
 	print(int::to_str(1 / cond))
 }
 
-// --- parsing and reading ---
-doc = Json::parse("{\"name\":\"oby\",\"n\":3,\"f\":2.5,\"ok\":true,\"nil\":null,\"xs\":[10,20,30]}")
-check(doc.kind == Json::Kind::OBJECT)
-check(doc.length() == 6)
-check(doc.has("name"))
-check(doc.has("nope") == 0)
+// The tree builders: top-level functions, so their owned-result guarantee is
+// inferred (a nested literal's would not be — `plans/ownership_unification.md`).
+build_array := () -> Json {
+	arr := Json::Array()
+	arr.push(Json::of_int(1))
+	arr.push(Json::of_string("two"))
+	return arr
+}
 
-name = doc.get("name")
-check(name.kind == Json::Kind::STRING)
-print("${name.as_string()}\n")
+build_inner := () -> Json {
+	inner := Json::Object()
+	inner.set("k", "v")
+	list := Json::Array()
+	list.push(Json::of_int(1))
+	inner.set("list", list)
+	return inner
+}
 
-n = doc.get("n")
-check(n.kind == Json::Kind::INT)
-check(n.as_int() == 3)
-check(n.as_float() == 3.0)
+run_json := () {
+	// --- parsing and reading ---
+		doc := Json::parse("{\"name\":\"oby\",\"n\":3,\"f\":2.5,\"ok\":true,\"nil\":null,\"xs\":[10,20,30]}")
+	check(doc.kind == Json::Kind::OBJECT)
+	check(doc.length() == 6)
+	check(doc.has("name"))
+	check(doc.has("nope") == 0)
 
-f = doc.get("f")
-check(f.kind == Json::Kind::FLOAT)
-print("${f.as_float()}\n")
+	name := doc.get("name")
+	check(name.kind == Json::Kind::STRING)
+	print("${name.as_string()}\n")
 
-check(doc.get("ok").as_bool() == 1)
-check(doc.get("nil").kind == Json::Kind::NULL)
-check(doc.get("nope") == null)
+	n := doc.get("n")
+	check(n.kind == Json::Kind::INT)
+	check(n.as_int() == 3)
+	check(n.as_float() == 3.0)
 
-xs = doc.get("xs")
-check(xs.kind == Json::Kind::ARRAY)
-check(xs.length() == 3)
-check(xs.at(0).as_int() == 10)
-check(xs.at(3) == null)
-check(doc.key_at(5) == "xs")
-check(doc.value_at(5).kind == Json::Kind::ARRAY)
-check(doc.value_at(6) == null)
-print("${xs.at(2).as_int()} ${doc.key_at(0)} ${doc.key_at(1)}\n")
+	f := doc.get("f")
+	check(f.kind == Json::Kind::FLOAT)
+	print("${f.as_float()}\n")
 
-// --- building and mutating ---
-built = Json::Object()
-built.set("int", 7)
-built.set("float", 0.5)
-built.set("text", "hi")
-built.set_bool("yes", 1)
-built.set("child", Json::of_null())
-arr = Json::Array()
-arr.push(Json::of_int(1))
-arr.push(Json::of_string("two"))
-built.set("arr", arr)
-check(built.length() == 6)
-print("${built.to_string()}\n")
+	check(doc.get("ok").as_bool() == 1)
+	check(doc.get("nil").kind == Json::Kind::NULL)
+	check(doc.get("nope") == null)
 
-built.set("int", 8)                        // overwrite, not append
-check(built.get("int").as_int() == 8)
-check(built.remove("float") == 1)
-check(built.remove("float") == 0)
-check(built.length() == 5)
-check(built.has("float") == 0)
+	xs := doc.get("xs")
+	check(xs.kind == Json::Kind::ARRAY)
+	check(xs.length() == 3)
+	check(xs.at(0).as_int() == 10)
+	check(xs.at(3) == null)
+	check(doc.key_at(5) == "xs")
+	check(doc.value_at(5).kind == Json::Kind::ARRAY)
+	check(doc.value_at(6) == null)
+	print("${xs.at(2).as_int()} ${doc.key_at(0)} ${doc.key_at(1)}\n")
 
-// --- nesting and pretty printing ---
-outer = Json::Object()
-inner = Json::Object()
-inner.set("k", "v")
-list = Json::Array()
-list.push(Json::of_int(1))
-inner.set("list", list)
-outer.set("inner", inner)
-print("${outer.to_string()}\n")
-print("${outer.to_pretty()}\n")
+	// --- building and mutating ---
+	built := Json::Object()
+	built.set("int", 7)
+	built.set("float", 0.5)
+	built.set("text", "hi")
+	built.set_bool("yes", 1)
+	built.set("child", Json::of_null())
+	built.set("arr", build_array())
+	check(built.length() == 6)
+	print("${built.to_string()}\n")
 
-check(Json::Object().to_string() == "{}")
-check(Json::Array().to_string() == "[]")
-check(Json::Object().to_pretty() == "{}")
-check(Json::Array().to_pretty() == "[]")
-check(Json::of_null().to_string() == "null")
-check(Json::of_bool(0).to_string() == "false")
-check(Json::of_int(-12).to_string() == "-12")
-check(Json::of_float(0.1).to_string() == "0.1")
+	built.set("int", 8)                        // overwrite, not append
+	check(built.get("int").as_int() == 8)
+	check(built.remove("float") == 1)
+	check(built.remove("float") == 0)
+	check(built.length() == 5)
+	check(built.has("float") == 0)
 
-// --- string escapes survive a round trip ---
-esc = Json::of_string("a\"b\\c\nd\te\x01f")
-text = esc.to_string()
-print("${text}\n")
-check(text.find("\\u0001") >= 0)
-back = Json::parse(text)
-check(back.as_string() == "a\"b\\c\nd\te\x01f")
+	// --- nesting and pretty printing ---
+	outer := Json::Object()
+	outer.set("inner", build_inner())
+	print("${outer.to_string()}\n")
+	print("${outer.to_pretty()}\n")
 
-// --- errors ---
-bad = Json::parse("{\"a\": [1, 2,]}")
-check(bad == null)
-print("${Json::last_error()}\n")
-good = Json::parse("[]")
-check(good != null)
-check(Json::last_error() == "")
+	check(Json::Object().to_string() == "{}")
+	check(Json::Array().to_string() == "[]")
+	check(Json::Object().to_pretty() == "{}")
+	check(Json::Array().to_pretty() == "[]")
+	check(Json::of_null().to_string() == "null")
+	check(Json::of_bool(0).to_string() == "false")
+	check(Json::of_int(-12).to_string() == "-12")
+	check(Json::of_float(0.1).to_string() == "0.1")
 
-// --- freeing (freeing null is a no-op) ---
-doc.free()
-Json::free(built)
-good.free()
-Json::free(null)
+	// --- string escapes survive a round trip ---
+	esc := Json::of_string("a\"b\\c\nd\te\x01f")
+	text := esc.to_string()
+	print("${text}\n")
+	check(text.find("\\u0001") >= 0)
+	back := Json::parse(text)
+	check(back.as_string() == "a\"b\\c\nd\te\x01f")
+
+	// --- errors ---
+	bad := Json::parse("{\"a\": [1, 2,]}")
+	check(bad == null)
+	print("${Json::last_error()}\n")
+	good := Json::parse("[]")
+	check(good != null)
+	check(Json::last_error() == "")
+
+	// --- freeing (freeing null is a no-op) ---
+		Json::free(doc)
+		Json::free(built)
+		Json::free(good)
+		Json::free(null)
+}
+
+run_json()
 print("ok\n")

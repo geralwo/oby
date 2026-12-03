@@ -2,26 +2,26 @@
 // a parameter type has to have a default that exists for every argument, and
 // only arrays do (`docs/oby.md` §4.7).
 
-Pair = type<A, B> {
+Pair := type<A, B> {
 	A[] as = []
 	B[] bs = []
 
-	::new = () -> Pair {
+	::new := () -> Pair {
 		return {}
 	}
 
-	::of = (A a, B b) -> Pair {
-		local p = Pair()
+	::of := (move A a, move B b) -> Pair {
+		p := Pair()
 		p.as.push(a)
 		p.bs.push(b)
 		return p
 	}
 
-	first = () -> A {
-		return as[0]
+	first := () -> ref<A> {
+		return self.as[0]
 	}
 
-	second = () -> B {
-		return bs[0]
+	second := () -> ref<B> {
+		return self.bs[0]
 	}
 }

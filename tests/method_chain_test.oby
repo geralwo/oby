@@ -2,18 +2,18 @@
 // overloaded method call resolves to the matching overload (both fixed while
 // generics landed).
 
-Counter = type {
-	n = 3
+Counter := type {
+	n := 3
 
-	mk = () -> Counter { return Counter::new() }
-	val = () -> int { return n }
+	mk := () -> Counter { return Counter::new() }
+	val := () -> int { return self.n }
 
-	::new = () -> Counter { return {} }
+	::new := () -> Counter { return {} }
 }
 
-calls = 0
+calls := 0
 
-made = () -> Counter {
+made := () -> Counter {
 	$calls += 1
 	return Counter::new()
 }
@@ -21,25 +21,25 @@ made = () -> Counter {
 print("${made().val()}\n")
 print("${calls}\n")
 
-Bag = type {
+Bag := type {
 	int[] items = []
 
 	// The receiver written out (a static), and an arity overload.
-	Bag::add = (Bag b, int x) {
-		b.items.push(x)
+	add := (int x) {
+		self.items.push(x)
 	}
 
-	Bag::add = (Bag b, int x, int y) {
-		b.items.push(x)
-		b.items.push(y)
+	add := (int x, int y) {
+		self.items.push(x)
+		self.items.push(y)
 	}
 
-	count = () -> int { return items.length }
+	count := () -> int { return self.items.length }
 
-	::new = () -> Bag { return {} }
+	::new := () -> Bag { return {} }
 }
 
-o = Bag()
+o := Bag()
 o.add(1)
 print("${o.count()}\n")
 o.add(2, 3)

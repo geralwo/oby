@@ -1,0 +1,4 @@
+Fixture := extern "C" "libfixture.so" { new() -> int }
+Fixture instance = null
+create := (Fixture value) {}
+result := Fixture()

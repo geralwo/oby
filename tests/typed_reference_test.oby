@@ -1,0 +1,95 @@
+type SelfReference = {
+    int number = 3
+    pointer := ref<int>(number)
+    inferred := ref number
+}
+
+type GenericSelf<T> = {
+    T value = 0
+    pointer := ref<T>(value)
+}
+type LocalGenericSelf<T> = {
+    T value = 0
+    pointer := ref<T>(value)
+}
+
+PairValue := struct { int x; double y }
+identity_ref := <T>(ref<T> value) -> ref<T> { return ref<T>(value) }
+return_ref := (ref<int> value) -> ref<int> { return ref<int>(value) }
+write := (ref<int> value, int n) { value = n }
+
+int global_number = 1
+global_pointer := ref<int>(global_number)
+global_pointer = 4
+assert(global_number == 4)
+GenericSelf<int> generic_object = { value := 5 }
+generic_object.pointer = 80
+assert(generic_object.value == 80)
+
+run := () {
+    byte prefix = 1
+    int n = 3
+    int other = 7
+    pointer := ref<int>(n)
+    pointer = 10
+    assert(n == 10)
+    copy := ref<int>(pointer)
+    assert(copy == pointer)
+    copy = 12
+    assert(n == 12)
+    nested := ref<ref<int>>(pointer)
+    nested = ref<int>(other)
+    pointer = 20
+    assert(other == 20 and n == 12)
+    write(ref<int>(n), 42)
+    assert(n == 42)
+    ref<int> returned = ref<int>(return_ref(ref<int>(n)))
+    returned = 43
+    assert(n == 43)
+    ref<int> generic = identity_ref<int>(ref<int>(n))
+    generic = 44
+    assert(n == 44)
+
+    PairValue pair = [1, 2.5]
+    pair_pointer := ref<PairValue>(pair)
+    pair_pointer.x = 50
+    field := ref<int>(pair.x)
+    field = 51
+    assert(pair.x == 51 and pair_pointer.y == 2.5)
+    values := [1, 2, 3]
+    counter := { calls := 0 }
+    index := () -> int { counter.calls += 1; return 1 }
+    item := ref<int>(values[index()])
+    assert(counter.calls == 1)
+    item = 9
+    assert(values[1] == 9)
+    array_pointer := ref<int[]>(values)
+    array_pointer[0] = 4
+    assert(values[0] == 4)
+    title := "hello"
+    text_pointer := ref<String>(title)
+    assert(text_pointer.length == 5)
+    empty := ref<int>(null)
+    assert(empty == null)
+    empty = pointer
+    assert(empty == pointer)
+    opaque := ref<void>(null)
+    assert(opaque == null)
+    assert(prefix == 1)
+
+    SelfReference first = {}
+    SelfReference second = { number := 8 }
+    first.pointer = 60
+    second.inferred = 70
+    assert(first.number == 60 and second.number == 70)
+    first.inferred = 61
+    assert(first.number == 61 and second.number == 70)
+    object_pointer := ref<SelfReference>(first)
+    object_pointer.number = 62
+    assert(first.number == 62)
+    LocalGenericSelf<int> local_generic = { value := 5 }
+    local_generic.pointer = 90
+    assert(local_generic.value == 90)
+}
+run()
+print("typed references ok\n")

@@ -140,7 +140,7 @@ typedef struct {
 
 /* The legend's order, as `initialize` advertises it. */
 enum { SEM_TYPE, SEM_PARAMETER, SEM_VARIABLE, SEM_PROPERTY,
-       SEM_FUNCTION, SEM_METHOD, SEM_ENUM_MEMBER };
+       SEM_FUNCTION, SEM_METHOD, SEM_ENUM_MEMBER, SEM_REGEXP, SEM_OPERATOR };
 #define SEM_DECLARATION (1u << 0)
 #define SEM_STATIC      (1u << 1)
 #define SEM_DEFAULT_LIB (1u << 3)
@@ -206,7 +206,7 @@ int main(void) {
     const char *init_request =
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\","
         "\"params\":{\"capabilities\":{}}}";
-    char init_expected[512];
+    char init_expected[640];
     snprintf(init_expected, sizeof init_expected,
              "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"capabilities\":{"
              "\"textDocumentSync\":1,\"hoverProvider\":true,\"definitionProvider\":true,"
@@ -214,7 +214,7 @@ int main(void) {
              "\"documentSymbolProvider\":true,"
              "\"semanticTokensProvider\":{\"legend\":{"
              "\"tokenTypes\":[\"type\",\"parameter\",\"variable\",\"property\","
-             "\"function\",\"method\",\"enumMember\"],"
+             "\"function\",\"method\",\"enumMember\",\"regexp\",\"operator\"],"
              "\"tokenModifiers\":[\"declaration\",\"static\",\"readonly\","
              "\"defaultLibrary\"]},\"full\":true},"
              "\"positionEncoding\":\"utf-16\"},"
@@ -229,12 +229,8 @@ int main(void) {
         Session s = {0};
         session_add(&s, init_request);
         session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\",\"params\":{}}");
-        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":"
-                        "{\"textDocument\":{\"uri\":\"file:///tmp/t.oby\",\"languageId\":\"oby\","
-                        "\"version\":1,\"text\":\"x = 1\\n\"}}}");
-        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":"
-                        "{\"textDocument\":{\"uri\":\"file:///tmp/t.oby\",\"version\":2},"
-                        "\"contentChanges\":[{\"text\":\"x = 2\\n\"}]}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/t.oby\",\"languageId\":\"oby\",\"version\":1,\"text\":\"x:= 1\\n\"}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/t.oby\",\"version\":2},\"contentChanges\":[{\"text\":\"x:= 2\\n\"}]}}");
         session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":"
                         "{\"textDocument\":{\"uri\":\"file:///tmp/t.oby\"}}}");
         session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}");
@@ -266,12 +262,8 @@ int main(void) {
             "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\","
             "\"params\":{\"uri\":\"file:///tmp/bad.oby\",\"diagnostics\":[]}}";
         session_add(&s, init_request);
-        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":"
-                        "{\"textDocument\":{\"uri\":\"file:///tmp/bad.oby\",\"languageId\":\"oby\","
-                        "\"version\":1,\"text\":\"x = nope\\n\"}}}");
-        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":"
-                        "{\"textDocument\":{\"uri\":\"file:///tmp/bad.oby\",\"version\":2},"
-                        "\"contentChanges\":[{\"text\":\"x = 1\\n\"}]}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/bad.oby\",\"languageId\":\"oby\",\"version\":1,\"text\":\"x:= nope\\n\"}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/bad.oby\",\"version\":2},\"contentChanges\":[{\"text\":\"x:= 1\\n\"}]}}");
         session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":"
                         "{\"textDocument\":{\"uri\":\"file:///tmp/bad.oby\"}}}");
         session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}");
@@ -299,7 +291,7 @@ int main(void) {
     /* ---- unsaved imports: an open import is read as it is edited, and a
        change to it re-checks the documents that read it ---- */
     {
-        write_file_at("/tmp/oby_lsp_dep.oby", "d = nope\n");
+        write_file_at("/tmp/oby_lsp_dep.oby", "d:= nope\n");
 
         const char *dep_clean =
             "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\","
@@ -325,18 +317,12 @@ int main(void) {
                         "\"text\":\"use \\\"oby_lsp_dep.oby\\\"\\n\"}}}");
         /* Opening the import with a fix: its own check is clean, and the
            importer is re-checked against the buffer. */
-        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":"
-                        "{\"textDocument\":{\"uri\":\"file:///tmp/oby_lsp_dep.oby\","
-                        "\"languageId\":\"oby\",\"version\":1,\"text\":\"d = 1\\n\"}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/oby_lsp_dep.oby\",\"languageId\":\"oby\",\"version\":1,\"text\":\"d:= 1\\n\"}}}");
         /* Breaking it again: the import's own diagnostics return, and the
            importer is re-checked without wiping them (it is open). */
-        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":"
-                        "{\"textDocument\":{\"uri\":\"file:///tmp/oby_lsp_dep.oby\","
-                        "\"version\":2},\"contentChanges\":[{\"text\":\"d = nope\\n\"}]}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/oby_lsp_dep.oby\",\"version\":2},\"contentChanges\":[{\"text\":\"d:= nope\\n\"}]}}");
         /* An import that is open but not on disk at all resolves. */
-        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":"
-                        "{\"textDocument\":{\"uri\":\"file:///tmp/oby_lsp_brand.oby\","
-                        "\"languageId\":\"oby\",\"version\":1,\"text\":\"n = 1\\n\"}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/oby_lsp_brand.oby\",\"languageId\":\"oby\",\"version\":1,\"text\":\"n:= 1\\n\"}}}");
         session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":"
                         "{\"textDocument\":{\"uri\":\"file:///tmp/oby_lsp_user.oby\","
                         "\"languageId\":\"oby\",\"version\":1,"
@@ -376,31 +362,35 @@ int main(void) {
             "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\","
             "\"params\":{\"uri\":\"file:///tmp/h.oby\",\"diagnostics\":[]}}";
         session_add(&s, init_request);
-        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":"
-                        "{\"textDocument\":{\"uri\":\"file:///tmp/h.oby\",\"languageId\":\"oby\","
-                        "\"version\":1,\"text\":\"f = (int a) -> int {\\n\\treturn a\\n}\\nx = f(1)\\n\"}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/h.oby\",\"languageId\":\"oby\",\"version\":1,\"text\":\"f:= (int a) -> int {\\n\\treturn a\\n}\\nx:= f(1)\\nVec:= type {\\n\\tv:= 0\\n\\tdist:= (Vec b, int n) -> int { return 0 }\\n\\t::new:= () -> Vec { return {} }\\n}\\ny:= Vec()\\nz:= y.dist(y, 1)\\n\"}}}");
         session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/hover\","
                         "\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/h.oby\"},"
                         "\"position\":{\"line\":1,\"character\":8}}}");
-        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"textDocument/definition\","
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"textDocument/hover\","
+                        "\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/h.oby\"},"
+                        "\"position\":{\"line\":0,\"character\":1}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/definition\","
                         "\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/h.oby\"},"
                         "\"position\":{\"line\":1,\"character\":8}}}");
-        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"textDocument/hover\","
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"textDocument/hover\","
                         "\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/h.oby\"},"
                         "\"position\":{\"line\":3,\"character\":4}}}");
-        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"textDocument/definition\","
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"textDocument/definition\","
                         "\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/h.oby\"},"
                         "\"position\":{\"line\":3,\"character\":4}}}");
-        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"textDocument/hover\","
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"textDocument/hover\","
+                        "\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/h.oby\"},"
+                        "\"position\":{\"line\":10,\"character\":7}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"textDocument/hover\","
                         "\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/h.oby\"},"
                         "\"position\":{\"line\":2,\"character\":0}}}");
-        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"shutdown\"}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"shutdown\"}");
         session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
 
         Array *frames;
         int status = run_session(&s, &frames);
         check(status == 0, "the hover session shuts down cleanly");
-        check(array_length(frames) == 8, "one frame per request");
+        check(array_length(frames) == 10, "one frame per request");
         expect_frame(frames, 0, init_expected, "the initialize response names the providers");
         expect_frame(frames, 1, publish_clean_h, "the opened document is clean");
         expect_frame(frames, 2,
@@ -408,24 +398,32 @@ int main(void) {
                      "\"kind\":\"markdown\",\"value\":\"```oby\\nint\\n```\"}}}",
                      "hover shows a parameter's type");
         expect_frame(frames, 3,
-                     "{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":"
+                     "{\"jsonrpc\":\"2.0\",\"id\":6,\"result\":{\"contents\":{"
+                     "\"kind\":\"markdown\",\"value\":\"```oby\\n(int a) -> int\\n```\"}}}",
+                     "hover at the declaration names its parameters too");
+        expect_frame(frames, 4,
+                     "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":"
                      "{\"uri\":\"file:///tmp/h.oby\",\"range\":{"
                      "\"start\":{\"line\":0,\"character\":9},"
                      "\"end\":{\"line\":0,\"character\":10}}}}",
                      "definition jumps to the parameter");
-        expect_frame(frames, 4,
-                     "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"contents\":{"
-                     "\"kind\":\"markdown\",\"value\":\"```oby\\n(int) -> int\\n```\"}}}",
-                     "hover shows a signature");
         expect_frame(frames, 5,
-                     "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":"
+                     "{\"jsonrpc\":\"2.0\",\"id\":8,\"result\":{\"contents\":{"
+                     "\"kind\":\"markdown\",\"value\":\"```oby\\n(int a) -> int\\n```\"}}}",
+                     "hover shows a signature, its parameters named");
+        expect_frame(frames, 6,
+                     "{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":"
                      "{\"uri\":\"file:///tmp/h.oby\",\"range\":{"
                      "\"start\":{\"line\":0,\"character\":0},"
                      "\"end\":{\"line\":0,\"character\":1}}}}",
                      "definition jumps to the declaration");
-        expect_frame(frames, 6, "{\"jsonrpc\":\"2.0\",\"id\":9,\"result\":null}",
+        expect_frame(frames, 7,
+                     "{\"jsonrpc\":\"2.0\",\"id\":10,\"result\":{\"contents\":{"
+                     "\"kind\":\"markdown\",\"value\":\"```oby\\n(Vec b, int n) -> int\\n```\"}}}",
+                     "hover shows a method's signature, receiver left out");
+        expect_frame(frames, 8, "{\"jsonrpc\":\"2.0\",\"id\":11,\"result\":null}",
                      "hover over punctuation is null");
-        expect_frame(frames, 7, "{\"jsonrpc\":\"2.0\",\"id\":10,\"result\":null}",
+        expect_frame(frames, 9, "{\"jsonrpc\":\"2.0\",\"id\":12,\"result\":null}",
                      "shutdown responds null");
         free_frames(frames);
         free(s.data);
@@ -435,9 +433,7 @@ int main(void) {
     {
         Session s = {0};
         session_add(&s, init_request);
-        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":"
-                        "{\"textDocument\":{\"uri\":\"file:///tmp/c.oby\",\"languageId\":\"oby\","
-                        "\"version\":1,\"text\":\"alpha = 1\\nbeta = 2\\nal\\n\"}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/c.oby\",\"languageId\":\"oby\",\"version\":1,\"text\":\"alpha:= 1\\nbeta:= 2\\nal\\n\"}}}");
         session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/completion\","
                         "\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/c.oby\"},"
                         "\"position\":{\"line\":2,\"character\":2}}}");
@@ -456,13 +452,35 @@ int main(void) {
         free(s.data);
     }
 
+    /* ---- completion: after `::` (a qualified enum's items) ---- */
+    {
+        Session s = {0};
+        session_add(&s, init_request);
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/c3.oby\",\"languageId\":\"oby\",\"version\":1,\"text\":\"Pad:= type {\\n\\theld:= 0\\n}\\nPad::Mode:= enum { UP = 0, DOWN = 1 }\\nk:= Pad::Mode::\\n\"}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/completion\","
+                        "\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/c3.oby\"},"
+                        "\"position\":{\"line\":4,\"character\":15}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"shutdown\"}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
+
+        Array *frames;
+        int status = run_session(&s, &frames);
+        check(status == 0, "the static completion session shuts down cleanly");
+        check(array_length(frames) == 4, "one frame per request");
+        expect_frame(frames, 2,
+                     "{\"jsonrpc\":\"2.0\",\"id\":5,\"result\":["
+                     "{\"label\":\"DOWN\",\"kind\":20},"
+                     "{\"label\":\"UP\",\"kind\":20}]}",
+                     "a qualified enum's items complete after `::`");
+        free_frames(frames);
+        free(s.data);
+    }
+
     /* ---- completion: after a `.` (the receiver is an array) ---- */
     {
         Session s = {0};
         session_add(&s, init_request);
-        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":"
-                        "{\"textDocument\":{\"uri\":\"file:///tmp/c2.oby\",\"languageId\":\"oby\","
-                        "\"version\":1,\"text\":\"xs = [1, 2]\\nxs.\\n\"}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/c2.oby\",\"languageId\":\"oby\",\"version\":1,\"text\":\"xs:= [1, 2]\\nxs.\\n\"}}}");
         session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/completion\","
                         "\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/c2.oby\"},"
                         "\"position\":{\"line\":1,\"character\":3}}}");
@@ -488,9 +506,7 @@ int main(void) {
     {
         Session s = {0};
         session_add(&s, init_request);
-        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":"
-                        "{\"textDocument\":{\"uri\":\"file:///tmp/c3.oby\",\"languageId\":\"oby\","
-                        "\"version\":1,\"text\":\"Color = enum {\\n\\tRED = 1\\n\\tGREEN = 2\\n}\\nColor::\\n\"}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/c3.oby\",\"languageId\":\"oby\",\"version\":1,\"text\":\"Color:= enum {\\n\\tRED = 1\\n\\tGREEN = 2\\n}\\nColor::\\n\"}}}");
         session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/completion\","
                         "\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/c3.oby\"},"
                         "\"position\":{\"line\":4,\"character\":7}}}");
@@ -517,9 +533,7 @@ int main(void) {
             "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\","
             "\"params\":{\"uri\":\"file:///tmp/s.oby\",\"diagnostics\":[]}}";
         session_add(&s, init_request);
-        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":"
-                        "{\"textDocument\":{\"uri\":\"file:///tmp/s.oby\",\"languageId\":\"oby\","
-                        "\"version\":1,\"text\":\"f = (int a) -> int {\\n\\treturn a\\n}\\ny = 1\\n\"}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/s.oby\",\"languageId\":\"oby\",\"version\":1,\"text\":\"f:= (int a) -> int {\\n\\treturn a\\n}\\ny:= 1\\n\"}}}");
         session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/documentSymbol\","
                         "\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/s.oby\"}}}");
         session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"shutdown\"}");
@@ -549,9 +563,7 @@ int main(void) {
         session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":"
                         "{\"capabilities\":{\"textDocument\":{\"documentSymbol\":"
                         "{\"hierarchicalDocumentSymbolSupport\":true}}}}}");
-        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":"
-                        "{\"textDocument\":{\"uri\":\"file:///tmp/h.oby\",\"languageId\":\"oby\","
-                        "\"version\":1,\"text\":\"Point = type {\\n\\tx = 0\\n\\t::count = 3\\n\\tget = () -> int { return x }\\n}\\n\"}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/h.oby\",\"languageId\":\"oby\",\"version\":1,\"text\":\"Point:= type {\\n\\tx:= 0\\n\\t::count:= 3\\n\\tget:= () -> int { return self.x }\\n}\\n\"}}}");
         session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/documentSymbol\","
                         "\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/h.oby\"}}}");
         session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"shutdown\"}");
@@ -704,7 +716,7 @@ int main(void) {
     {
         /* A 2-byte, 1-unit character: byte and unit columns diverge after it
            (`s = "ß"`, with the offset just past the ß). */
-        const char *src = "s = \"\xc3\x9f\"\n";
+        const char *src = "s:= \"\303\237\"\n";
         size_t len = strlen(src);
         LspPosition p = lsp_position_of(src, len, 7, "utf-8");
         check(p.line == 0 && p.character == 7, "utf-8 counts bytes");
@@ -758,15 +770,13 @@ int main(void) {
     {
         const char *dir = "/tmp/oby_lsp_xfile";
         mkdir(dir, 0755);
-        write_file_at("/tmp/oby_lsp_xfile/main.oby", "use \"lib.oby\"\nx = 1\n");
-        write_file_at("/tmp/oby_lsp_xfile/lib.oby", "y = nope\n");
+        write_file_at("/tmp/oby_lsp_xfile/main.oby", "use \"lib.oby\"\n"
+        "x:= 1\n");
+        write_file_at("/tmp/oby_lsp_xfile/lib.oby", "y:= nope\n");
 
         Session s = {0};
         session_add(&s, init_request);
-        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":"
-                        "{\"textDocument\":{\"uri\":\"file:///tmp/oby_lsp_xfile/main.oby\","
-                        "\"languageId\":\"oby\",\"version\":1,"
-                        "\"text\":\"use \\\"lib.oby\\\"\\nx = 1\\n\"}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/oby_lsp_xfile/main.oby\",\"languageId\":\"oby\",\"version\":1,\"text\":\"use \\\"lib.oby\\\"\\nx:= 1\\n\"}}}");
         session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"shutdown\"}");
         session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
 
@@ -786,15 +796,13 @@ int main(void) {
     {
         const char *dir = "/tmp/oby_lsp_xfile";
         mkdir(dir, 0755);
-        write_file_at("/tmp/oby_lsp_xfile/def_main.oby", "use \"def_lib.oby\"\nx = helper(1)\n");
-        write_file_at("/tmp/oby_lsp_xfile/def_lib.oby", "helper = (int a) -> int { return a }\n");
+        write_file_at("/tmp/oby_lsp_xfile/def_main.oby", "use \"def_lib.oby\"\n"
+        "x:= helper(1)\n");
+        write_file_at("/tmp/oby_lsp_xfile/def_lib.oby", "helper:= (int a) -> int { return a }\n");
 
         Session s = {0};
         session_add(&s, init_request);
-        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":"
-                        "{\"textDocument\":{\"uri\":\"file:///tmp/oby_lsp_xfile/def_main.oby\","
-                        "\"languageId\":\"oby\",\"version\":1,"
-                        "\"text\":\"use \\\"def_lib.oby\\\"\\nx = helper(1)\\n\"}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/oby_lsp_xfile/def_main.oby\",\"languageId\":\"oby\",\"version\":1,\"text\":\"use \\\"def_lib.oby\\\"\\nx:= helper(1)\\n\"}}}");
         session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/definition\","
                         "\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/oby_lsp_xfile/def_main.oby\"},"
                         "\"position\":{\"line\":1,\"character\":4}}}");
@@ -823,19 +831,19 @@ int main(void) {
     /* ---- semantic tokens: the legend's types on real syntax, decoded ---- */
     {
         static const char *doc =
-            "Point = type {\n"
-            "\tx = 0\n"
-            "\ty = 0\n"
-            "\t::new = () -> Point { return {} }\n"
-            "}\n"
-            "Kind = enum { A, B = 2 }\n"
-            "add = (int a, int b) -> int { return a + b }\n"
-            "p = Point::new()\n"
-            "p.x = add(1, 2)\n"
-            "switch p.x {\n"
-            "\tcase 1 { print(\"one\") }\n"
-            "\tdefault { print(\"other\") }\n"
-            "}\n";
+            "Point:= type {\n"
+        "\tx:= 0\n"
+        "\ty:= 0\n"
+        "\t::new:= () -> Point { return {} }\n"
+        "}\n"
+        "Kind:= enum { A, B = 2 }\n"
+        "add:= (int a, int b) -> int { return a + b }\n"
+        "p:= Point::new()\n"
+        "p.x = add(1, 2)\n"
+        "switch p.x {\n"
+        "\tcase 1 { print(\"one\") }\n"
+        "\tdefault { print(\"other\") }\n"
+        "}\n";
         char escaped[2048];
         json_escape_into(escaped, sizeof escaped, doc);
 
@@ -965,7 +973,7 @@ int main(void) {
                         snprintf(open, need,
                                  "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\","
                                  "\"params\":{\"textDocument\":{"
-                                 "\"uri\":\"file:///tmp/oby_lsp_sem2.oby\","
+                                 "\"uri\":\"file:///tmp/src/prelude/String.oby\","
                                  "\"languageId\":\"oby\",\"version\":1,"
                                  "\"text\":\"%s\"}}}", escaped);
 
@@ -975,7 +983,7 @@ int main(void) {
                         session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":9,"
                                         "\"method\":\"textDocument/semanticTokens/full\","
                                         "\"params\":{\"textDocument\":"
-                                        "{\"uri\":\"file:///tmp/oby_lsp_sem2.oby\"}}}");
+                                        "{\"uri\":\"file:///tmp/src/prelude/String.oby\"}}}");
                         session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"shutdown\"}");
                         session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
 
@@ -1012,6 +1020,253 @@ int main(void) {
                 free(text);
             }
         }
+    }
+
+    /* Privacy completion: outside fields. */
+    {
+        Session s = {0};
+        session_add(&s, init_request);
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/private_completion.oby\",\"languageId\":\"oby\",\"version\":1,\"text\":\"Vault := type { private hidden := 0; shown := 0 }\\nVault v = {}\\nv.\\n\"}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/completion\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/private_completion.oby\"},\"position\":{\"line\":2,\"character\":2}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"shutdown\"}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
+        Array *frames;
+        check(run_session(&s, &frames) == 0, "privacy completion session exits");
+        const char *answer = NULL;
+        for (size_t i = 0; i < array_length(frames); i++) {
+            const char *frame = frame_at(frames, i);
+            if (frame && strstr(frame, "\"id\":5")) answer = frame;
+        }
+        check(answer && !strstr(answer, "\"label\":\"hidden\""), "outside fields private visibility");
+        check(answer && strstr(answer, "\"label\":\"shown\""), "public member remains visible");
+        free_frames(frames);
+        free(s.data);
+    }
+
+    /* Privacy completion: inside fields. */
+    {
+        Session s = {0};
+        session_add(&s, init_request);
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/private_completion.oby\",\"languageId\":\"oby\",\"version\":1,\"text\":\"Vault := type {\\n private hidden := 0\\n shown := 0\\n read := () -> int { return self.\\n }\\n}\\n\"}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/completion\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/private_completion.oby\"},\"position\":{\"line\":3,\"character\":33}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"shutdown\"}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
+        Array *frames;
+        check(run_session(&s, &frames) == 0, "privacy completion session exits");
+        const char *answer = NULL;
+        for (size_t i = 0; i < array_length(frames); i++) {
+            const char *frame = frame_at(frames, i);
+            if (frame && strstr(frame, "\"id\":5")) answer = frame;
+        }
+        check(answer && strstr(answer, "\"label\":\"hidden\""), "inside fields private visibility");
+        check(answer && strstr(answer, "\"label\":\"shown\""), "public member remains visible");
+        free_frames(frames);
+        free(s.data);
+    }
+
+    /* Privacy completion: outside statics. */
+    {
+        Session s = {0};
+        session_add(&s, init_request);
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/private_completion.oby\",\"languageId\":\"oby\",\"version\":1,\"text\":\"Vault := type { private int ::hidden = 0; int ::shown = 0 }\\nVault::\\n\"}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/completion\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/private_completion.oby\"},\"position\":{\"line\":1,\"character\":7}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"shutdown\"}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
+        Array *frames;
+        check(run_session(&s, &frames) == 0, "privacy completion session exits");
+        const char *answer = NULL;
+        for (size_t i = 0; i < array_length(frames); i++) {
+            const char *frame = frame_at(frames, i);
+            if (frame && strstr(frame, "\"id\":5")) answer = frame;
+        }
+        check(answer && !strstr(answer, "\"label\":\"hidden\""), "outside statics private visibility");
+        check(answer && strstr(answer, "\"label\":\"shown\""), "public member remains visible");
+        free_frames(frames);
+        free(s.data);
+    }
+
+    /* Privacy completion: inside statics. */
+    {
+        Session s = {0};
+        session_add(&s, init_request);
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/private_completion.oby\",\"languageId\":\"oby\",\"version\":1,\"text\":\"Vault := type {\\n private int ::hidden = 0\\n int ::shown = 0\\n ::read := () -> int { return Vault::\\n }\\n}\\n\"}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/completion\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/private_completion.oby\"},\"position\":{\"line\":3,\"character\":37}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"shutdown\"}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
+        Array *frames;
+        check(run_session(&s, &frames) == 0, "privacy completion session exits");
+        const char *answer = NULL;
+        for (size_t i = 0; i < array_length(frames); i++) {
+            const char *frame = frame_at(frames, i);
+            if (frame && strstr(frame, "\"id\":5")) answer = frame;
+        }
+        check(answer && strstr(answer, "\"label\":\"hidden\""), "inside statics private visibility");
+        check(answer && strstr(answer, "\"label\":\"shown\""), "public member remains visible");
+        free_frames(frames);
+        free(s.data);
+    }
+
+    /* Privacy completion: external method. */
+    {
+        Session s = {0};
+        session_add(&s, init_request);
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/private_completion.oby\",\"languageId\":\"oby\",\"version\":1,\"text\":\"Vault := type { private hidden := 0; shown := 0 }\\nVault.read := () -> int { return self.\\n}\\n\"}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/completion\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/private_completion.oby\"},\"position\":{\"line\":1,\"character\":38}}}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"shutdown\"}");
+        session_add(&s, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
+        Array *frames;
+        check(run_session(&s, &frames) == 0, "privacy completion session exits");
+        const char *answer = NULL;
+        for (size_t i = 0; i < array_length(frames); i++) {
+            const char *frame = frame_at(frames, i);
+            if (frame && strstr(frame, "\"id\":5")) answer = frame;
+        }
+        check(answer && strstr(answer, "\"label\":\"hidden\""), "external method private visibility");
+        check(answer && strstr(answer, "\"label\":\"shown\""), "public member remains visible");
+        free_frames(frames);
+        free(s.data);
+    }
+
+    /* Bare member completion and lexical shadowing, including cursor gaps. */
+    {
+        const struct { const char *name, *source, *label; int kind; } cases[] = {
+            { "method fields", "Counter := type { private value := 0; get := () -> int { return val| } }\n", "value", 5 },
+            { "method siblings", "Counter := type { increment := () {}; get := () { inc| } }\n", "increment", 2 },
+            { "parameter shadows field", "Counter := type { value := 0; get := (int value) -> int { return val| } }\n", "value", 6 },
+            { "closure receiver", "Counter := type { private value := 0; get := () -> () -> int { return () -> int { return val| } } }\n", "value", 5 },
+            { "captured local shadows field", "Counter := type { value := 0; get := () -> () -> int { value := 4; return () -> int { return val| } } }\n", "value", 6 },
+            { "external method", "Counter := type { private value := 0 }\nCounter.get := () -> int { return val| }\n", "value", 5 },
+            { "global functions remain visible", "available := () -> int { return 1 }; Counter := type { get := () -> int { return ava| } }\n", "available", 3 },
+            { "member shadows global function", "read := () -> int { return 99 }; Counter := type { read := () -> int { return 1 }; get := () -> int { return re| } }\n", "read", 2 },
+            { "blank method body", "Counter := type { value := 0; get := () { | } }\n", "value", 5 },
+            { "regex braces in method", "Counter := type { value := 0; get := () { r := /\\}/; | } }\n", "value", 5 },
+            { "closed nested scope", "Counter := type { value := 0; get := () -> int { inner := (int value) -> int { return value }; val| } }\n", "value", 5 },
+            { "static has no receiver", "Counter := type { value := 0; ::get := () -> int { return val| } }\n", "value", 0 },
+        };
+        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+            char source[1024], escaped[3072], message[4096], expected[128];
+            snprintf(source, sizeof source, "%s", cases[i].source);
+            char *cursor = strchr(source, '|');
+            if (!cursor) { check(0, "completion fixture has a cursor"); continue; }
+            int line = 0, column = 0;
+            for (const char *p = source; p < cursor; p++) {
+                if (*p == '\n') { line++; column = 0; } else column++;
+            }
+            memmove(cursor, cursor + 1, strlen(cursor));
+            json_escape_into(escaped, sizeof escaped, source);
+            Session session = {0};
+            session_add(&session, init_request);
+            snprintf(message, sizeof message,
+                "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{"
+                "\"uri\":\"file:///tmp/implicit_self_completion.oby\",\"languageId\":\"oby\",\"version\":1,\"text\":\"%s\"}}}", escaped);
+            session_add(&session, message);
+            snprintf(message, sizeof message,
+                "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/completion\",\"params\":{"
+                "\"textDocument\":{\"uri\":\"file:///tmp/implicit_self_completion.oby\"},"
+                "\"position\":{\"line\":%d,\"character\":%d}}}", line, column);
+            session_add(&session, message);
+            session_add(&session, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"shutdown\"}");
+            session_add(&session, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
+            Array *frames;
+            check(run_session(&session, &frames) == 0, "implicit self completion session exits");
+            const char *answer = NULL;
+            for (size_t j = 0; j < array_length(frames); j++) {
+                const char *frame = frame_at(frames, j);
+                if (frame && strstr(frame, "\"id\":5")) answer = frame;
+            }
+            if (cases[i].kind) {
+                snprintf(expected, sizeof expected, "\"label\":\"%s\",\"kind\":%d", cases[i].label, cases[i].kind);
+                check(answer && strstr(answer, expected), cases[i].name);
+            } else {
+                snprintf(expected, sizeof expected, "\"label\":\"%s\"", cases[i].label);
+                check(answer && !strstr(answer, expected), cases[i].name);
+            }
+            free_frames(frames);
+            free(session.data);
+        }
+    }
+
+    /* Regex sugar exposes its source type/tokens, not synthetic callee paths. */
+    {
+        const char *source = "r := /a\\}/i\nmatched := \"A}\" =~ r\n";
+        char escaped[512], message[1024];
+        json_escape_into(escaped, sizeof escaped, source);
+        Session session = {0};
+        session_add(&session, init_request);
+        snprintf(message, sizeof message,
+            "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{"
+            "\"uri\":\"file:///tmp/regex.oby\",\"languageId\":\"oby\",\"version\":1,\"text\":\"%s\"}}}", escaped);
+        session_add(&session, message);
+        session_add(&session, "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/regex.oby\"},\"position\":{\"line\":0,\"character\":7}}}");
+        session_add(&session, "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"textDocument/semanticTokens/full\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/regex.oby\"}}}");
+        session_add(&session, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"shutdown\"}");
+        session_add(&session, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
+        Array *frames;
+        check(run_session(&session, &frames) == 0, "regex LSP session");
+        bool hover = false, regex = false, op = false;
+        for (size_t i = 0; i < array_length(frames); i++) {
+            const char *frame = frame_at(frames, i);
+            if (strstr(frame, "\"id\":5") && strstr(frame, "Regex")) hover = true;
+            if (!strstr(frame, "\"id\":6")) continue;
+            SemSpan spans[32];
+            size_t count = decode_tokens(frame, spans, 32);
+            for (size_t j = 0; j < count; j++) {
+                char token[64];
+                span_text(source, &spans[j], token, sizeof token);
+                if (!strcmp(token, "/a\\}/i") && spans[j].type == SEM_REGEXP) regex = true;
+                if (!strcmp(token, "=~") && spans[j].type == SEM_OPERATOR) op = true;
+            }
+        }
+        check(hover && regex && op, "regex hover and semantic highlighting");
+        free_frames(frames);
+        free(session.data);
+    }
+
+    /* Inherited members keep their source declarations; dispatch slots stay internal. */
+    {
+        const char *source =
+            "type Base = { hp := 1; private hidden := 2; run := () -> int { return hp }; convert := <T>(T x) -> T { return x } }\n"
+            "type Child extends Base = { own := 3; override run := () -> int { return super.run() + 1 } }\n"
+            "Child child = {}\nref<Base> base = child\n"
+            "result := base.convert<int>(3)\nanswer := child.hp\n";
+        char escaped[2048], message[4096];
+        json_escape_into(escaped, sizeof escaped, source);
+        Session session = {0};
+        session_add(&session, init_request);
+        snprintf(message, sizeof message,
+            "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{"
+            "\"uri\":\"file:///tmp/inheritance.oby\",\"languageId\":\"oby\",\"version\":1,\"text\":\"%s\"}}}", escaped);
+        session_add(&session, message);
+        const char *points[] = {strstr(source, "child.hp") + 6, strstr(source, "child.hp") + 7,
+            strstr(source, "extends Base") + 8, strstr(source, "super.run") + 7, strstr(source, "super.run") + 6};
+        const char *methods[] = {"completion", "definition", "definition", "definition", "completion"};
+        for (size_t i = 0; i < 5; i++) {
+            LspPosition pos = lsp_position_of(source, strlen(source), (size_t)(points[i] - source), "utf-8");
+            snprintf(message, sizeof message,
+                "{\"jsonrpc\":\"2.0\",\"id\":%zu,\"method\":\"textDocument/%s\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/inheritance.oby\"},\"position\":{\"line\":%d,\"character\":%d}}}",
+                i + 5, methods[i], pos.line, pos.character);
+            session_add(&session, message);
+        }
+        session_add(&session, "{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"shutdown\"}");
+        session_add(&session, "{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
+        Array *frames;
+        check(run_session(&session, &frames) == 0, "inheritance LSP session");
+        bool completion = false, field = false, parent = false, super_definition = false, super_completion = false;
+        for (size_t i = 0; i < array_length(frames); i++) {
+            const char *frame = frame_at(frames, i);
+            if (strstr(frame, "\"id\":5")) completion = strstr(frame, "\"label\":\"hp\"") && !strstr(frame, "hidden") && !strstr(frame, "@virtual");
+            if (strstr(frame, "\"id\":6")) field = strstr(frame, "\"line\":0") != NULL;
+            if (strstr(frame, "\"id\":7")) parent = strstr(frame, "\"line\":0") != NULL;
+            if (strstr(frame, "\"id\":8")) super_definition = strstr(frame, "\"line\":0") != NULL;
+            if (strstr(frame, "\"id\":9")) super_completion = strstr(frame, "\"label\":\"run\"") && !strstr(frame, "\"label\":\"own\"");
+        }
+        check(completion, "inherited member completion hides private and internal members");
+        check(field, "inherited field definition");
+        check(parent, "extends base definition");
+        check(super_definition, "super method definition");
+        check(super_completion, "super completion uses the base members");
+        free_frames(frames);
+        free(session.data);
     }
 
     if (failures) {

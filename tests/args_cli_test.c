@@ -76,9 +76,9 @@ int main(void) {
     check("scratch directory", system("mkdir -p " DIR) == 0);
     check("echo script written",
           write_file(SCRIPT, "print(\"${args().length}\\n\")\n"
-                             "for (local i = 0; i < args().length; i += 1) {\n"
-                             "\tprint(\"${args()[i]}\\n\")\n"
-                             "}\n"));
+        "for (i := 0; i < args().length; i += 1) {\n"
+        "\tprint(\"${args()[i]}\\n\")\n"
+        "}\n"));
 
     check_output("no arguments", "build/oby " SCRIPT " > " OUT,
                  "2\nbuild/oby\n" SCRIPT "\n");
@@ -194,6 +194,39 @@ int main(void) {
           out && strstr(out, "=== src/prelude/core.oby ===") != NULL);
     check("-printast-all heads the script",
           out && strstr(out, "=== " SCRIPT " ===") != NULL);
+    free(out);
+
+    /* Exit must stop the entire script even from a nested call, preserving
+       buffered output without requiring an explicit flush or newline. */
+    check("exit script written", write_file(DIR "/exit.oby",
+          "stop := (int code) -> void {\n"
+          "    print(\"before exit\")\n"
+          "    exit(code)\n"
+          "    print(\"unreachable\")\n"
+          "}\n"
+          "stop(37)\n"
+          "print(\"also unreachable\")\n"));
+    check("exit preserves a nonzero status", run("build/oby " DIR "/exit.oby") == 37);
+    out = read_all(RUNOUT);
+    err = read_all(ERR);
+    check("exit flushes output and stops execution", out && strcmp(out, "before exit") == 0);
+    check("exit leaves stderr empty", err && err[0] == '\0');
+    free(out);
+    free(err);
+    check("zero exit script written", write_file(DIR "/exit.oby",
+          "exit(0)\nprint(\"unreachable\")\n"));
+    check("exit zero succeeds", run("build/oby " DIR "/exit.oby") == 0);
+    out = read_all(RUNOUT);
+    check("exit zero stops execution", out && out[0] == '\0');
+    free(out);
+
+    check("named exit script written", write_file(DIR "/exit.oby",
+          "exitcode := io::ExitStatus::UNAVAILABLE\nexit(exitcode)\n"));
+    check("unavailable exits with status 69", run("build/oby " DIR "/exit.oby") == 69);
+    check("assertion script written", write_file(DIR "/exit.oby", "assert(0)\n"));
+    check("assertion exits with status 70", run("build/oby " DIR "/exit.oby") == 70);
+    out = read_all(RUNOUT);
+    check("assertion prints its fallback message", out && strcmp(out, "Assertion failed\n") == 0);
     free(out);
 
     system("rm -rf " DIR);

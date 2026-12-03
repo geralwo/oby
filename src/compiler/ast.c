@@ -13,10 +13,10 @@ static const char *const ast_kind_names[] = {
     "AST_ASSIGN", "AST_COMPOUND_ASSIGN", "AST_MEMBER_ASSIGN",
     "AST_MEMBER_ACCESS", "AST_CALL", "AST_INDEX", "AST_TABLE_LITERAL",
     "AST_ARRAY_LITERAL", "AST_INTERPOLATED_STRING", "AST_BINARY_EXPR",
-    "AST_UNARY_EXPR", "AST_NUMBER_LITERAL", "AST_STRING_LITERAL",
+    "AST_UNARY_EXPR", "AST_CONDITIONAL_EXPR", "AST_NUMBER_LITERAL", "AST_STRING_LITERAL",
     "AST_CHAR_LITERAL", "AST_PATH", "AST_RETURN", "AST_BREAK",
     "AST_CONTINUE", "AST_IF", "AST_WHILE", "AST_FOR", "AST_SWITCH",
-    "AST_CASE", "AST_NULL", "AST_USE", "AST_FUNC_LITERAL", "AST_EXTERN_DEF",
+    "AST_CASE", "AST_NULL", "AST_USE", "AST_FUNC_LITERAL", "AST_EXTERN_DEF", "AST_EXTERN_BLOCK",
     "AST_PARAM", "AST_BLOCK",
 };
 _Static_assert(sizeof ast_kind_names / sizeof ast_kind_names[0] == AST_KIND_COUNT,
@@ -105,6 +105,8 @@ ASTNode *ast_clone(Arena *arena, ASTNode *node) {
     if (!node) return NULL;
     ASTNode *c = ast_node_new(arena, node->kind, node->token);
     if (!c) return NULL;
+    c->is_private = node->is_private;
+    c->is_override = node->is_override;
 
     switch (node->kind) {
         case AST_PROGRAM:
@@ -119,10 +121,13 @@ ASTNode *ast_clone(Arena *arena, ASTNode *node) {
             c->as.packed_def.target = ast_clone(arena, node->as.packed_def.target);
             c->as.packed_def.element = ast_clone(arena, node->as.packed_def.element);
             c->as.packed_def.count = node->as.packed_def.count;
+            c->as.packed_def.fields = node->as.packed_def.fields
+                ? clone_node_array(arena, node->as.packed_def.fields) : NULL;
             c->as.packed_def.body = ast_clone(arena, node->as.packed_def.body);
             break;
 
         case AST_TYPE_DEF:
+            c->as.type_def.super_type = ast_clone(arena, node->as.type_def.super_type);
             c->as.type_def.target = ast_clone(arena, node->as.type_def.target);
             c->as.type_def.body = ast_clone(arena, node->as.type_def.body);
             c->as.type_def.type_params =
@@ -144,14 +149,19 @@ ASTNode *ast_clone(Arena *arena, ASTNode *node) {
 
         case AST_FUNC_TYPE:
             c->as.func_type.params = clone_node_array(arena, node->as.func_type.params);
+            if (node->as.func_type.param_moves) {
+                c->as.func_type.param_moves = arena_array_new(arena, sizeof(bool));
+                if (array_length(node->as.func_type.param_moves)) array_append(c->as.func_type.param_moves, node->as.func_type.param_moves->buffer, array_length(node->as.func_type.param_moves));
+            }
             c->as.func_type.ret = ast_clone(arena, node->as.func_type.ret);
+
+
             break;
 
         case AST_BIND:
             c->as.bind.type = ast_clone(arena, node->as.bind.type);
             c->as.bind.name = node->as.bind.name;
             c->as.bind.value = ast_clone(arena, node->as.bind.value);
-            c->as.bind.is_local = node->as.bind.is_local;
             break;
 
         case AST_TYPE_ALIAS:
@@ -166,6 +176,7 @@ ASTNode *ast_clone(Arena *arena, ASTNode *node) {
         case AST_ASSIGN:
             c->as.assign.target = ast_clone(arena, node->as.assign.target);
             c->as.assign.value = ast_clone(arena, node->as.assign.value);
+            c->as.assign.is_declaration = node->as.assign.is_declaration;
             break;
 
         case AST_COMPOUND_ASSIGN:
@@ -175,11 +186,13 @@ ASTNode *ast_clone(Arena *arena, ASTNode *node) {
             break;
 
         case AST_MEMBER_ASSIGN:
+            c->as.member_assign.declared_type = ast_clone(arena, node->as.member_assign.declared_type);
             c->as.member_assign.target = ast_clone(arena, node->as.member_assign.target);
             c->as.member_assign.member = node->as.member_assign.member;
             c->as.member_assign.member_tok = node->as.member_assign.member_tok;
             c->as.member_assign.value = ast_clone(arena, node->as.member_assign.value);
             c->as.member_assign.is_static = node->as.member_assign.is_static;
+            c->as.member_assign.is_declaration = node->as.member_assign.is_declaration;
             break;
 
         case AST_MEMBER_ACCESS:
@@ -222,6 +235,12 @@ ASTNode *ast_clone(Arena *arena, ASTNode *node) {
         case AST_UNARY_EXPR:
             c->as.unary.op = node->as.unary.op;
             c->as.unary.operand = ast_clone(arena, node->as.unary.operand);
+            break;
+
+        case AST_CONDITIONAL_EXPR:
+            c->as.conditional.cond = ast_clone(arena, node->as.conditional.cond);
+            c->as.conditional.then_expr = ast_clone(arena, node->as.conditional.then_expr);
+            c->as.conditional.else_expr = ast_clone(arena, node->as.conditional.else_expr);
             break;
 
         case AST_NUMBER_LITERAL:
@@ -278,7 +297,10 @@ ASTNode *ast_clone(Arena *arena, ASTNode *node) {
 
         case AST_FUNC_LITERAL:
             c->as.func.params = clone_node_array(arena, node->as.func.params);
+            c->as.func.move_captures = clone_node_array(arena, node->as.func.move_captures);
             c->as.func.ret_type = ast_clone(arena, node->as.func.ret_type);
+
+
             c->as.func.body = ast_clone(arena, node->as.func.body);
             c->as.func.type_params =
                 node->as.func.type_params
@@ -286,7 +308,14 @@ ASTNode *ast_clone(Arena *arena, ASTNode *node) {
                     : NULL;
             break;
 
+        case AST_EXTERN_BLOCK:
+            c->as.extern_block.name = node->as.extern_block.name;
+            c->as.extern_block.library = node->as.extern_block.library;
+            c->as.extern_block.declarations = clone_node_array(arena, node->as.extern_block.declarations);
+            break;
+
         case AST_EXTERN_DEF:
+            c->as.extern_def.library = node->as.extern_def.library;
             c->as.extern_def.name = node->as.extern_def.name;
             c->as.extern_def.params = clone_node_array(arena, node->as.extern_def.params);
             c->as.extern_def.ret_type = ast_clone(arena, node->as.extern_def.ret_type);
@@ -295,6 +324,10 @@ ASTNode *ast_clone(Arena *arena, ASTNode *node) {
         case AST_PARAM:
             c->as.param.type = ast_clone(arena, node->as.param.type);
             c->as.param.name = node->as.param.name;
+            c->as.param.moves = node->as.param.moves;
+            c->as.param.default_value = ast_clone(arena, node->as.param.default_value);
+
+
             break;
 
         /* Leaf statements carry nothing but their token. */
@@ -445,7 +478,10 @@ static void validate_node(AstCheck *v, const ASTNode *node) {
 
         case AST_PACKED_DEF:
             v_req(v, node, node->as.packed_def.target, "type name");
-            v_type(v, node, node->as.packed_def.element, "element type");
+            if (node->as.packed_def.fields)
+                v_list(v, node, node->as.packed_def.fields, "packed fields");
+            else
+                v_type(v, node, node->as.packed_def.element, "element type");
             if (node->as.packed_def.body &&
                 node->as.packed_def.body->kind != AST_TABLE_LITERAL)
                 v_report(v, node, "alias body is not a table literal");
@@ -454,6 +490,7 @@ static void validate_node(AstCheck *v, const ASTNode *node) {
 
         case AST_TYPE_DEF:
             v_req(v, node, node->as.type_def.target, "type name");
+            v_opt(v, node->as.type_def.super_type);
             if (node->as.type_def.body &&
                 node->as.type_def.body->kind != AST_TABLE_LITERAL)
                 v_report(v, node, "member table is not a table literal");
@@ -485,6 +522,8 @@ static void validate_node(AstCheck *v, const ASTNode *node) {
 
         case AST_FUNC_TYPE:
             v_list(v, node, node->as.func_type.params, "parameter type list");
+            if (node->as.func_type.param_moves && array_length(node->as.func_type.param_moves) != array_length(node->as.func_type.params))
+                v_report(v, node, "parameter move modes must match parameter types");
             v_type(v, node, node->as.func_type.ret, "return type");
             break;
 
@@ -510,6 +549,7 @@ static void validate_node(AstCheck *v, const ASTNode *node) {
             if (!node->as.member_assign.member) v_missing(v, node, "member name");
             if (!node->as.member_assign.target && !node->as.member_assign.is_static)
                 v_report(v, node, "a targetless member assignment must be static");
+            v_opt(v, node->as.member_assign.declared_type);
             v_opt(v, node->as.member_assign.target);
             v_req(v, node, node->as.member_assign.value, "value");
             break;
@@ -535,7 +575,7 @@ static void validate_node(AstCheck *v, const ASTNode *node) {
                 ASTNode *field = *(ASTNode **)array_get(node->as.table.fields, i);
                 if (!field) { v_report(v, node, "member %zu is NULL", i); continue; }
                 if (field->kind != AST_ASSIGN && field->kind != AST_BIND &&
-                    field->kind != AST_MEMBER_ASSIGN)
+                    field->kind != AST_MEMBER_ASSIGN && field->kind != AST_ENUM_DEF)
                     v_report(v, node, "member %zu is not a member form", i);
                 validate_node(v, field);
             }
@@ -564,6 +604,12 @@ static void validate_node(AstCheck *v, const ASTNode *node) {
 
         case AST_UNARY_EXPR:
             v_req(v, node, node->as.unary.operand, "operand");
+            break;
+
+        case AST_CONDITIONAL_EXPR:
+            v_req(v, node, node->as.conditional.cond, "condition");
+            v_req(v, node, node->as.conditional.then_expr, "then expression");
+            v_req(v, node, node->as.conditional.else_expr, "else expression");
             break;
 
         case AST_NUMBER_LITERAL:
@@ -670,9 +716,16 @@ static void validate_node(AstCheck *v, const ASTNode *node) {
 
         case AST_FUNC_LITERAL:
             v_list(v, node, node->as.func.params, "parameter list");
+            if (node->as.func.move_captures)
+                v_list(v, node, node->as.func.move_captures, "move capture list");
             v_opt_type(v, node, node->as.func.ret_type, "return type");
             v_req(v, node, node->as.func.body, "body");
             v_names(v, node, node->as.func.type_params, "type parameter list");
+            break;
+
+        case AST_EXTERN_BLOCK:
+            if (!node->as.extern_block.library) v_missing(v, node, "library path");
+            v_list(v, node, node->as.extern_block.declarations, "C declarations");
             break;
 
         case AST_EXTERN_DEF:
@@ -687,6 +740,7 @@ static void validate_node(AstCheck *v, const ASTNode *node) {
             if (node->as.param.type && !is_type_ref(node->as.param.type))
                 v_report(v, node, "parameter type is not a type reference");
             v_opt(v, node->as.param.type);
+            v_opt(v, node->as.param.default_value);
             break;
 
         case AST_KIND_COUNT:
@@ -739,6 +793,7 @@ void ast_for_each_child(ASTNode *node, void *ctx, void (*visit)(ASTNode *, void 
             visit(node->as.compound.value, ctx);
             return;
         case AST_MEMBER_ASSIGN:
+            visit(node->as.member_assign.declared_type, ctx);
             visit(node->as.member_assign.target, ctx);
             visit(node->as.member_assign.value, ctx);
             return;
@@ -771,6 +826,11 @@ void ast_for_each_child(ASTNode *node, void *ctx, void (*visit)(ASTNode *, void 
         case AST_UNARY_EXPR:
             visit(node->as.unary.operand, ctx);
             return;
+        case AST_CONDITIONAL_EXPR:
+            visit(node->as.conditional.cond, ctx);
+            visit(node->as.conditional.then_expr, ctx);
+            visit(node->as.conditional.else_expr, ctx);
+            return;
         case AST_RETURN:
             visit(node->as.ret.value, ctx);
             return;
@@ -802,8 +862,12 @@ void ast_for_each_child(ASTNode *node, void *ctx, void (*visit)(ASTNode *, void 
             return;
         case AST_FUNC_LITERAL:
             visit_list(node->as.func.params, ctx, visit);
+            visit_list(node->as.func.move_captures, ctx, visit);
             visit(node->as.func.ret_type, ctx);
             visit(node->as.func.body, ctx);
+            return;
+        case AST_EXTERN_BLOCK:
+            visit_list(node->as.extern_block.declarations, ctx, visit);
             return;
         case AST_EXTERN_DEF:
             visit_list(node->as.extern_def.params, ctx, visit);
@@ -811,14 +875,17 @@ void ast_for_each_child(ASTNode *node, void *ctx, void (*visit)(ASTNode *, void 
             return;
         case AST_PARAM:
             visit(node->as.param.type, ctx);
+            visit(node->as.param.default_value, ctx);
             return;
         case AST_PACKED_DEF:
             visit(node->as.packed_def.target, ctx);
             visit(node->as.packed_def.element, ctx);
+            visit_list(node->as.packed_def.fields, ctx, visit);
             visit(node->as.packed_def.body, ctx);
             return;
         case AST_TYPE_DEF:
             visit(node->as.type_def.target, ctx);
+            visit(node->as.type_def.super_type, ctx);
             visit(node->as.type_def.body, ctx);
             return;
         case AST_TYPE_ALIAS:
@@ -851,4 +918,53 @@ void ast_for_each_child(ASTNode *node, void *ctx, void (*visit)(ASTNode *, void 
         case AST_KIND_COUNT:   /* not a kind; keeps the switch exhaustive */
             return;
     }
+}
+
+/* The value a `{}` literal writes for `m`, or NULL when it leaves `m` to its
+   declared default. */
+ASTNode *ast_table_field_value(ASTNode *table, const Symbol *m) {
+    Array *fields = table->as.table.fields;
+    for (size_t i = 0; i < array_length(fields); i++) {
+        ASTNode *f = *(ASTNode **)array_get(fields, i);
+        if (f && f->sym == m) {
+            if (f->kind == AST_BIND) return f->as.bind.value;
+            if (f->kind == AST_ASSIGN) return f->as.assign.value;
+        }
+    }
+    return NULL;
+}
+
+/* Initializers can publish earlier fields even while the object is under
+   construction. Only group fields when none of the initializers can reach
+   the object through an implicit receiver. */
+static void find_implicit_receiver(ASTNode *node, void *ctx) {
+    bool *found = ctx;
+    if (!node || *found) return;
+    if (node->kind == AST_PATH && array_length(node->sema.syms)) {
+        Symbol *first = *(Symbol **)array_get(node->sema.syms, 0);
+        if (first->kind == SYM_MEMBER && !first->is_global && !first->is_static) {
+            *found = true;
+            return;
+        }
+    }
+    ast_for_each_child(node, ctx, find_implicit_receiver);
+}
+
+bool ast_table_fields_independent(ASTNode *table) {
+    Type *type = table->type;
+    if (!type || array_length(type->initializers)) return false;
+    Array *fields = table->as.table.fields;
+    for (size_t i = 0; i < array_length(fields); i++) {
+        ASTNode *field = *(ASTNode **)array_get(fields, i);
+        if (field->kind == AST_MEMBER_ASSIGN) return false;
+    }
+    Array *members = type->members ? type->members->symbols : NULL;
+    bool found = false;
+    for (size_t i = 0; i < array_length(members); i++) {
+        Symbol *m = *(Symbol **)array_get(members, i);
+        if (!m || m->is_global || m->kind == SYM_TYPE) continue;
+        ASTNode *value = ast_table_field_value(table, m);
+        find_implicit_receiver(value ? value : m->init, &found);
+    }
+    return !found;
 }

@@ -1,5 +1,5 @@
 /* --bundle end to end: an OBY script becomes a standalone executable that
-   needs nothing else — a copy of `oby` with the compiled program appended. The
+   needs nothing else — a copy of the compiler-free runner with the compiled program appended. The
    source run is the oracle; the artifact is then run from a foreign working
    directory, and again after its sources are deleted. */
 #include <stdio.h>
@@ -59,13 +59,13 @@ static char *read_all(const char *path) {
 int main(void) {
     check("scratch directory", system("mkdir -p " DIR) == 0);
     check("helper written",
-          write_file(HELPER, "score = (int n) -> int { return n * n }\n"));
+          write_file(HELPER, "score := (int n) -> int { return n * n }\n"));
     check("script written",
           write_file(SCRIPT, "use \"helper.oby\"\n"
-                             "l = List<int>()\n"
-                             "l.push(score(6))\n"
-                             "l.push(score(7))\n"
-                             "print(\"${l.at(0) + l.at(1)}\\n\")\n"));
+        "l := List<int>()\n"
+        "l.push(score(6))\n"
+        "l.push(score(7))\n"
+        "print(\"${l.at(0) + l.at(1)}\\n\")\n"));
 
     /* The source run is the oracle: 36 + 49. */
     check("source run", system("build/oby " SCRIPT " > " DIR "/expected.txt") == 0);
@@ -73,16 +73,16 @@ int main(void) {
     check("oracle output", expected && strcmp(expected, "85\n") == 0);
     free(expected);
 
-    /* Bundle, with nothing but `oby` on hand. */
+    /* Bundle using the runtime template embedded in the development tool. */
     check("bundle", system("build/oby --bundle " SCRIPT " " APP " > /dev/null") == 0);
     check("output written", file_exists(APP));
 
-    /* The artifact is `oby` itself plus the program: its first bytes are a copy
-       of the toolchain that produced it. */
+    /* The artifact is the runtime runner plus the program: its first bytes are a copy
+       of the runtime template, without the compiler. */
     size_t self_len = 0, app_len = 0;
-    unsigned char *self = read_file_sized("build/oby", &self_len);
+    unsigned char *self = read_file_sized("build/oby-run", &self_len);
     unsigned char *app = read_file_sized(APP, &app_len);
-    check("artifact starts as a copy of oby",
+    check("artifact starts as a copy of the runtime-only runner",
           self && app && app_len > self_len && memcmp(app, self, self_len) == 0);
     free(self);
     free(app);
@@ -91,6 +91,32 @@ int main(void) {
     check("bundled run", system("cd tests && ../" APP " > ../" OUT) == 0);
     char *actual = read_all(OUT);
     check("bundled output matches the oracle", actual && strcmp(actual, "85\n") == 0);
+    free(actual);
+
+    check("write independent bytecode artifact",
+          system("build/oby --compile " SCRIPT " " DIR "/app.obc") == 0);
+    check("independent runner from a foreign cwd",
+          system("cd tests && ../build/oby-run ../" DIR "/app.obc > ../" OUT) == 0);
+    actual = read_all(OUT);
+    check("raw artifact output matches", actual && strcmp(actual, "85\n") == 0);
+    free(actual);
+
+    /* Shipping only the development executable must support both bundling
+       and raw bytecode execution; no runner sidecar exists in this directory. */
+    check("isolated tool directory", system("mkdir -p " DIR "/solo") == 0);
+    check("copy only the development executable", system("cp build/oby " DIR "/solo/oby") == 0);
+    check("no runner sidecar", !file_exists(DIR "/solo/oby-run"));
+    check("isolated tool bundles with its embedded runner",
+          system("OBY_RUNNER= " DIR "/solo/oby --bundle " SCRIPT " " DIR "/solo/app > /dev/null") == 0);
+    check("isolated bundled application runs",
+          system("cd tests && ../" DIR "/solo/app > ../" OUT) == 0);
+    actual = read_all(OUT);
+    check("isolated bundle output matches", actual && strcmp(actual, "85\n") == 0);
+    free(actual);
+    check("isolated tool runs raw bytecode",
+          system(DIR "/solo/oby --run-bytecode " DIR "/app.obc > " OUT) == 0);
+    actual = read_all(OUT);
+    check("single executable raw output matches", actual && strcmp(actual, "85\n") == 0);
     free(actual);
 
     /* Its sources are not needed: delete them and run again. */

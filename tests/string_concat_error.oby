@@ -1,3 +1,3 @@
 // `+` on Strings needs two of them: there is no implicit `to_str`.
-n = 1
+n := 1
 print("${"a" + n}\n")

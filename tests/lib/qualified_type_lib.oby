@@ -1,0 +1,13 @@
+// A member type declared in one file and used from another: the qualified
+// declaration registers in the owner's members scope, and the importer
+// reaches it by the full path (`tests/qualified_type_use_test.oby`).
+
+Ns := type {}
+
+Ns::Counter := type {
+	n := 0
+
+	::new := () -> Counter { return {} }
+
+	bump := () { self.n += 1 }
+}

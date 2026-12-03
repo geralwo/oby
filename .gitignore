@@ -4,6 +4,10 @@ plans/
 
 !src/prelude/*.oby
 !tests/**/*.oby
+!benchmarks/**/*.oby
+!examples/native-ffi/main.oby
+!examples/large-structs/main.oby
+!examples/raylib/main.oby
 
 # Everything else that is `.oby` stays untracked — `examples/` and scratch
-# scripts are working space, not repository content.
+# scripts are working space, not repository content, except the documented examples above.

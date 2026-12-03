@@ -144,6 +144,10 @@ static void run_case(const char *path) {
 }
 
 static const char *const sources[] = {
+    "tests/struct_initializer_test.oby",
+    "tests/inheritance_test.oby",
+    "tests/inheritance_generic_test.oby",
+    "tests/inheritance_advanced_test.oby",
     /* The parse corpus: one shape per case, error cases included (skipped). */
     "tests/parse/array_element_assign.oby",
     "tests/parse/array_length_overflow.oby",
@@ -174,6 +178,11 @@ static const char *const sources[] = {
     "src/prelude/vec.oby",
     "src/prelude/math.oby",
     "src/prelude/Json.oby",
+    "src/prelude/Regex.oby",
+    "tests/parse/regex.oby",
+    "tests/parse/keyword_type.oby",
+    "tests/keyword_type_test.oby",
+    "tests/regex_test.oby",
     "src/prelude/File.oby",
     "src/prelude/Time.oby",
     "src/prelude/Socket.oby",
@@ -186,7 +195,11 @@ static const char *const sources[] = {
     "tests/closure_test.oby",
     "tests/interp_string_test.oby",
     "tests/char_test.oby",
+    "tests/byte_classification_test.oby",
     "tests/operator_member_test.oby",
+    "tests/index_overload_test.oby",
+    "tests/syntax_revision_test.oby",
+    "tests/parse/index_operator.oby",
     "tests/cmp_overload_test.oby",
     "tests/type_alias_test.oby",
     "tests/type_alias_use_test.oby",
@@ -205,6 +218,9 @@ static const char *const sources[] = {
     "tests/generic_method_test.oby",
     "tests/generic_func_test.oby",
     "tests/member_default_test.oby",
+    "tests/param_default_test.oby",
+    "tests/conditional_test.oby",
+    "tests/owned_local_test.oby",
     "tests/member_type_test.oby",
     "tests/null_test.oby",
     "tests/logic_test.oby",
@@ -217,6 +233,14 @@ static const char *const sources[] = {
     "tests/set_test.oby",
     "tests/vec_test.oby",
     "tests/json_test.oby",
+    "tests/alias_return_test.oby",
+    "tests/parse/ref_type.oby",
+    "tests/parse/extern_block.oby",
+    "tests/mixed_packed_test.oby",
+    "tests/private_member_test.oby",
+    "tests/implicit_self_test.oby",
+    "tests/private_contextual_test.oby",
+    "tests/unified_reference_test.oby",
 };
 #define SOURCE_COUNT (sizeof sources / sizeof sources[0])
 

@@ -1,10 +1,10 @@
 // An enum switch matches its items, never a bare integer: `case 1` is not
 // adapted to the enum's underlying type.
-Shade = enum {
+Shade := enum {
 	DARK
 	LIGHT
 }
-s = Shade::DARK
+s := Shade::DARK
 switch s {
 case 1 {
 	print("x\n")

@@ -1,89 +1,335 @@
-// JSON values, in the scripting language. A `Json` is a tagged tree: a leaf
-// (null, bool, int, float, string) or a container (array, object). It can be
-// built, read and mutated, then serialized back to text — a `Json` is an
-// ordinary recursive OBY value, not a handle into a native document.
-//
-// Parsing is the one native step: the vendored json.h (see vendor/README.md)
-// reads the text fast, `Json::parse` walks its handle into a `Json` tree, and
-// the handle is freed. Everything else is OBY.
+// JSON syntax and tree construction live entirely in Oby. The parser keeps
+// reference views of its input and of containers owned by its result tree.
+JsonParser := type {
+    ::new := () -> JsonParser { return {} }
+    ref<String> text = null
+    pos := 0
+    error := ""
 
-json_parse = extern json_parse(String text) -> int64
-json_free = extern json_free(int64 handle) -> void
-json_kind = extern json_kind(int64 handle) -> int
-json_len = extern json_len(int64 handle) -> int
-json_key_at = extern json_key_at(int64 handle, int index) -> String
-json_at = extern json_at(int64 handle, int index) -> int64
-json_as_string = extern json_as_string(int64 handle) -> String
-json_as_int = extern json_as_int(int64 handle) -> int64
-json_as_float = extern json_as_float(int64 handle) -> double
-json_as_bool = extern json_as_bool(int64 handle) -> int
-json_error = extern json_error() -> String
+    peek := () -> int {
+        if self.pos >= self.text.length { return -1 }
+        return self.text.buffer[self.pos]
+    }
+
+    space := () {
+        while self.pos < self.text.length {
+            c := self.peek()
+            if c != ' ' and c != '\t' and c != '\r' and c != '\n' { return }
+            self.pos += 1
+        }
+    }
+
+    fail := (String message) {
+        if self.error != "" { return }
+        line := 1
+        column := 1
+        for (i := 0; i < self.pos; i += 1) {
+            if self.text.buffer[i] == '\n' { line += 1; column = 1 }
+            else { column += 1 }
+        }
+        self.error = "${message} at byte ${self.pos} (line ${line}, column ${column})"
+    }
+
+    hex4 := () -> int {
+        value := 0
+        for (i := 0; i < 4; i += 1) {
+            c := self.peek()
+            n := -1
+            if c >= '0' and c <= '9' { n = c - '0' }
+            else if c >= 'a' and c <= 'f' { n = c - 'a' + 10 }
+            else if c >= 'A' and c <= 'F' { n = c - 'A' + 10 }
+            if n < 0 { self.fail("invalid escape sequence"); return -1 }
+            value = value * 16 + n
+            self.pos += 1
+        }
+        return value
+    }
+
+    codepoint := (StringBuilder out, int c) {
+        if c < 0x80 { out.append_byte(byte(c)) }
+        else if c < 0x800 {
+            out.append_byte(byte(0xC0 | (c >> 6)))
+            out.append_byte(byte(0x80 | (c & 0x3F)))
+        } else if c < 0x10000 {
+            out.append_byte(byte(0xE0 | (c >> 12)))
+            out.append_byte(byte(0x80 | ((c >> 6) & 0x3F)))
+            out.append_byte(byte(0x80 | (c & 0x3F)))
+        } else {
+            out.append_byte(byte(0xF0 | (c >> 18)))
+            out.append_byte(byte(0x80 | ((c >> 12) & 0x3F)))
+            out.append_byte(byte(0x80 | ((c >> 6) & 0x3F)))
+            out.append_byte(byte(0x80 | (c & 0x3F)))
+        }
+    }
+
+    // Validate raw UTF-8, rejecting overlong encodings, surrogate code points
+    // and values above U+10FFFF. The lead byte has already been consumed.
+    utf8 := (StringBuilder out, int lead) {
+        count := 0
+        low := 0x80
+        high := 0xBF
+        if lead >= 0xC2 and lead <= 0xDF { count = 1 }
+        else if lead >= 0xE0 and lead <= 0xEF {
+            count = 2
+            if lead == 0xE0 { low = 0xA0 }
+            if lead == 0xED { high = 0x9F }
+        } else if lead >= 0xF0 and lead <= 0xF4 {
+            count = 3
+            if lead == 0xF0 { low = 0x90 }
+            if lead == 0xF4 { high = 0x8F }
+        } else { self.fail("invalid string"); return }
+        out.append_byte(byte(lead))
+        for (i := 0; i < count; i += 1) {
+            c := self.peek()
+            if c < low or c > high { self.fail("invalid string"); return }
+            out.append_byte(byte(c))
+            self.pos += 1
+            low = 0x80
+            high = 0xBF
+        }
+    }
+
+    string := () -> String {
+        if self.peek() != '"' { self.fail("expected '\"'"); return null }
+        self.pos += 1
+        out := StringBuilder()
+        while self.pos < self.text.length {
+            c := self.peek()
+            self.pos += 1
+            if c == '"' { return out.to_string() }
+            if c < 0x20 { self.fail("invalid string"); return null }
+            if c != '\\' {
+                if c < 0x80 { out.append_byte(byte(c)) }
+                else { self.utf8(out, c) }
+                if self.error != "" { return null }
+                continue
+            }
+            c = self.peek()
+            if c < 0 { self.fail("unexpected end of input"); return null }
+            self.pos += 1
+            if c == '"' or c == '\\' or c == '/' { out.append_byte(byte(c)) }
+            else if c == 'b' { out.append_byte(byte(8)) }
+            else if c == 'f' { out.append_byte(byte(12)) }
+            else if c == 'n' { out.append_byte(byte(10)) }
+            else if c == 'r' { out.append_byte(byte(13)) }
+            else if c == 't' { out.append_byte(byte(9)) }
+            else if c == 'u' {
+                point := self.hex4()
+                if point < 0 { return null }
+                if point >= 0xD800 and point <= 0xDBFF {
+                    if self.peek() != '\\' { self.fail("invalid escape sequence"); return null }
+                    self.pos += 1
+                    if self.peek() != 'u' { self.fail("invalid escape sequence"); return null }
+                    self.pos += 1
+                    tail := self.hex4()
+                    if tail < 0 { return null }
+                    if tail < 0xDC00 or tail > 0xDFFF { self.fail("invalid escape sequence"); return null }
+                    point = 0x10000 + (point - 0xD800) * 0x400 + tail - 0xDC00
+                } else if point >= 0xDC00 and point <= 0xDFFF {
+                    self.fail("invalid escape sequence"); return null
+                }
+                self.codepoint(out, point)
+            } else { self.fail("invalid escape sequence"); return null }
+        }
+        self.fail("unexpected end of input")
+        return null
+    }
+
+    number := () -> Json {
+        start := self.pos
+        negative := 0
+        if self.peek() == '-' { negative = 1; self.pos += 1 }
+        c := self.peek()
+        if c == '0' { self.pos += 1 }
+        else if c >= '1' and c <= '9' {
+            while self.peek() >= '0' and self.peek() <= '9' { self.pos += 1 }
+        } else { self.fail("invalid number"); return null }
+        fractional := 0
+        if self.peek() == '.' {
+            fractional = 1
+            self.pos += 1
+            if self.peek() < '0' or self.peek() > '9' { self.fail("invalid number"); return null }
+            while self.peek() >= '0' and self.peek() <= '9' { self.pos += 1 }
+        }
+        if self.peek() == 'e' or self.peek() == 'E' {
+            fractional = 1
+            self.pos += 1
+            if self.peek() == '+' or self.peek() == '-' { self.pos += 1 }
+            if self.peek() < '0' or self.peek() > '9' { self.fail("invalid number"); return null }
+            while self.peek() >= '0' and self.peek() <= '9' { self.pos += 1 }
+        }
+        if fractional {
+            token := self.text.slice(start, self.pos)
+            value := token.to_double()
+            // Finite binary64 values subtract to zero; infinities/NaN do not.
+            if value - value != 0.0 { self.fail("number is outside the double range"); return null }
+            return Json::of_float(value)
+        }
+        // Accumulate negatively so INT64_MIN is representable without overflow.
+        limit := int64(-9223372036854775807)
+        if negative { limit -= 1 }
+        value := int64(0)
+        index := start + negative
+        while index < self.pos {
+            digit := int64(self.text.buffer[index] - '0')
+            if value < limit / 10 { self.fail("integer is outside the int64 range"); return null }
+            value *= 10
+            if value < limit + digit { self.fail("integer is outside the int64 range"); return null }
+            value -= digit
+            index += 1
+        }
+        if not negative { value = -value }
+        return Json::of_int(value)
+    }
+
+    literal := (String expected) -> int {
+        for (i := 0; i < expected.length; i += 1) {
+            if self.peek() != expected.buffer[i] { self.fail("invalid value"); return 0 }
+            self.pos += 1
+        }
+        return 1
+    }
+
+    // Parse one token. Containers are filled by document's explicit stack.
+    value := () -> Json {
+        c := self.peek()
+        if c == '{' { self.pos += 1; return Json::Object() }
+        if c == '[' { self.pos += 1; return Json::Array() }
+        if c == '"' {
+            text := self.string()
+            if self.error != "" { return null }
+            return Json::of_string(text)
+        }
+        if c == '-' or (c >= '0' and c <= '9') { return self.number() }
+        if c == 't' { if self.literal("true") { return Json::of_bool(1) }; return null }
+        if c == 'f' { if self.literal("false") { return Json::of_bool(0) }; return null }
+        if c == 'n' { if self.literal("null") { return Json::of_null() }; return null }
+        if c < 0 { self.fail("unexpected end of input") }
+        else { self.fail("invalid value") }
+        return null
+    }
+
+    document := () -> Json {
+        self.space()
+        root := self.value()
+        if self.error != "" { return null }
+        ref<Json>[] stack = []
+        int[] states = []
+        if root.kind == Json::Kind::ARRAY or root.kind == Json::Kind::OBJECT {
+            stack.push(root)
+            states.push(0)
+        }
+        while stack.length > 0 {
+            last := stack.length - 1
+            parent := stack[last]
+            object := parent.kind == Json::Kind::OBJECT
+            close := ']'
+            if object { close = '}' }
+            self.space()
+            c := self.peek()
+            if states[last] == 1 {
+                if c == close { self.pos += 1; stack.pop(); states.pop(); continue }
+                if c != ',' { self.fail("expected ',' or a closing bracket"); return null }
+                self.pos += 1
+                states[last] = 2
+                continue
+            }
+            if states[last] == 0 and c == close {
+                self.pos += 1; stack.pop(); states.pop(); continue
+            }
+            key := ""
+            if object {
+                key = self.string()
+                if self.error != "" { return null }
+                self.space()
+                if self.peek() != ':' { self.fail("expected ':'"); return null }
+                self.pos += 1
+                self.space()
+            }
+            child := self.value()
+            if self.error != "" { return null }
+            if object { parent.members.set(key, child) }
+            else { parent.items.push(child) }
+            states[last] = 1
+            if child.kind == Json::Kind::ARRAY or child.kind == Json::Kind::OBJECT {
+                if stack.length >= 1000 { self.fail("the document nests too deeply"); return null }
+                stack.push(child)
+                states.push(0)
+            }
+        }
+        self.space()
+        if self.pos != self.text.length {
+            self.fail("unexpected characters after the document"); return null
+        }
+        return root
+    }
+}
 
 // A JSON value. The container fields are `null` until first used, so a leaf is
 // one object, not three.
-Json = type {
+Json := type {
 	Json::Kind kind = Json::Kind::NONE
-	b = 0
-	i = int64(0)
+	b := 0
+	i := int64(0)
 	double f = 0.0
-	s = ""
+	s := ""
 	Json[] items = null
 	Map<String, Json> members = null
 
-	::new = () -> Json {
+	::new := () -> Json {
 		return {}
 	}
 
 	// A fresh member map (the object field is created on first use).
-	::new_members = () -> Map<String, Json> {
+	::new_members := () -> Map<String, Json> {
 		return Map<String, Json>::new()
 	}
 
 	// --- constructors ---
 
-	::of_null = () -> Json {
-		local j = Json()
+	::of_null := () -> Json {
+		j := Json()
 		j.kind = Json::Kind::NULL
 		return j
 	}
 
-	::of_bool = (int b) -> Json {
-		local j = Json()
+	::of_bool := (int b) -> Json {
+		j := Json()
 		j.kind = Json::Kind::BOOL
 		j.b = b
 		return j
 	}
 
-	::of_int = (int64 n) -> Json {
-		local j = Json()
+	::of_int := (int64 n) -> Json {
+		j := Json()
 		j.kind = Json::Kind::INT
 		j.i = n
 		return j
 	}
 
-	::of_float = (double x) -> Json {
-		local j = Json()
+	::of_float := (double x) -> Json {
+		j := Json()
 		j.kind = Json::Kind::FLOAT
 		j.f = x
 		return j
 	}
 
-	::of_string = (String s) -> Json {
-		local j = Json()
+	::of_string := (move String s) -> Json {
+		j := Json()
 		j.kind = Json::Kind::STRING
 		j.s = s
 		return j
 	}
 
-	::Object = () -> Json {
-		local j = Json()
+	::Object := () -> Json {
+		j := Json()
 		j.kind = Json::Kind::OBJECT
 		j.members = Json::new_members()
 		return j
 	}
 
-	::Array = () -> Json {
-		local j = Json()
+	::Array := () -> Json {
+		j := Json()
 		j.kind = Json::Kind::ARRAY
 		j.items = []
 		return j
@@ -91,300 +337,246 @@ Json = type {
 
 	// --- parsing ---
 
-	// Parse `text`; a `null` result means it was not JSON (`Json::last_error`
-	// explains). The native parser does the work; this walks its handle.
-	::parse = (String text) -> Json {
-		local h = json_parse(text)
-		if h == 0 {
-			return null
-		}
-		local v = Json::from_handle(h)
-		json_free(h)
-		return v
-	}
+    // Parsing and tree construction are Oby. The last failure includes a
+    // zero-based byte offset and one-based line/column; success clears it.
+    ::parse_error := ""
 
-	::from_handle = (int64 h) -> Json {
-		// The native's kind: 1 object, 2 array, 3 string, 4 number, 5 bool, 6 null.
-		local k = json_kind(h)
-		if k == 1 {
-			local j = Json::Object()
-			local n = json_len(h)
-			for (local idx = 0; idx < n; idx += 1) {
-				j.members.set(json_key_at(h, idx), Json::from_handle(json_at(h, idx)))
-			}
-			return j
-		}
-		if k == 2 {
-			local j = Json::Array()
-			local n = json_len(h)
-			for (local idx = 0; idx < n; idx += 1) {
-				j.items.push(Json::from_handle(json_at(h, idx)))
-			}
-			return j
-		}
-		if k == 3 {
-			return Json::of_string(json_as_string(h))
-		}
-		if k == 4 {
-			// A number is integral or fractional; the native stores its text.
-			local text = json_as_string(h)
-			if text.find(".") >= 0 or text.find("e") >= 0 or text.find("E") >= 0 {
-				return Json::of_float(json_as_float(h))
-			}
-			return Json::of_int(json_as_int(h))
-		}
-		if k == 5 {
-			return Json::of_bool(json_as_bool(h))
-		}
-		return Json::of_null()
-	}
+    ::parse := (String text) -> Json {
+        Json::parse_error = ""
+        if text == null {
+            Json::parse_error = "unexpected end of input at byte 0 (line 1, column 1)"
+            return null
+        }
+        parser := JsonParser()
+        parser.text = text
+        result := parser.document()
+        if parser.error != "" { Json::parse_error = move parser.error }
+        return result
+    }
 
-	// Why the last failed parse failed, including the byte, line and column;
-	// "" when it did not.
-	::last_error = () -> String {
-		return json_error()
-	}
+    ::last_error := () -> String { return Json::parse_error.copy() }
 
 	// --- reading ---
 
-	as_bool = () -> int {
-		return b
+	as_bool := () -> int {
+		return self.b
 	}
 
-	as_int = () -> int64 {
-		return i
+	as_int := () -> int64 {
+		return self.i
 	}
 
 	// An `INT` widens; any other kind gives 0.0.
-	as_float = () -> double {
-		if kind == Json::Kind::INT {
-			return i
+	as_float := () -> double {
+		if self.kind == Json::Kind::INT {
+			return self.i
 		}
-		return f
+		return self.f
 	}
 
-	as_string = () -> String {
-		return s
+	as_string := () -> ref<String> {
+		return self.s
 	}
 
-	has = (String key) -> int {
-		if members == null {
+	has := (String key) -> int {
+		if self.members == null {
 			return 0
 		}
-		return members.has(key)
+		return self.members.has(key)
 	}
 
 	// The member `key`, or `null` when there is none.
-	get = (String key) -> Json {
-		if members == null {
+	get := (String key) -> ref<Json> {
+		if self.members == null {
 			return null
 		}
-		return members.get(key, null)
+		return self.members.get(key, null)
 	}
 
 	// The element at `index`, or `null` when out of range.
-	at = (int index) -> Json {
-		if items == null or index < 0 or index >= items.length {
+	at := (int index) -> ref<Json> {
+		if self.items == null or index < 0 or index >= self.items.length {
 			return null
 		}
-		return items[index]
+		return self.items[index]
 	}
 
 	// An object's value by position, `null` when out of range. Pair it with
 	// `key_at` to walk an object without a lookup per member.
-	value_at = (int index) -> Json {
-		if members == null or index < 0 or index >= members.length() {
+	value_at := (int index) -> ref<Json> {
+		if self.members == null or index < 0 or index >= self.members.length() {
 			return null
 		}
-		return members.value_at(index)
+		return self.members.value_at(index)
 	}
 
 	// An array's element count, or an object's member count.
-	length = () -> int {
-		if items != null {
-			return items.length
+	length := () -> int {
+		if self.items != null {
+			return self.items.length
 		}
-		if members != null {
-			return members.length()
+		if self.members != null {
+			return self.members.length()
 		}
 		return 0
 	}
 
 	// An object's key by position, "" when out of range.
-	key_at = (int index) -> String {
-		if members == null or index < 0 or index >= members.length() {
+	key_at := (int index) -> ref<String> {
+		if self.members == null or index < 0 or index >= self.members.length() {
 			return ""
 		}
-		return members.key_at(index)
+		return self.members.key_at(index)
 	}
 
 	// --- writing ---
 
-	set = (String key, int64 v) {
-		set_value(key, Json::of_int(v))
+	set := (move String key, int64 v) {
+		self.set_value(key, Json::of_int(v))
 	}
 
-	set = (String key, double v) {
-		set_value(key, Json::of_float(v))
+	set := (move String key, double v) {
+		self.set_value(key, Json::of_float(v))
 	}
 
-	set = (String key, String v) {
-		set_value(key, Json::of_string(v))
+	set := (move String key, move String v) {
+		self.set_value(key, Json::of_string(v))
 	}
 
-	set = (String key, Json v) {
-		set_value(key, v)
+	set := (move String key, move Json v) {
+		self.set_value(key, v)
 	}
 
-	set_bool = (String key, int b) {
-		set_value(key, Json::of_bool(b))
+	set_bool := (move String key, int b) {
+		self.set_value(key, Json::of_bool(b))
 	}
 
 	// The shared body of the `set` overloads: an object is created on demand.
-	set_value = (String key, Json v) {
-		if members == null {
-			kind = Json::Kind::OBJECT
-			members = Json::new_members()
+	set_value := (move String key, move Json v) {
+		if self.members == null {
+            // Changing container kind releases its previous owned payload.
+            self.items = null
+            self.s = ""
+			self.kind = Json::Kind::OBJECT
+			self.members = Json::new_members()
 		}
-		members.set(key, v)
+		self.members.set(key, v)
 	}
 
-	push = (Json v) {
-		if items == null {
-			kind = Json::Kind::ARRAY
-			items = []
+	push := (move Json v) {
+		if self.items == null {
+            self.members = null
+            self.s = ""
+			self.kind = Json::Kind::ARRAY
+			self.items = []
 		}
-		items.push(v)
+		self.items.push(v)
 	}
 
-	remove = (String key) -> int {
-		if members == null {
+	remove := (String key) -> int {
+		if self.members == null {
 			return 0
 		}
-		return members.remove(key)
+		return self.members.remove(key)
 	}
 
 	// --- serializing ---
 
 	// Compact JSON.
-	to_string = () -> String {
-		local out = StringBuilder::new()
-		write(out)
+	to_string := () -> String {
+		out := StringBuilder::new()
+		self.write(out)
 		return out.to_string()
 	}
 
-	write = (StringBuilder out) {
-		switch kind {
-		case Json::Kind::NULL {
-			out.append("null")
-		}
-		case Json::Kind::BOOL {
-			if b != 0 {
-				out.append("true")
-			} else {
-				out.append("false")
-			}
-		}
-		case Json::Kind::INT {
-			out.append_int(i)
-		}
-		case Json::Kind::FLOAT {
-			out.append_float(f)
-		}
-		case Json::Kind::STRING {
-			out.append("\"")
-			Json::write_escaped(out, s)
-			out.append("\"")
-		}
-		case Json::Kind::ARRAY {
-			out.append("[")
-			for (local idx = 0; idx < items.length; idx += 1) {
-				if idx > 0 {
-					out.append(",")
-				}
-				items[idx].write(out)
-			}
-			out.append("]")
-		}
-		case Json::Kind::OBJECT {
-			out.append("{")
-			for (local idx = 0; idx < members.length(); idx += 1) {
-				if idx > 0 {
-					out.append(",")
-				}
-				out.append("\"")
-				Json::write_escaped(out, members.key_at(idx))
-				out.append("\":")
-				members.value_at(idx).write(out)
-			}
-			out.append("}")
-		}
-		default {
-		}
-		}
-	}
+    write := (StringBuilder out) { self.write_document(out, 0, 0) }
+
+    // Explicit traversal stack, shared by compact and pretty output. Every
+    // stack entry references the original tree; serialization never takes it.
+    write_document := (StringBuilder out, int pretty, int depth) {
+        ref<Json>[] stack = []
+        int[] indices = []
+        stack.push(self)
+        indices.push(-1)
+        while stack.length > 0 {
+            last := stack.length - 1
+            node := stack[last]
+            index := indices[last]
+            if node == null {
+                out.append("null"); stack.pop(); indices.pop(); continue
+            }
+            object := node.kind == Json::Kind::OBJECT
+            array := node.kind == Json::Kind::ARRAY
+            if index < 0 {
+                if object or array {
+                    if object { out.append("{") } else { out.append("[") }
+                    if node.length() == 0 {
+                        if object { out.append("}") } else { out.append("]") }
+                        stack.pop(); indices.pop(); continue
+                    }
+                    if pretty { out.append("\n") }
+                    indices[last] = 0
+                    continue
+                }
+                switch node.kind {
+                    case Json::Kind::NULL { out.append("null") }
+                    case Json::Kind::BOOL {
+                        if node.b { out.append("true") } else { out.append("false") }
+                    }
+                    case Json::Kind::INT { out.append_int(node.i) }
+                    case Json::Kind::FLOAT {
+                        if node.f - node.f != 0.0 { panic("cannot serialize a non-finite JSON number") }
+                        out.append(double::to_str(node.f))
+                    }
+                    case Json::Kind::STRING {
+                        out.append("\""); Json::write_escaped(out, node.s); out.append("\"")
+                    }
+                    default { panic("cannot serialize an uninitialized JSON value") }
+                }
+                stack.pop(); indices.pop(); continue
+            }
+            if index >= node.length() {
+                if pretty { out.append("\n"); Json::indent(out, depth + last) }
+                if object { out.append("}") } else { out.append("]") }
+                stack.pop(); indices.pop(); continue
+            }
+            if index > 0 {
+                out.append(",")
+                if pretty { out.append("\n") }
+            }
+            if pretty { Json::indent(out, depth + stack.length) }
+            ref<Json> child = null
+            if object {
+                out.append("\"")
+                Json::write_escaped(out, node.members.key_at(index))
+                out.append("\":")
+                if pretty { out.append(" ") }
+                child = node.members.value_at(index)
+            } else { child = node.items[index] }
+            indices[last] += 1
+            stack.push(child)
+            indices.push(-1)
+        }
+    }
 
 	// One field per line, indented with tabs.
-	to_pretty = () -> String {
-		local out = StringBuilder::new()
-		write_pretty(out, 0)
+	to_pretty := () -> String {
+		out := StringBuilder::new()
+		self.write_pretty(out, 0)
 		return out.to_string()
 	}
 
-	write_pretty = (StringBuilder out, int depth) {
-		switch kind {
-		case Json::Kind::ARRAY {
-			if items.length == 0 {
-				out.append("[]")
-				return
-			}
-			out.append("[\n")
-			for (local idx = 0; idx < items.length; idx += 1) {
-				Json::indent(out, depth + 1)
-				items[idx].write_pretty(out, depth + 1)
-				if idx + 1 < items.length {
-					out.append(",")
-				}
-				out.append("\n")
-			}
-			Json::indent(out, depth)
-			out.append("]")
-		}
-		case Json::Kind::OBJECT {
-			if members.length() == 0 {
-				out.append("{}")
-				return
-			}
-			out.append("{\n")
-			for (local idx = 0; idx < members.length(); idx += 1) {
-				Json::indent(out, depth + 1)
-				out.append("\"")
-				Json::write_escaped(out, members.key_at(idx))
-				out.append("\": ")
-				members.value_at(idx).write_pretty(out, depth + 1)
-				if idx + 1 < members.length() {
-					out.append(",")
-				}
-				out.append("\n")
-			}
-			Json::indent(out, depth)
-			out.append("}")
-		}
-		default {
-			write(out)
-		}
-		}
-	}
+    write_pretty := (StringBuilder out, int depth) { self.write_document(out, 1, depth) }
 
-	::indent = (StringBuilder out, int depth) {
-		for (local idx = 0; idx < depth; idx += 1) {
+	::indent := (StringBuilder out, int depth) {
+		for (idx := 0; idx < depth; idx += 1) {
 			out.append("\t")
 		}
 	}
 
-	::write_escaped = (StringBuilder out, String s) {
-		for (local idx = 0; idx < s.length; idx += 1) {
-			local c = s.buffer[idx]
+	::write_escaped := (StringBuilder out, String s) {
+		for (idx := 0; idx < s.length; idx += 1) {
+			c := s.buffer[idx]
 			if c == '"' {
 				out.append("\\\"")
 			} else if c == '\\' {
@@ -399,13 +591,20 @@ Json = type {
 				out.append("\\u00")
 				out.append_byte(Json::hex_digit(byte(c >> 4)))
 				out.append_byte(Json::hex_digit(byte(c & 0x0F)))
+            } else if c >= 0x80 {
+                validator := JsonParser()
+                validator.text = s
+                validator.pos = idx + 1
+                validator.utf8(out, c)
+                if validator.error != "" { panic(validator.error) }
+                idx = validator.pos - 1
 			} else {
 				out.append_byte(c)
 			}
 		}
 	}
 
-	::hex_digit = (byte n) -> byte {
+	::hex_digit := (byte n) -> byte {
 		if n < 10 {
 			return byte('0' + n)
 		}
@@ -414,33 +613,19 @@ Json = type {
 
 	// --- freeing ---
 
-	// Give the whole tree back (the value and everything it holds). Freeing
+	// Give the whole tree back (the value and everything it holds). The tree
+	// owns its members and elements, so one release covers it all. Freeing
 	// null is a no-op.
-	::free = (Json v) {
+	::free := (move Json v) {
 		if v == null {
 			return
 		}
-		if v.items != null {
-			for (local idx = 0; idx < v.items.length; idx += 1) {
-				Json::free(v.items[idx])
-			}
-			object::free(v.items)
-		}
-		if v.members != null {
-			for (local idx = 0; idx < v.members.length(); idx += 1) {
-				object::free(v.members.key_at(idx))
-				Json::free(v.members.value_at(idx))
-			}
-			object::free(v.members.keys)
-			object::free(v.members.values)
-			object::free(v.members)
-		}
-		object::free(v)
+		free(v)
 	}
 }
 
 // The kind a `Json` value is.
-Json::Kind = enum {
+Json::Kind := enum {
 	NONE = 0
 	NULL = 1
 	BOOL = 2

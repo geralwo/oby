@@ -1,0 +1,2 @@
+Node := type { text := "" }
+wrong := () -> object { Node node = { text = "value ${1}" }; return node }

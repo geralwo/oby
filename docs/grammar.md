@@ -1,6 +1,31 @@
 # The OBY grammar
 
-**Frozen 2026-10-14.** The syntax is pinned by this file; a change to it goes
+## Syntax revision (2026-11-19)
+
+This breaking revision supersedes older declaration and receiver examples:
+`name := value` declares an inferred binding in the current scope; `Type name =
+value` declares a typed one. `=` and compound assignment update existing
+bindings. `local` is removed. Type, enum, struct, function and inferred member
+declarations use `:=`; `type Name = { ... }` also declares a nominal type,
+and `type Name = Type` declares an alias.
+`=` within an object literal initializes a named field rather than declaring a
+lexical binding. Duplicate bindings in one scope are errors, except function
+overloads with distinct signatures.
+
+Instance methods receive an implicit `self`. `self.` is optional for instance
+fields and sibling methods: parameters and lexical locals take precedence,
+then instance members, then the existing outer/global lookup rules. Explicit
+`self.member` always selects the receiver member. `:=` still declares a local.
+Nested closures inherit the lexical receiver; static functions and anonymous
+object callbacks without a lexical receiver cannot use this shorthand.
+External instance declarations use `Type.method
+:= ...`; static declarations use `Type::function := ...` and are called with
+`::`, never inferred as instance methods from a parameter's type. Parameters
+must be named and typed; bare type-name receiver parameters are removed.
+Inside functions, global value bindings require `$` on reads and writes.
+Types and named global functions remain accessible without `$`.
+
+**Revised 2026-11-19 (breaking revision).** The syntax is pinned by this file; a change to it goes
 through this file first and is a breaking change. Three tests keep it that
 way: `tests/parser_test.c` (one snippet per production, exact diagnostics for
 the malformed ones), `tests/roundtrip_test.c` (parse → write out → parse must
@@ -45,21 +70,43 @@ lowercase, and `NEWLINE` is a terminal.
                           | 'x' hex-digit hex-digit )
     interpolation ::= '${' expr '}'
 
+    regex         ::= '/' regex-body '/' { 'i' | 'm' | 's' }
+
+Regex literals are primary expressions producing `Regex` values. Their bodies
+preserve backslashes, have no interpolation, and cannot span physical lines.
+An escaped slash or a slash inside a character class does not close the literal.
+`//` remains a comment; use `/(?:)/` for an empty pattern. A slash in a primary
+expression position opens a regex; after an operand it remains division.
+`String =~ Regex` is a non-associative comparison, returning int 0/1 for a
+substring match. Literal patterns are compiled when evaluated and invalid
+patterns panic; dynamic `Regex::compile` returns null and sets `last_error()`.
+
     terminator    ::= NEWLINE | ';'
 
 Punctuation:
 
-    ( ) { } [ ] , . .. $ : :: -> =
-    == != < > <= >=
+    ( ) { } [ ] , . .. $ ? : :: -> =
+    == != =~ < > <= >=
     + - * / % += -= *= /= %=
     & | ^ ~ << >> &= |= ^= <<= >>=
 
 Notes:
 
+Private declarations belong to named types and structs. Unmarked members are
+public. `private` is contextual; ordinary identifiers named `private` remain
+valid. Qualified member declarations may also carry the modifier. Only the
+declaring type definition (including generic instantiations), its methods,
+initializers and lexical closures may access a private member. Nested types
+have independent access. Explicit literal writes obey privacy; omitted defaults
+and zero construction do not require access. Global and anonymous-object
+privacy are unsupported. Typed statics use `T ::name = value` inside a named
+type or struct body. Mixed struct fields may use `private T name`.
+
+
 - **Keywords are contextual.** The lexer emits plain identifiers; the parser
   reads these words only where the grammar expects them: `use`, `if`, `else`,
   `while`, `for`, `switch`, `case`, `default`, `return`, `break`, `continue`,
-  `local`, `type`, `enum`, `packed`, `extern`, and `and`, `or`, `not`. `null`
+  `type`, `enum`, `struct`, `extern`, `private`, and `and`, `or`, `not`. `null`
   is an ordinary name bound by the prelude, not syntax.
 - An identifier starts with a letter **or `_`**; a number never starts with
   `_`, so `_1` is a name (`1_000` keeps its separator).
@@ -89,9 +136,9 @@ blank lines.
     block         ::= '{' { terminator } { stmt terminator } '}'
 
     stmt          ::= use | if | while | for | switch | return | break
-                    | continue | local | externDef | staticMember
-                    | binding | alias | typeDef | enumDef | packedDef
-                    | exprStmt
+                    | continue | inferred | externDef | externBlock | staticMember
+                    | binding | alias | typeDef | enumDef | structDef
+                    | privateMember | overrideMember | exprStmt
 
     use           ::= 'use' STRING
     if            ::= 'if' expr block [ 'else' ( block | if ) ]
@@ -103,48 +150,79 @@ blank lines.
     return        ::= 'return' [ expr ]
     break         ::= 'break'
     continue      ::= 'continue'
-    local         ::= 'local' [ typeRef ] name '=' expr
+    inferred      ::= declarationName ':=' expr
+    declarationName ::= name | qname ( '.' | '::' ) memberName
     externDef     ::= 'extern' name '(' [ param { ',' param } ] ')'
                       [ '->' typeRef ]
 
-    staticMember  ::= '::' memberName '=' expr
-    binding       ::= typeRef name '=' expr
-    alias         ::= name [ '<' name { ',' name } '>' ] '=' funcType
+    externBlock   ::= [ name ':=' ] 'extern' '"C"' STRING
+                      '{' { ( cDeclaration | structDef | alias ) terminator } '}'
+    cDeclaration  ::= name '(' [ param { ',' param } ] ')' [ '->' typeRef ]
+
+    staticMember  ::= '::' memberName ':=' expr
+                    | typeRef '::' memberName '=' expr
+    privateMember ::= 'private' ( inferred | binding | staticMember | enumDef
+                                  | typeDef | structDef | overrideMember )
+    overrideMember ::= 'override' inferred
+
+    initializer   ::= memberName '.' memberName '=' expr
+    binding       ::= typeRef name '=' bindingValue
+    bindingValue  ::= expr
+    alias         ::= name [ '<' name { ',' name } '>' ] ':=' funcType
                     | 'type' name [ '<' name { ',' name } '>' ] '=' typeRef
 
     exprStmt      ::= expr assignTail?
-    assignTail    ::= compoundOp expr | '=' expr
+    assignTail    ::= compoundOp expr | '=' expr | ':=' bindingValue
 
-    typeDef       ::= name [ '<' name { ',' name } '>' ] '=' 'type' tableLit
-    enumDef       ::= name '=' 'enum' '{' { terminator | enumItem [ ',' ] } '}'
+    typeDef       ::= name ':=' 'type' [ '<' name { ',' name } '>' ] [ extends ] tableLit
+                    | 'type' name [ '<' name { ',' name } '>' ] [ extends ] '=' tableLit
+    extends       ::= 'extends' typeRef
+    enumDef       ::= name ':=' 'enum' '{' { terminator | enumItem [ ',' ] } '}'
     enumItem      ::= name [ '=' expr ]
-    packedDef     ::= name '=' 'packed' typeRef [ tableLit ]
+    structDef     ::= name ':=' 'struct' ( typeRef [ tableLit ]
+                                         | '{' { [ 'private' ] typeRef name terminator
+                                               | [ 'private' ] staticMember } '}' )
 
 Notes:
 
-- The statement list of a **table body** accepts the member forms: a plain
-  `name = expr` (a value or a method literal), a `binding` (`Type name = expr`),
-  and a `staticMember` (`::memberName = expr`).
-- The **keyword form of an alias** names any type; the keyword-free form names
-  a function type only, because `name = <type>` could always be read as a value
-  assignment (`type name = <type>` cannot). `type` is a keyword only when a
-  name follows it, so a variable named `type` still reads as one. A
-  `type Name = packed BASE[N]` (with an optional body) *defines* a packed type,
-  exactly like `Name = packed BASE[N]`.
-- `else` may start on the line after the block it belongs to.
-- `local` is allowed in a `for` header even at file scope, and `use`, `type`,
-  `packed`, `enum` and `extern` are accepted only at the top level (sema
-  enforces that).
-- `switch` has no fallthrough; `..` makes a half-open range.
+- Fresh heap values receive generated lexical cleanup. Ordinary parameters and
+  aliases do not acquire ownership. `move T name` parameters take ownership;
+  calls use ordinary argument syntax. Function types preserve move modes.
+- `ref<T>(value)` explicitly constructs a reference by taking the address of
+  exact target storage, copying a matching reference, or accepting null. It uses
+  ordinary generic-call syntax and allocates nothing. `ref value` remains the
+  untyped address-taking operator.
+- `-> T` heap results own; `-> ref<T>` results reference existing storage.
+- `T` aggregate/global slots own; `ref<T>` slots reference. `move parent.child`
+  and `move array[index]` extract and clear the slot. `move global` clears it;
+  `move local` transfers cleanup and preserves the source alias pointer.
+- `malloc<T>()` creates initialized manual storage; `free(value)` performs typed
+  destruction. An arbitrary alias free cannot cancel another binding's cleanup.
+- Heap captures reference by default. `(params) [move state] -> R { ... }`
+  takes ownership of named captures when constructing the closure. Inline
+  captures copy; bound receivers reference their object.
+- `move` is contextual: `move := ...` and `move(...)` remain ordinary names.
+  There is no borrow/lifetime checker. Keep references valid and owners acyclic.
+  See [memory](memory.md) for constants, generic read views and native contracts.
 
-### Types
+Parameter defaults must form a trailing suffix and match the declared type.
+Supported defaults are literals (including negative numeric literals and `null`)
+and compile-time enum constants. Computed expressions, references to other
+parameters, and aggregate defaults are rejected. Defaults resolve in the
+declaration's scope. Extern parameters cannot have defaults.
 
-    typeRef       ::= qname [ '<' typeRef { ',' typeRef } '>' ] [ '[' number? ']' ]
-                    | funcType
-    funcType      ::= '(' [ typeRef { ',' typeRef } ] ')' '->' typeRef
-                    | '(' typeRef ')'                    (* a grouped type; suffixes apply *)
-    qname         ::= name { ( '.' | '::' ) name }
-    param         ::= [ typeRef ] name
+Direct calls to declared functions, methods, and constructors may omit trailing
+arguments with defaults. Calls through aliases, callbacks, bound method values,
+and explicitly typed function variables require every argument; defaults are
+not part of a function type. Overloads matching without defaults take priority.
+Otherwise supplied argument types select the overload, with ties reported as
+ambiguous. Generic inference uses supplied arguments only; type parameters that
+cannot be inferred must be written explicitly.
+
+A struct type is callable with one argument per inline field, in declaration
+order. A matching explicit `::new` takes precedence. Without a matching
+constructor, `Struct()` zero-initializes and `Struct(a, b, ...)` initializes all
+fields; partial field lists are rejected. This uses ordinary call syntax.
 
 `T[]` is a growable array, `T[N]` a fixed one. A parenthesised function type
 takes the suffixes any type does, so `((int) -> int)[]` is an array of
@@ -156,21 +234,21 @@ list with a missing argument (`Name<int, >`); a function type needs a result
 
 Loosest first:
 
-    expr          ::= or
+    expr          ::= or [ '?' expr ':' expr ]
     or            ::= and { 'or' and }
     and           ::= cmp { 'and' cmp }
-    cmp           ::= bitor [ ( '==' | '!=' | '<' | '>' | '<=' | '>=' ) bitor ]
+    cmp           ::= bitor [ ( '==' | '!=' | '=~' | '<' | '>' | '<=' | '>=' ) bitor ]
     bitor         ::= bitxor { '|' bitxor }
     bitxor        ::= bitand { '^' bitand }
     bitand        ::= shift { '&' shift }
     shift         ::= sum { ( '<<' | '>>' ) sum }
     sum           ::= term { ( '+' | '-' ) term }
     term          ::= unary { ( '*' | '/' | '%' ) unary }
-    unary         ::= ( '-' | '~' | 'not' ) unary | postfix
+    unary         ::= ( '-' | '~' | 'not' | 'move' ) unary | postfix
     postfix       ::= primary { '.' memberName | '::' memberName
                               | '(' [ expr { ',' expr } ] ')' | '[' expr ']' }
 
-    primary       ::= NUMBER | FLOAT | STRING | CHAR
+    primary       ::= NUMBER | FLOAT | STRING | CHAR | regex
                     | '$' name
                     | qname
                     | '(' expr ')'            (* when it is not a function literal *)
@@ -178,21 +256,36 @@ Loosest first:
                     | tableLit
                     | arrayLit
 
-    funcLit       ::= '(' [ param { ',' param } ] ')' [ '->' typeRef ] block
+    param         ::= [ 'move' ] typeRef name [ '=' expr ]
+    funcType      ::= '(' [ [ 'move' ] typeRef { ',' [ 'move' ] typeRef } ] ')' '->' typeRef
+    captureList   ::= '[' 'move' name { ',' 'move' name } ']'
+    funcLit       ::= '(' [ param { ',' param } ] ')' [ captureList ] [ '->' resultType ] block
     tableLit      ::= '{' { terminator } { tableMember terminator } '}'
+    tableMember   ::= inferred | binding | staticMember | privateMember
+                    | initializer | enumDef
     arrayLit      ::= '[' [ expr { ',' expr } | expr ';' expr ] ']'
 
     memberName    ::= identifier | operator
     operator      ::= '+' | '-' | '*' | '/' | '%' | '&' | '|' | '^' | '~'
-                    | '<<' | '>>' | '==' | '!=' | '<' | '>' | '<=' | '>='
+                    | '<<' | '>>' | '==' | '!=' | '<' | '>' | '<=' | '>=' | '[' ']'
 
 Notes:
 
+- `condition ? yes : no` is a conditional expression. It binds more loosely
+  than `or` and associates to the right. The condition follows `if` truthiness;
+  only the selected branch is evaluated. Both branches must produce compatible
+  values: the same type, numeric types with a common promotion, or a tagged
+  value and `null`. An expected type from a binding or return applies to both
+  branches. Neither branch may be `void`. Newlines may follow `?` and `:`.
 - A **comparison is non-associative**: `a < b < c` is not a chain.
 - The `[expr; n]` form of an array literal is `n` copies of `expr`; inside the
   brackets `;` is that separator, not a statement terminator.
 - A member name is an identifier or an operator, so `vec2i::+`, `::==` and
   `xs.map<int>(f)` are written as they read; `x.` and `x.5` are errors.
+- `[]` is a read-only indexing operator: `T::[] = (T value, K key) -> V`
+  defines `value[key]`. An instance method `[] = (K key) -> V` inside a
+  type body receives the owner implicitly. Arrays and structs keep
+  their intrinsic indexing. Indexed assignment through an overload is rejected.
 - `(params) { … }` is a function literal; `(expr)` is a group. See §3.
 
 ## 3. Disambiguation
@@ -205,21 +298,22 @@ of them is a change to the grammar.
    token cannot end one: a comma, a binary or unary operator (`+ - * / % & | ^
    ~ << >> == != < > <= >=`), an assignment or compound-assignment operator
    (`=` `+=` … `>>=`), an opening bracket (`(` `[`), `.` or `::`, `->`, `;`, or
-   the words `and`, `or`, `not`.
+   `?`, `:`, or the words `and`, `or`, `not`.
 2. **`Name<…>` vs a comparison.** After a path, a `<` starts type arguments
    only when the list closes and the closing `>` is immediately followed by
-   `::` or `(`. Otherwise the parser rewinds and reads a comparison, so
+   `::` or `(`. For a dotted instance member, a closed list before a statement
+   boundary, comma or closing delimiter also selects a bound generic method
+   value (`callback := value.convert<int>`). Otherwise the parser rewinds and reads a comparison, so
    `a < b`, `i < n()` and `xs.map<int>(f)` all work with no whitespace rule.
 3. **`(params) {…}` vs `(expr)`.** A `(` is tried as a function literal first;
-   if what follows is not a parameter list ending in `)`, an optional `->`, and
+   if what follows is not a parameter list ending in `)`, an optional move capture list, an optional `->`, and
    a `{` block, it is a parenthesised expression.
 4. **`Type name` without `=`.** The parser reports the missing `=` at once
    (the message names the binding form). Two bare names on one line are not a
-   reading — that shape is the mistake. `local Type name` without `=` reports
-   the same.
+   reading; that shape is a missing declaration operator.
 5. **`T[n]` type vs index.** In a type position `[` suffixes a type (`T[]`,
    `T[16]`); in an expression it indexes the value before it.
-6. **An alias vs an assignment.** `name = (T) -> R` is an alias only when the
+6. **An alias vs an assignment.** `name := (T) -> R` is an alias only when the
    right side is a complete function type (an arrow and a result) that ends the
    statement; otherwise the right side is an expression.
 7. **`>>` closing two lists.** `>>` closes one `>` of the inner list and owes a
@@ -241,8 +335,8 @@ of them is a change to the grammar.
 - **Type arguments (decision 3, option A)** are implemented as rule 2 above.
   If the alternative (type arguments only when `<` touches the name) is ever
   adopted, `i<5` becomes an error and rule 2 changes.
-- **General type aliases** (`type Name = <any type>`, so `type Bytes = byte[]`)
-  are not part of the grammar; the keyword-free aliases cover function types
-  only. See the backlog.
+- **Type-first declarations** distinguish definitions from aliases by the right
+  side: `type Name = { ... }` defines a nominal type; `type Name = OtherType`
+  declares an alias. Both may have generic parameters after the name.
 - This file covers **syntax only** — types, scopes, overload resolution and the
   prelude are the handbook's subject (`docs/oby.md`).

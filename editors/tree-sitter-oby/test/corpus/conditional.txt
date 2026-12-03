@@ -1,0 +1,49 @@
+==================
+Conditional expressions and interpolation
+==================
+x := a or b ? 1 : c ? 2 : 3
+y := a ? b ? 1 : 2 : 3
+print("${msg ? msg.trim() : "Assertion failed"}")
+z := flag ?
+  1 :
+  2
+------------------
+
+(source_file
+  (assignment
+    (identifier)
+    (conditional_expression
+      (binary_expression
+        (identifier)
+        (identifier))
+      (number)
+      (conditional_expression
+        (identifier)
+        (number)
+        (number))))
+  (assignment
+    (identifier)
+    (conditional_expression
+      (identifier)
+      (conditional_expression
+        (identifier)
+        (number)
+        (number))
+      (number)))
+  (call_expression
+    (identifier)
+    (string
+      (interpolation
+        (conditional_expression
+          (identifier)
+          (call_expression
+            (member_expression
+              (identifier)
+              (identifier)))
+          (string)))))
+  (assignment
+    (identifier)
+    (conditional_expression
+      (identifier)
+      (number)
+      (number))))

@@ -1,0 +1,116 @@
+// Every shorthand follows the same checked path as explicit self.member.
+read := () -> int { return 999 }
+Child := type { value := 0 }
+Token := type { value := 0 }
+Counter := type {
+    private value := 0
+    Child child = { value = 3 }
+    int[] items = []
+    Token token = null
+    (int) -> int callback = (int x) -> int { return x * 2 }
+
+    increment := (int by) { value += by }
+    read := () -> int { return value }
+    set := (int value) { self.value = value }
+    next := () -> int { increment(2); return read() }
+    global_read := () -> int { return $read() }
+    shadow := () -> int {
+        value := value + 100
+        value += 1
+        return value
+    }
+    parameter := (int value) -> int { return value + self.value }
+    local_call := ((int) -> int read) -> int { return read(5) }
+    method_value := () -> () -> int { return read }
+    closure := () -> () -> int {
+        return () -> int { value += 1; return read() }
+    }
+    nested := () -> int {
+        reader := { get := () -> int { return value } }
+        return reader.get()
+    }
+    change_child := (int by) -> int {
+        child.value = by
+        child.value += value
+        return child.value
+    }
+    array_ops := () -> int {
+        items.push(value)
+        items[0] += 2
+        return items[0]
+    }
+    call_field := (int x) -> int { return callback(x) }
+    take := () -> Token { token = { value = value }; return move token }
+    factorial := (int n) -> int {
+        if n <= 1 { return 1 }
+        return n * factorial(n - 1)
+    }
+    echo := <T>(T x) -> T { return x }
+    generic_call := () -> int { return echo<int>(value) }
+    literal := (int value) -> Child { return { value = value } }
+    ref_value := () -> ref<int> { return value }
+    local_closure := () -> int {
+        value := 40
+        read := () -> int { return value }
+        return read()
+    }
+    literal_callback := ((int) -> int callback) -> int {
+        box := {
+            callback := (int x) -> int { return x + 100 }
+            result := callback(4)
+        }
+        return box.result
+    }
+}
+Counter.external := () -> int { value = 20; increment(1); return read() }
+Counter c = {}
+c.set(5)
+assert(c.next() == 7)
+assert(c.global_read() == 999)
+assert(c.shadow() == 108 and c.read() == 7)
+assert(c.parameter(4) == 11)
+assert(c.local_call((int x) -> int { return x + 10 }) == 15)
+reader := c.method_value()
+assert(reader() == 7)
+closure := c.closure()
+assert(closure() == 8 and closure() == 9)
+assert(c.nested() == 9)
+assert(c.change_child(3) == 12)
+assert(c.array_ops() == 11)
+assert(c.call_field(4) == 8)
+assert(c.factorial(5) == 120)
+assert(c.generic_call() == 9)
+assert(c.literal(42).value == 42)
+owned := c.take()
+assert(owned.value == 9 and c.token == null)
+ref<int> view = c.ref_value()
+view = 10
+assert(c.read() == 10)
+assert(c.external() == 21)
+assert(c.local_closure() == 40 and c.read() == 21)
+assert(c.literal_callback((int x) -> int { return x + 5 }) == 9)
+
+Box := type<T> {
+    private T value = T()
+    set := (T x) { value = x }
+    get := () -> T { return value }
+}
+Box<int> box = {}
+box.set(12)
+assert(box.get() == 12)
+InlinePair := struct { int x; int y }
+InlinePair::new := (int x, int y) -> InlinePair { return [x, y] }
+InlinePair.sum := () -> int { return x + y }
+InlinePair.with_x := (int new_x) -> InlinePair { x = new_x; return self }
+pair := InlinePair(1, 2)
+changed := pair.with_x(8)
+assert(pair.sum() == 3 and changed.sum() == 10)
+
+Operations := type {
+    pick := (int n) -> int { return n + 1 }
+    pick := (float n) -> int { return 2 }
+    run := () -> int { return pick(4) + pick(1.5f) }
+}
+Operations operations = {}
+assert(operations.run() == 7)
+print("implicit self ok\n")

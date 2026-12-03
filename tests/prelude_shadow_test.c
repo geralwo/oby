@@ -1,3 +1,4 @@
+#include "native/native.h"
 /*
  * The entry file may be one of the prelude's own files: the language server
  * checks `src/prelude/File.oby` while it is open in the editor, under an
@@ -34,6 +35,7 @@ static void check_as_entry(const char *key, const char *label) {
 
     Frontend fe;
     frontend_init(&fe);
+    fe.natives = native_catalog();
     bool ok = frontend_run(&fe, label, source);
     if (!ok) {
         printf("  FAIL %s reports %d error(s) as the entry\n", label, fe.diag.error_count);

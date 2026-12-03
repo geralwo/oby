@@ -1,0 +1,11 @@
+use "scripts/player_controller.oby"
+use "scripts/game.oby"
+use "vendor/raylib/raylib.oby"
+
+
+g := Game()
+
+pc := Player()
+
+g.game_objects.push(pc)
+g.run()

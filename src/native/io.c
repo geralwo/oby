@@ -719,6 +719,15 @@ static void nat_args(void *args, void *result) {
     *(Array **)result = out;
 }
 
+/* io_exit(int exitcode) -> void: terminate the process through the normal C
+   exit path, including buffered output and terminal restoration handlers. */
+static void nat_exit(void *args, void *result) {
+    (void)result;
+    int32_t exitcode;
+    memcpy(&exitcode, args, sizeof exitcode);
+    exit((int)exitcode);
+}
+
 /* io_cwd() -> String : the working directory, or null. */
 static void nat_cwd(void *args, void *result) {
     (void)args;
@@ -763,7 +772,8 @@ void io_register_natives(void) {
     native_add("io_read_bytes", nat_read_bytes, "(int, int) -> byte[]");
     native_add("io_read_line", nat_read_line, "(int) -> String");
     native_add("io_read_char", nat_read_char, "(int) -> int");
-    native_add("write", nat_write, "(int, byte[], int) -> int");
+    /* write(2) reads the buffer for the call; nothing is retained. */
+    native_add_borrowing("write", nat_write, "(int, byte[], int) -> int", false);
     native_add("io_read_all", nat_read_all, "(int) -> String");
     native_add("io_open", nat_open, "(String, io::Open) -> int");
     native_add("io_close", nat_close, "(int) -> int");
@@ -783,6 +793,7 @@ void io_register_natives(void) {
     native_add("io_getenv", nat_getenv, "(String) -> String");
     native_add("io_last_error", nat_last_error, "() -> int");
     native_add("io_args", nat_args, "() -> String[]");
-    native_add("io_print", nat_print, "(String) -> void");
+    native_add_borrowing("io_print", nat_print, "(String) -> void", false);
     native_add("io_flush", nat_flush, "() -> void");
+    native_add("io_exit", nat_exit, "(int) -> void");
 }

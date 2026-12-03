@@ -1,0 +1,57 @@
+check := (int condition) {
+	print(int::to_str(1 / condition))
+}
+
+count := 10
+change := () -> int {
+	count := 1
+	count = 2
+	if count == 2 {
+		count := 9
+		check(count == 9)
+	}
+	$count += 1
+	check($count == 11)
+	return count
+}
+check(change() == 2)
+check(count == 11)
+for (i := 0; i < 3; i += 1) {
+	count += i
+}
+check(count == 14)
+
+Counter := type {
+	int n = 0
+	::new := () -> Counter { return {} }
+	add := (int by) -> int {
+		self.n += by
+		return self.n
+	}
+	closure := () -> () -> int {
+		return () -> int { return self.n }
+	}
+	// Typed function fields remain ordinary callbacks, even with an owner parameter.
+	((Counter, int) -> int) callback = (Counter c, int by) -> int { return c.n + by }
+}
+Counter.reset := () { self.n = 0 }
+Counter::inspect := (Counter c) -> int { return c.n }
+c := Counter()
+check(c.add(4) == 4)
+check(Counter::inspect(c) == 4)
+check(c.callback(c, 3) == 7)
+read := c.closure()
+check(read() == 4)
+c.reset()
+check(read() == 0)
+
+// Primitive extension methods and native methods can be read as bound values.
+int.twice := () -> int { return self * 2 }
+int x = 7
+twice := x.twice
+check(twice() == 14)
+text := "abcd"
+slice := text.slice
+check(slice(1, 3) == "bc")
+check(text[3] == 'd')
+print("\n")

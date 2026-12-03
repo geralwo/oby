@@ -1,0 +1,6 @@
+// An inferred declaration is explicit and produces no warning.
+f := () -> int {
+	n := 41
+	return n
+}
+print("${f()}\n")

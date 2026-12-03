@@ -1,0 +1,16 @@
+type Empty = {}
+type Counter = {
+    value := 0
+    ::new := () -> Counter { return {} }
+    inc := () { self.value += 1 }
+}
+type Box<T> = { T[] items = [] }
+type Duo<A, B> = { A[] first = []; B[] second = [] }
+type Namespace = {}
+Namespace::Child := type { value := 1 }
+type Split =
+{
+    type := 1
+}
+type Alias = Counter
+type := 3

@@ -1,16 +1,16 @@
 // `+` concatenates Strings and `+=` appends. The result is an ordinary String;
 // mixing one with a non-String is an error (there is no implicit `to_str`).
 
-check = (int cond) {
+check := (int cond) {
 	print(int::to_str(1 / cond))
 }
 
-a = "x"
-b = "y"
+a := "x"
+b := "y"
 check(a + b == "xy")
 check(a == "x" and b == "y")          // the operands are not consumed
 
-s = ""
+s := ""
 s += "abc"
 check(s == "abc")
 s += ""
@@ -29,8 +29,8 @@ check(("hello " + "world").slice(6, 11) == "world")
 print("${a + "=" + b}\n")
 
 // In a loop it is plain concatenation, not formatting.
-parts = ""
-for (local i = 0; i < 3; i += 1) {
+parts := ""
+for (i := 0; i < 3; i += 1) {
 	parts += "x"
 }
 check(parts == "xxx")

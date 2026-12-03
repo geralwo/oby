@@ -1,0 +1,83 @@
+PackedPair := struct int[2]
+Holder := type { ref<int> slot = null }
+Handles := struct { ref<int> slot; ref<void> opaque }
+Vertex := struct { int id; double weight }
+update := (ref<Vertex> vertex) { vertex.id = vertex.id + 1 }
+read := (ref<int> value) -> int { return value }
+run := () {
+    byte prefix = 7
+    Vertex original = [42, 0.5]
+    ref<Vertex> alias = original
+    update(alias)
+    update(original)
+    print("${original.id}\n")
+    ref<int> field = original.id
+    field = 50
+    print("${field} ${read(field)}\n")
+    ints := [1, 2, 3]
+    ref<int> item = ints[1]
+    item = 9
+    print("${ints[1]}\n")
+}
+run()
+
+run_more := () {
+    int a = 1
+    int b = 2
+    ref<int> r = a
+    r += 4
+    assert(a == 5)
+    ref<int> moved = move r
+    assert(moved == r)
+    assert(int::to_str(r) == "5")
+    r = ref b
+    ref<ref<int>> c = ref r
+    c = ref a
+    r = 8
+    assert(a == 8 and b == 2)
+    c = null
+    assert(c == null and a == 8)
+    ref<int> copy = r
+    assert(copy == r and copy != null)
+    copy = null
+    assert(copy == null and r != null)
+    ref<void> opaque = null
+    assert(opaque == null)
+    refs := [ref a, ref b]
+    refs[0] = 11
+    assert(a == 11)
+    refs[0] = ref b
+    refs[0] += 7
+    assert(b == 9)
+    Holder holder = { slot = ref a }
+    holder.slot = 12
+    assert(a == 12)
+    holder.slot = ref b
+    holder.slot = 13
+    assert(b == 13)
+    Handles handles = [ref a, null]
+    handles.slot = 14
+    assert(a == 14 and handles.opaque == null)
+    PackedPair pair = [3, 4]
+    ref<PackedPair> pair_ref = pair
+    pair_ref[0] = 5
+    ref<int> component = pair_ref[1]
+    component = 6
+    assert(pair[0] == 5 and pair[1] == 6)
+    list := List<int>()
+    list.push(6)
+    ref<int> element = list.at(0)
+    element = 7
+    assert(list.at(0) == 7)
+}
+run_more()
+int calls = 0
+next_index := () -> int { $calls += 1; return 0 }
+check_once := () {
+    int target = 1
+    refs := [ref target]
+    refs[next_index()] += 3
+    assert(target == 4 and $calls == 1)
+}
+check_once()
+print("unified references ok\n")

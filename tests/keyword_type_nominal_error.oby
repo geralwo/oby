@@ -1,0 +1,4 @@
+type First = { value := 0 }
+type Second = { value := 0 }
+First first = {}
+Second second = first

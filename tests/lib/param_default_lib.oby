@@ -1,0 +1,6 @@
+DefaultKind := enum { First = 41, Second }
+imported_default := (DefaultKind k = DefaultKind::Second) -> DefaultKind { return k }
+ImportedCounter := type {
+    Kind := enum { First = 11, Second }
+    choose := (Kind k = Kind::Second) -> Kind { return k }
+}

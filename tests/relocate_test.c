@@ -24,10 +24,10 @@ int main(void) {
         printf("cannot write %s\n", SCRATCH);
         return 1;
     }
-    fputs("l = List<int>()\n"
-          "l.push(20)\n"
-          "l.push(22)\n"
-          "print(\"${l.at(0) + l.at(1)}\\n\")\n", f);
+    fputs("l := List<int>()\n"
+        "l.push(20)\n"
+        "l.push(22)\n"
+        "print(\"${l.at(0) + l.at(1)}\\n\")\n", f);
     fclose(f);
 
     check("check from foreign cwd",

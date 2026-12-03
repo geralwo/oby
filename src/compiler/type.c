@@ -54,25 +54,17 @@ Type *type_string(TypeContext *tc, const char *name) {
 static Type *find_array(TypeContext *tc, Type *element, size_t length) {
     for (size_t i = 0; i < array_length(tc->all); i++) {
         Type *t = *(Type **)array_get(tc->all, i);
-        if (t && t->kind == TYPE_ARRAY && t->base == element && t->size == length)
+        if (t && !t->referent && t->kind == TYPE_ARRAY && t->base == element && t->size == length)
             return t;
     }
     return NULL;
 }
 
-static Type *find_func(TypeContext *tc, Type **params, size_t count, Type *ret) {
-    for (size_t i = 0; i < array_length(tc->all); i++) {
-        Type *t = *(Type **)array_get(tc->all, i);
-        if (!t || t->kind != TYPE_FUNC || t->param_count != count || t->ret != ret)
-            continue;
-        bool same = true;
-        for (size_t j = 0; j < count; j++) {
-            if (t->params[j] != params[j]) { same = false; break; }
-        }
-        if (same) return t;
-    }
-    return NULL;
-}
+
+
+
+
+
 
 Type *type_array(TypeContext *tc, Type *element, size_t length) {
     Type *existing = find_array(tc, element, length);
@@ -95,14 +87,67 @@ Type *type_enum(TypeContext *tc, const char *name, Type *underlying) {
     return t;
 }
 
+Type *type_reference(TypeContext *tc, Type *referent) {
+    for (size_t i = 0; i < array_length(tc->all); i++) {
+        Type *type = *(Type **)array_get(tc->all, i);
+        if (type->referent == referent) return type;
+    }
+    Type *type = type_new(tc, referent->kind, referent->name);
+    *type = *referent;
+    type->referent = referent;
+    if (type_is_storage_reference(type)) type->kind = TYPE_REFERENCE;
+    return type;
+}
+
+bool type_is_storage_reference(const Type *type) {
+    return type && type->referent && (type->referent->referent ||
+        !type_is_tagged(type->referent));
+}
+
+bool type_owns_value(const Type *type) {
+    return type_is_tagged(type) && !type->referent;
+}
+
+bool type_is_subtype(const Type *value, const Type *base) {
+    if (!value || !base) return false;
+    if (value->referent) value = value->referent;
+    if (base->referent) base = base->referent;
+    if (value->kind != TYPE_OBJ || base->kind != TYPE_OBJ) return value == base;
+    for (const Type *t = value; t; t = t->super_type)
+        if (t == base) return true;
+    return false;
+}
+
 Type *type_func(TypeContext *tc, Type **params, size_t count, Type *ret) {
-    Type *existing = find_func(tc, params, count, ret);
-    if (existing) return existing;
-    Type *t = type_new(tc, TYPE_FUNC, "func");
-    t->params = params;
-    t->param_count = count;
-    t->ret = ret;
-    return t;
+    return type_func_modes(tc, params, NULL, count, ret);
+}
+
+
+
+
+
+bool type_param_moves(const Type *type, size_t index) {
+    return type && index < type->param_count && type->param_moves && type->param_moves[index] && type_owns_value(type->params[index]);
+}
+
+Type *type_func_modes(TypeContext *tc, Type **params, const bool *moves, size_t count, Type *ret) {
+    for (size_t i = 0; i < array_length(tc->all); i++) {
+        Type *known = *(Type **)array_get(tc->all, i);
+        if (known->referent || known->kind != TYPE_FUNC || known->param_count != count || known->ret != ret) continue;
+        bool equal = true;
+        for (size_t j = 0; j < count; j++)
+            if (known->params[j] != params[j] || type_param_moves(known, j) != (moves && moves[j] && type_owns_value(params[j]))) equal = false;
+        if (equal) return known;
+    }
+    Type *type = type_new(tc, TYPE_FUNC, "func");
+    type->params = params;
+    type->param_count = count;
+    type->ret = ret;
+    if (count) {
+        type->param_moves = arena_alloc(tc->arena, count * sizeof(bool));
+        for (size_t i = 0; i < count; i++) type->param_moves[i] = moves && moves[i] && type_owns_value(params[i]);
+    }
+    return type;
 }
 
 Type *type_template(TypeContext *tc, const char *name, Array *params) {
@@ -116,7 +161,7 @@ Type *type_template(TypeContext *tc, const char *name, Array *params) {
 
 /* True when `inst` was made from `tmpl` with exactly these arguments. */
 static bool instance_matches(Type *inst, Type *tmpl, Array *args) {
-    if (!inst || inst->origin != tmpl || !inst->type_args) return false;
+    if (!inst || inst->referent || inst->origin != tmpl || !inst->type_args) return false;
     size_t n = array_length(args);
     if (array_length(inst->type_args) != n) return false;
     for (size_t i = 0; i < n; i++) {
@@ -175,8 +220,13 @@ void type_context_init(TypeContext *tc, Arena *arena) {
 /* ------------------------------------------------------------------ */
 
 void type_str(const Type *t, char *buf, size_t cap) {
+    if (t && t->referent) {
+        char inner[192]; type_str(t->referent, inner, sizeof inner);
+        snprintf(buf, cap, "ref<%s>", inner); return;
+    }
     if (!t) { snprintf(buf, cap, "?"); return; }
     switch (t->kind) {
+        case TYPE_REFERENCE: break; /* ref qualifiers are rendered separately */
         case TYPE_UNKNOWN: snprintf(buf, cap, "?"); break;
         case TYPE_VOID:    snprintf(buf, cap, "void"); break;
         case TYPE_NULL:    snprintf(buf, cap, "null"); break;
@@ -213,14 +263,16 @@ void type_str(const Type *t, char *buf, size_t cap) {
             for (size_t i = 0; i < t->param_count && used + 1 < sizeof(work); i++) {
                 char pb[64];
                 type_str(t->params[i], pb, sizeof(pb));
-                int n = snprintf(work + used, sizeof(work) - used, "%s%s",
-                                 i ? ", " : "", pb);
+                int n = snprintf(work + used, sizeof(work) - used, "%s%s%s",
+                                 i ? ", " : "", type_param_moves(t, i) ? "move " : "", pb);
                 if (n > 0) used += (size_t)n;
             }
             if (used + 1 < sizeof(work)) {
                 char rb[64];
                 type_str(t->ret, rb, sizeof(rb));
-                int n = snprintf(work + used, sizeof(work) - used, ") -> %s", rb);
+                char qualifier[64] = "";
+                int n = snprintf(work + used, sizeof(work) - used, ") -> %s%s",
+                                 qualifier, rb);
                 if (n > 0) used += (size_t)n;
             }
             if (used >= sizeof(work)) used = sizeof(work) - 1;
@@ -241,7 +293,7 @@ void type_str(const Type *t, char *buf, size_t cap) {
 /* ------------------------------------------------------------------ */
 
 size_t type_size(const Type *t) {
-    if (!t) return sizeof(void *);
+    if (!t || t->referent) return sizeof(void *);
     switch (t->kind) {
         case TYPE_VOID:    return 0;
         case TYPE_PACKED:  return t->size ? t->size : sizeof(void *);
@@ -251,13 +303,13 @@ size_t type_size(const Type *t) {
 }
 
 size_t type_align(const Type *t) {
-    if (!t) return sizeof(void *);
+    if (!t || t->referent) return sizeof(void *);
     switch (t->kind) {
         case TYPE_VOID:    return 1;
         case TYPE_ENUM:    return type_align(t->base);
         case TYPE_PACKED:
             /* An aggregate aligns like its element; a scalar like itself. */
-            return t->count > 0 ? type_align(t->base)
+            return t->packed_fields ? t->alignment : t->count > 0 ? type_align(t->base)
                                 : (t->size ? t->size : sizeof(void *));
         default:           return sizeof(void *);   /* tagged: a pointer */
     }
@@ -272,8 +324,33 @@ bool type_is_unsigned(const Type *t) {
     return t->name[0] == 'u';
 }
 
+bool symbol_has_scoped_ownership(const Symbol *sym) {
+    const Symbol *root = sym ? sym->ownership_root : NULL;
+    return root && !root->ownership_escapes &&
+           (!root->ownership_callee || root->ownership_callee->returns_owned) &&
+           (!root->ownership_array_source || symbol_owns_array_slots(root->ownership_array_source));
+}
+
+bool symbol_can_return_contents(const Symbol *sym) {
+    const Symbol *root = sym ? sym->ownership_root : NULL;
+    return root && !root->ownership_destructive_store && symbol_has_scoped_ownership(sym);
+}
+
+bool symbol_owns_array_slots(const Symbol *sym) {
+    const Symbol *root = sym ? sym->ownership_root : NULL;
+    if (!root || !root->owns_array_slots ||
+        (root->ownership_returned && !symbol_can_return_contents(sym)) ||
+        (root->ownership_callee && !root->ownership_callee->returns_owned_elements) ||
+        !symbol_has_scoped_ownership(sym)) return false;
+    for (size_t i = 0; i < array_length(root->ownership_slot_calls); i++) {
+        Symbol *callee = *(Symbol **)array_get(root->ownership_slot_calls, i);
+        if (!callee->returns_owned) return false;
+    }
+    return true;
+}
+
 bool type_is_tagged(const Type *t) {
-    if (!t) return false;
+    if (!t || (t->referent && (t->referent->referent || !type_is_tagged(t->referent)))) return false;
     switch (t->kind) {
         case TYPE_OBJ:
         case TYPE_STRING:
@@ -335,4 +412,44 @@ Symbol *scope_lookup(Scope *scope, const char *name) {
         if (sym) return sym;
     }
     return NULL;
+}
+
+Type *type_packed_element(const Type *type, size_t index) {
+    if (!type || index >= type->count) return NULL;
+    return type->packed_fields
+        ? (*(Symbol **)array_get(type->packed_fields, index))->type : type->base;
+}
+size_t type_packed_offset(const Type *type, size_t index) {
+    if (!type || index >= type->count) return 0;
+    return type->packed_fields
+        ? (size_t)(*(Symbol **)array_get(type->packed_fields, index))->slot
+        : index * type_size(type->base);
+}
+size_t type_packed_member_offset(const Type *type, const Symbol *member) {
+    if (!member) return 0;
+    return type->packed_fields ? (size_t)member->slot
+                              : (size_t)member->slot * type_size(type->base);
+}
+
+bool type_packed_has_padding(const Type *type) {
+    if (!type || type->kind != TYPE_PACKED || !type->count) return false;
+    if (!type->packed_fields) return type_packed_has_padding(type->base);
+    size_t end = 0;
+    for (size_t i = 0; i < type->count; i++) {
+        Type *field = type_packed_element(type, i);
+        size_t offset = type_packed_offset(type, i);
+        if (offset != end || type_packed_has_padding(field)) return true;
+        end = offset + type_size(field);
+    }
+    return end != type_size(type);
+}
+
+/* Privacy follows the nominal definition, shared by generic instantiations. */
+bool symbol_accessible(const Symbol *sym, const Type *owner) {
+    if (!sym || !sym->is_private) return true;
+    const Type *decl = sym->declaring_type;
+    if (!owner || !decl) return false;
+    if (owner->origin) owner = owner->origin;
+    if (decl->origin) decl = decl->origin;
+    return owner == decl;
 }

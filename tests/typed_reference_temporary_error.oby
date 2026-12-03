@@ -1,0 +1,12 @@
+PairValue := struct { int value }
+make := () -> int { return 42 }
+make_pair := () -> PairValue { return [1] }
+literal := ref<int>(42)
+expression := ref<int>(1 + 2)
+returned := ref<int>(make())
+field := ref<int>(make_pair().value)
+int number = 0
+nested := ref<ref<int>>(ref<int>(number))
+type HeapValue = { int n = 1 }
+make_object := () -> HeapValue { return {} }
+object_pointer := ref<HeapValue>(make_object())

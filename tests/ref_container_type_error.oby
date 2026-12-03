@@ -1,0 +1,5 @@
+Node := type { number := 0 }
+run := () {
+    Node[] owned = []
+    ref<Node>[] references = owned
+}

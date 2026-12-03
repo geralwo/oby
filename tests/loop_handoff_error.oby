@@ -1,0 +1,10 @@
+Node := type { value := 0 }
+consume := (move Node node) {}
+run := () {
+    Node node = {}
+    for (i := 0; i < 2; i += 1) {
+        consume(node)
+        continue
+    }
+}
+run()

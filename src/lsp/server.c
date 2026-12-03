@@ -1,3 +1,5 @@
+#include "native/native.h"
+#include "native/project.h"
 #include <ctype.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -27,6 +29,7 @@ typedef struct LspDocument {
     long long version;
     char *source;         /* borrowed from `fe`: the buffer its tokens point into */
     size_t source_len;
+    NativeProject *project;
     Frontend fe;          /* the checked program; its diag captures diagnostics */
     Array *published;     /* char* URIs this document last published for */
     Array *deps;          /* char* paths this document's last check read (`use`) */
@@ -41,6 +44,7 @@ typedef struct {
     bool shutdown_received;
     bool hierarchical_symbols;   /* the client's documentSymbol shape */
     const char *encoding;   /* the negotiated position encoding, §4.1 */
+    const char *project_override;
     LspDocument *docs;
 } LspServer;
 
@@ -189,6 +193,7 @@ static LspDocument *doc_find(LspServer *s, const char *uri) {
 
 static void doc_free(LspDocument *doc) {
     frontend_free(&doc->fe);   /* frees the source buffer too */
+    native_project_free(doc->project);
     free(doc->uri);
     free(doc->path);
     if (doc->published) {
@@ -293,6 +298,10 @@ static void doc_check(LspServer *s, LspDocument *doc, const char *text) {
        release: copy before it does. */
     char *copy = copy_string(text);
     frontend_free(&doc->fe);
+    native_project_free(doc->project);
+    char project_error[2048];
+    doc->project = native_project_read(doc_label(doc), s->project_override, project_error, sizeof project_error);
+    doc->fe.natives = doc->project ? native_project_catalog(doc->project) : native_catalog();
     diag_set_capture(&doc->fe.diag, true);
     doc->fe.read_source = doc_source_for;
     doc->fe.read_ctx = s;
@@ -301,7 +310,11 @@ static void doc_check(LspServer *s, LspDocument *doc, const char *text) {
         doc->source_len = 0;
         return;
     }
-    frontend_run(&doc->fe, doc_label(doc), copy);
+    if (doc->project) frontend_run(&doc->fe, doc_label(doc), copy);
+    else {
+        frontend_parse(&doc->fe, doc_label(doc), copy);
+        diag_error(&doc->fe.diag, (Token){0}, "native project: %s", project_error);
+    }
     doc->source = doc->fe.source;
     doc->source_len = doc->source ? strlen(doc->source) : 0;
 }
@@ -703,7 +716,7 @@ static void handle_initialize(LspServer *s, const char *id, size_t id_len,
                  "\"documentSymbolProvider\":true,"
                  "\"semanticTokensProvider\":{\"legend\":{"
                  "\"tokenTypes\":[\"type\",\"parameter\",\"variable\",\"property\","
-                 "\"function\",\"method\",\"enumMember\"],"
+                 "\"function\",\"method\",\"enumMember\",\"regexp\",\"operator\"],"
                  "\"tokenModifiers\":[\"declaration\",\"static\",\"readonly\","
                  "\"defaultLibrary\"]},"
                  "\"full\":true},"
@@ -744,6 +757,83 @@ static LspTarget target_at(LspDocument *doc, size_t offset) {
     return target;
 }
 
+/* The parameters a function was declared with, when its declaration is at
+   hand: `sym->decl` holds the declaring statement (`f = (...) -> ...`, a typed
+   bind, a table member) or, for a generic template, the literal itself. NULL
+   when there is nothing to read — an intrinsic, a function-typed value whose
+   declaration does not spell parameters. */
+static Array *decl_params(Symbol *sym) {
+    ASTNode *decl = sym ? sym->decl : NULL;
+    if (!decl) return NULL;
+    switch (decl->kind) {
+        case AST_ASSIGN:        decl = decl->as.assign.value; break;
+        case AST_BIND:          decl = decl->as.bind.value; break;
+        case AST_MEMBER_ASSIGN: decl = decl->as.member_assign.value; break;
+        default: break;
+    }
+    if (!decl) return NULL;
+    if (decl->kind == AST_FUNC_LITERAL) return decl->as.func.params;
+    if (decl->kind == AST_EXTERN_DEF) return decl->as.extern_def.params;
+    return NULL;
+}
+
+/* Bounded append; a signature too long for the buffer is simply cut. */
+static void hover_append(char *buf, size_t cap, size_t *pos, const char *text) {
+    if (*pos >= cap) return;
+    int n = snprintf(buf + *pos, cap - *pos, "%s", text);
+    if (n > 0) *pos += (size_t)n;
+    if (*pos > cap) *pos = cap;
+}
+
+/* What the hover shows: a function as it was declared — parameter names
+   included, `(int a) -> int` — and the resolved type for everything else. */
+static void hover_text(Symbol *sym, Type *type, char *buf, size_t cap) {
+    Array *params = type->kind == TYPE_FUNC ? decl_params(sym) : NULL;
+    if (!params) {
+        type_str(type, buf, cap);
+        return;
+    }
+    size_t pos = 0;
+    if (cap > 0) buf[0] = '\0';
+    hover_append(buf, cap, &pos, "(");
+    bool first = true;
+    for (size_t i = 0; i < array_length(params); i++) {
+        ASTNode *param = *(ASTNode **)array_get(params, i);
+        /* The written type node, else the resolved one at the same index: a
+           receiver sema added has a name but no written type. */
+        ASTNode *written = param->as.param.type;
+        Type *pt = written && written->type && written->type->kind != TYPE_UNKNOWN
+                       ? written->type
+                       : (i < type->param_count ? type->params[i] : NULL);
+        /* A receiver — the parameter sema adds to a method, or one written as
+           the bare type name (`(Vec b)` leaves it implicit) — is not passed
+           by the callers, so the signature leaves it out. */
+        if (sym && sym->is_method && i == 0) continue;
+        if (!first) hover_append(buf, cap, &pos, ", ");
+        first = false;
+        char spelled[128];
+        if (pt) {
+            type_str(pt, spelled, sizeof spelled);
+            hover_append(buf, cap, &pos, spelled);
+        } else {
+            hover_append(buf, cap, &pos, "?");
+        }
+        if (param->as.param.name) {
+            hover_append(buf, cap, &pos, " ");
+            hover_append(buf, cap, &pos, param->as.param.name);
+        }
+    }
+    hover_append(buf, cap, &pos, ") -> ");
+
+    char ret[128];
+    if (type->ret) {
+        type_str(type->ret, ret, sizeof ret);
+        hover_append(buf, cap, &pos, ret);
+    } else {
+        hover_append(buf, cap, &pos, "?");
+    }
+}
+
 static void handle_hover(LspServer *s, const char *id, size_t id_len,
                          JValue *params) {
     LspDocument *doc = NULL;
@@ -760,8 +850,8 @@ static void handle_hover(LspServer *s, const char *id, size_t id_len,
         return;
     }
 
-    char name[256];
-    type_str(type, name, sizeof name);
+    char name[2048];
+    hover_text(target.sym, type, name, sizeof name);
 
     JsonBuf b;
     json_buf_init(&b);
@@ -869,7 +959,7 @@ static int item_cmp(const void *a, const void *b) {
 
 /* Add one candidate, keeping the first sighting of a name. */
 static void item_add(Array *items, const char *name, int kind) {
-    if (!name || !name[0]) return;
+    if (!name || !name[0] || name[0] == '@') return;
     for (size_t i = 0; i < array_length(items); i++) {
         LspItem *item = (LspItem *)array_get(items, i);
         if (strcmp(item->name, name) == 0) return;
@@ -879,14 +969,9 @@ static void item_add(Array *items, const char *name, int kind) {
 }
 
 static int value_item_kind(const Symbol *sym) {
+    if (sym->kind == SYM_MEMBER)
+        return sym->is_method ? ITEM_METHOD : ITEM_FIELD;
     return (sym->type && sym->type->kind == TYPE_FUNC) ? ITEM_FUNCTION : ITEM_VARIABLE;
-}
-
-/* A static member that names the receiver: `find = (String s, ...)` is called
-   as `s.find(...)`. */
-static bool receiver_static(const Symbol *sym, const Type *type) {
-    return sym->is_static && sym->type && sym->type->kind == TYPE_FUNC &&
-           sym->type->param_count >= 1 && sym->type->params[0] == type;
 }
 
 /* A bare name's symbol: locals and parameters shadow the globals. */
@@ -898,7 +983,7 @@ static Symbol *resolve_name(Scope *global, const char *source, size_t source_len
         lsp_visible_bindings(program, source, source_len, offset, locals);
         for (size_t i = 0; i < array_length(locals); i++) {
             Symbol *sym = *(Symbol **)array_get(locals, i);
-            if (sym && sym->name && strcmp(sym->name, name) == 0) found = sym;
+            if (sym && sym->name && strcmp(sym->name, name) == 0) { found = sym; break; }
         }
         array_free(locals);
     }
@@ -932,6 +1017,7 @@ static bool completion_program(LspServer *s, LspDocument *doc, size_t offset,
         memcpy(patched + offset + 1, doc->source + offset, len - offset + 1);
 
         frontend_init(repaired);
+        repaired->natives = doc->fe.natives;
         diag_set_capture(&repaired->diag, true);
         repaired->read_source = doc_source_for;
         repaired->read_ctx = s;
@@ -975,6 +1061,11 @@ static void handle_completion(LspServer *s, const char *id, size_t id_len,
 
     LspCompletion c = lsp_completion_at(doc->source, doc->source_len, offset);
     Array *items = array_new(sizeof(LspItem));
+    Type *access_owner = NULL;
+    if (c.receiver_end > 0) {
+        LspTarget context = lsp_target_at(program, source, source_len, c.receiver_end - 1);
+        if (context.node) access_owner = context.node->sema.access_owner;
+    }
     bool resolved = true;
 
     if (c.kind == LSP_COMPLETE_MEMBER) {
@@ -982,7 +1073,9 @@ static void handle_completion(LspServer *s, const char *id, size_t id_len,
            text is too broken even for the repaired pass — a bare name
            resolved like any use. */
         Type *type = NULL;
-        if (c.receiver_end > 0) {
+        if (c.receiver_len && strcmp(c.receiver, "super") == 0 && access_owner)
+            type = access_owner->super_type;
+        if (!type && c.receiver_end > 0) {
             LspTarget t = lsp_target_at(program, source, source_len, c.receiver_end - 1);
             type = t.type ? t.type : (t.sym ? t.sym->type : NULL);
         }
@@ -1002,51 +1095,48 @@ static void handle_completion(LspServer *s, const char *id, size_t id_len,
         } else if (type->members) {
             for (size_t i = 0; i < array_length(type->members->symbols); i++) {
                 Symbol *m = *(Symbol **)array_get(type->members->symbols, i);
-                if (!m || !m->name) continue;
+                if (!m || !m->name || !symbol_accessible(m, access_owner)) continue;
                 bool func = m->type && m->type->kind == TYPE_FUNC;
                 if (!m->is_static)
                     item_add(items, m->name, func ? ITEM_METHOD : ITEM_FIELD);
-                else if (receiver_static(m, type))
-                    item_add(items, m->name, ITEM_FUNCTION);
+
             }
         }
     } else if (c.kind == LSP_COMPLETE_STATIC) {
-        Symbol *sym = c.receiver_len
-                          ? resolve_name(global, source, source_len, offset,
-                                         c.receiver, program)
-                          : NULL;
+        /* The receiver's symbol: the AST node ending before the `::`, which
+           resolves a path through its segments (`Input::Key`), or — when the
+           text is too broken even for the repaired pass — a bare name resolved
+           like any use. */
+        Symbol *sym = NULL;
+        if (c.receiver_end > 0) {
+            LspTarget t = lsp_target_at(program, source, source_len, c.receiver_end - 1);
+            sym = t.sym;
+        }
+        if (!sym && c.receiver_len)
+            sym = resolve_name(global, source, source_len, offset, c.receiver, program);
         if (!sym || sym->kind != SYM_TYPE || !sym->type || !sym->type->members) {
             resolved = false;
         } else {
             for (size_t i = 0; i < array_length(sym->type->members->symbols); i++) {
                 Symbol *m = *(Symbol **)array_get(sym->type->members->symbols, i);
-                if (!m || !m->name || !m->is_static) continue;
+                if (!m || !m->name || !m->is_static || !symbol_accessible(m, access_owner)) continue;
                 int kind = m->is_enum_item
                                ? ITEM_ENUM_MEMBER
-                               : (m->type && m->type->kind == TYPE_FUNC ? ITEM_FUNCTION
-                                                                        : ITEM_CONSTANT);
+                               : (m->kind == SYM_TYPE
+                                      ? ITEM_CLASS
+                                      : (m->type && m->type->kind == TYPE_FUNC ? ITEM_FUNCTION
+                                                                               : ITEM_CONSTANT));
                 item_add(items, m->name, kind);
             }
         }
     } else {
         static const char *const keywords[] = {
             "break", "case", "continue", "default", "else", "enum", "extern",
-            "for", "if", "local", "null", "packed", "return", "switch", "type",
+            "for", "if", "self", "super", "extends", "override", "null", "private", "struct", "ref", "return", "switch", "type",
             "use", "while"
         };
         for (size_t i = 0; i < sizeof keywords / sizeof keywords[0]; i++)
             item_add(items, keywords[i], ITEM_KEYWORD);
-
-        if (global) {
-            for (size_t i = 0; i < array_length(global->symbols); i++) {
-                Symbol *sym = *(Symbol **)array_get(global->symbols, i);
-                if (!sym || !sym->name) continue;
-                if (sym->kind == SYM_TYPE) item_add(items, sym->name, ITEM_CLASS);
-                else if (sym->kind == SYM_FUNC) item_add(items, sym->name, ITEM_FUNCTION);
-                else if (sym->kind == SYM_VALUE)
-                    item_add(items, sym->name, value_item_kind(sym));
-            }
-        }
 
         Array *locals = array_new(sizeof(Symbol *));
         if (locals) {
@@ -1058,11 +1148,21 @@ static void handle_completion(LspServer *s, const char *id, size_t id_len,
             }
             array_free(locals);
         }
+
+        if (global) {
+            for (size_t i = 0; i < array_length(global->symbols); i++) {
+                Symbol *sym = *(Symbol **)array_get(global->symbols, i);
+                if (!sym || !sym->name) continue;
+                if (sym->kind == SYM_TYPE) item_add(items, sym->name, ITEM_CLASS);
+                else if (sym->kind == SYM_FUNC) item_add(items, sym->name, ITEM_FUNCTION);
+                else if (sym->kind == SYM_VALUE)
+                    item_add(items, sym->name, value_item_kind(sym));
+            }
+        }
     }
 
-    if (must_free) frontend_free(&repaired);
-
     if (!resolved) {
+        if (must_free) frontend_free(&repaired);
         array_free(items);
         send_result(s, id, id_len, "null");
         return;
@@ -1089,6 +1189,7 @@ static void handle_completion(LspServer *s, const char *id, size_t id_len,
     if (!b.oom) send_result(s, id, id_len, b.data);
     json_buf_free(&b);
     array_free(items);
+    if (must_free) frontend_free(&repaired);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1248,6 +1349,16 @@ static void emit_children(JsonBuf *b, LspServer *s, LspDocument *doc, ASTNode *s
         return;
     }
 
+    if (stmt->kind == AST_PACKED_DEF && stmt->as.packed_def.fields) {
+        Array *fields = stmt->as.packed_def.fields;
+        for (size_t i = 0; i < array_length(fields); i++) {
+            ASTNode *field = *(ASTNode **)array_get(fields, i);
+            emit_symbol(b, s, doc, field->as.param.name, SYMBOL_FIELD,
+                        field->token, container, NULL, *first);
+            *first = false;
+        }
+    }
+
     ASTNode *body = stmt->kind == AST_TYPE_DEF       ? stmt->as.type_def.body
                     : stmt->kind == AST_PACKED_DEF   ? stmt->as.packed_def.body
                                                      : NULL;
@@ -1314,7 +1425,9 @@ enum {
     SEM_PROPERTY,
     SEM_FUNCTION,
     SEM_METHOD,
-    SEM_ENUM_MEMBER
+    SEM_ENUM_MEMBER,
+    SEM_REGEXP,
+    SEM_OPERATOR
 };
 
 #define SEM_MOD_DECLARATION (1u << 0)
@@ -1395,6 +1508,16 @@ static void sem_add(SemPass *pass, Token tok, int type, unsigned mods) {
 static void sem_visit(ASTNode *node, void *raw) {
     SemPass *pass = (SemPass *)raw;
     if (!node) return;
+    if (node->kind == AST_CALL && node->token.kind == TOKEN_REGEX) {
+        sem_add(pass, node->token, SEM_REGEXP, 0);
+        return;
+    }
+    if (node->kind == AST_CALL && node->token.kind == TOKEN_REGEX_MATCH) {
+        sem_add(pass, node->token, SEM_OPERATOR, 0);
+        for (size_t i = 0; i < array_length(node->as.call.args); i++)
+            sem_visit(*(ASTNode **)array_get(node->as.call.args, i), raw);
+        return;
+    }
 
     switch (node->kind) {
         case AST_BIND: {
@@ -1410,12 +1533,14 @@ static void sem_visit(ASTNode *node, void *raw) {
             /* A named parameter's token is the name; a receiver-type
                parameter has none, and its type reads as a reference. */
             if (node->as.param.name)
-                sem_add(pass, node->token, SEM_PARAMETER, SEM_MOD_DECLARATION);
+                sem_add(pass, node->token, node->sym && node->sym->kind == SYM_MEMBER
+                    ? SEM_PROPERTY : SEM_PARAMETER, SEM_MOD_DECLARATION);
             break;
 
         case AST_TYPE_DEF:
         case AST_PACKED_DEF:
         case AST_ENUM_DEF:
+        case AST_EXTERN_BLOCK:
             /* The defined type's own name: sema kept the declaration token, and
                `sem_add` refuses tokens from other buffers, so this one is the
                declaration and nothing else. */
@@ -1623,6 +1748,13 @@ static bool handle_message(LspServer *s, JValue *msg) {
         doc_change(s, jmem(msg, "params"));
     } else if (strcmp(method, "textDocument/didClose") == 0) {
         doc_close(s, jmem(msg, "params"));
+    } else if (strcmp(method, "workspace/didChangeWatchedFiles") == 0) {
+        /* Manifest changes may add/remove packages, or repair invalid metadata.
+           Re-read metadata for every open document; never load native code. */
+        for (LspDocument *doc = s->docs; doc; doc = doc->next) {
+            doc_check(s, doc, doc->source ? doc->source : "");
+            report_diagnostics(s, doc, false);
+        }
     } else if (strcmp(method, "textDocument/hover") == 0) {
         if (is_request) handle_hover(s, id, id_len, jmem(msg, "params"));
     } else if (strcmp(method, "textDocument/definition") == 0) {
@@ -1648,12 +1780,13 @@ static bool handle_message(LspServer *s, JValue *msg) {
 /* The loop                                                           */
 /* ------------------------------------------------------------------ */
 
-int lsp_server_run(FILE *in, FILE *out) {
+int lsp_server_run_project(FILE *in, FILE *out, const char *project) {
     LspServer srv;
     memset(&srv, 0, sizeof srv);
     srv.in = in;
     srv.out = out;
     srv.encoding = "utf-16";
+    srv.project_override = project;
 
     bool quit = false;
     while (!quit) {
@@ -1684,3 +1817,5 @@ int lsp_server_run(FILE *in, FILE *out) {
     }
     return srv.shutdown_received ? 0 : 1;
 }
+
+int lsp_server_run(FILE *in, FILE *out) { return lsp_server_run_project(in, out, NULL); }

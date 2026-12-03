@@ -1,0 +1,94 @@
+// The parser is entirely Oby: strict syntax, Unicode, range and ownership edges.
+check_bad := (String text) {
+    value := Json::parse(text)
+    assert(value == null, "accepted malformed JSON")
+    assert(Json::last_error() != "", "missing parse error")
+}
+
+run := () {
+    assert(Json::parse("null").kind == Json::Kind::NULL, "JSON parser assertion 9")
+    assert(Json::parse("false").as_bool() == 0, "JSON parser assertion 10")
+    assert(Json::parse(" \t\r\n [true,false,null] \n").length() == 3, "JSON parser assertion 11")
+    assert(Json::parse("-9223372036854775808").as_int() == int64(-9223372036854775807) - 1, "JSON parser assertion 12")
+    assert(Json::parse("9223372036854775807").as_int() == int64(9223372036854775807), "JSON parser assertion 13")
+    assert(Json::parse("9007199254740993").as_int() == int64(9007199254740993), "JSON parser assertion 14")
+    double precise = 1.2345678901234567
+    double tiny = 1e-300
+    double huge = 1e300
+    assert(Json::parse("1.2345678901234567").as_float() == precise, "JSON parser assertion 18")
+    assert(Json::parse("1e-300").as_float() == tiny, "JSON parser assertion 19")
+    assert(Json::parse("1e300").as_float() == huge, "JSON parser assertion 20")
+    assert(Json::parse("1e-9999").as_float() == 0.0, "JSON parser assertion 21")
+    assert(Json::parse("-0.0").kind == Json::Kind::FLOAT, "JSON parser assertion 22")
+    assert(Json::parse("12345678901234567890123456789012345678901234567890123456789012345678901234567890e-80").as_float() > 0.1, "JSON parser assertion 23")
+    assert("1.2345678901234567".to_double() == precise, "JSON parser assertion 24")
+    assert("invalid".to_double() == 0.0, "JSON parser assertion 25")
+    assert("1.0\x00junk".to_double() == 0.0, "JSON parser assertion 26")
+
+    escaped := Json::parse("\"\\\"\\\\\\/\\b\\f\\n\\r\\t\\u0000\\u0041\\u00e9\\u20ac\\uD83D\\uDE00\"")
+    assert(escaped.as_string() == "\"\\/\x08\x0c\n\r\t\x00A\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80", "JSON parser assertion 29")
+    roundtrip := Json::parse(escaped.to_string())
+    assert(roundtrip.as_string() == escaped.as_string(), "JSON parser assertion 31")
+    assert(Json::parse("\"\xc3\xa9\xf0\x9f\x98\x80\"").as_string() == "\xc3\xa9\xf0\x9f\x98\x80", "JSON parser assertion 32")
+    assert(Json::parse("{\"key\":1,\"key\":2}").get("key").as_int() == 2, "JSON parser assertion 33")
+    assert(Json::parse("{\"\":{\"a\":[{},[],1]}}").get("").get("a").length() == 3, "JSON parser assertion 34")
+
+    String[] bad = ["", " ", "[", "{", "[1,]", "{\"a\":1,}", "{a:1}", "{\"a\" 1}",
+        "[1 2]", "{} []", "true false", "True", "nul", "undefined", "NaN", "Infinity", 
+        "+1", ".1", "01", "-01", "-", "1.", "1e", "1e+", "1e-", "0x12", "1_2",
+        "9223372036854775808", "-9223372036854775809", "1e9999",
+        "\"unterminated", "\"\\x41\"", "\"\\u12\"", "\"\\uXXXX\"", "\"\\uD800\"",
+        "\"\\uDC00\"", "\"\\uD800\\u0041\"", "\"\\uD800\\uD800\"", "\"\n\"",
+        "\"\x00\"", "\"\x80\"", "\"\xc0\xaf\"", "\"\xe0\x80\xaf\"", "\"\xed\xa0\x80\"",
+        "\"\xf4\x90\x80\x80\"", "\"\xf5\x80\x80\x80\"", "\"\xe2\x82\"", "[]\x00",
+        "/* comment */[]", "[1,// comment\n2]", "\xef\xbb\xbf[]"]
+    for (i := 0; i < bad.length; i += 1) { check_bad(bad[i]) }
+    check_bad(null)
+    check_bad("{\n  \"a\": [1,]\n}")
+    assert(Json::last_error() == "invalid value at byte 12 (line 2, column 11)", "JSON parser assertion 48")
+    saved := Json::last_error()
+    assert(Json::parse("[]") != null, "JSON parser assertion 50")
+    assert(Json::last_error() == "", "JSON parser assertion 51")
+    assert(saved != "", "JSON parser assertion 52")
+
+    // A thousand nested containers use an explicit reference stack, not VM recursion.
+    nested := StringBuilder()
+    for (i := 0; i < 1000; i += 1) { nested.append("[") }
+    nested.append("0")
+    for (i := 0; i < 1000; i += 1) { nested.append("]") }
+    deep := Json::parse(nested.to_string())
+    assert(deep.to_string() == nested.to_string())
+    assert(deep != null, "JSON parser assertion 60")
+    ref<Json> cursor = deep
+    for (i := 0; i < 1000; i += 1) { cursor = cursor.at(0) }
+    assert(cursor.as_int() == 0, "JSON parser assertion 63")
+    nested.clear()
+    for (i := 0; i < 1001; i += 1) { nested.append("[") }
+    for (i := 0; i < 1001; i += 1) { nested.append("]") }
+    check_bad(nested.to_string())
+    assert(Json::last_error().find("nests too deeply") >= 0, "JSON parser assertion 68")
+
+    Json[] slots = [Json::parse("{\"owned\":[\"value\"]}")]
+    slots[0] = null
+    assert(slots[0] == null)
+
+    nullable := Json::Array()
+    nullable.push(null)
+    assert(nullable.to_string() == "[null]")
+
+    changing := Json::of_string("original ${1}")
+    changing.push(Json::of_int(1))
+    changing.set("key", "object ${2}")
+    assert(changing.to_string() == "{\"key\":\"object 2\"}")
+    changing.push(Json::of_int(3))
+    assert(changing.to_string() == "[3]")
+
+    // Repeated failures destroy the partially built tree and all parsed keys/strings.
+    for (i := 0; i < 100; i += 1) {
+        check_bad("{\"root\":[{\"text\":\"owned\\u20ac\"},[1,2,3],}")
+        doc := Json::parse("{\"key\":[1,{\"hello\":\"world\"}]}")
+        assert(Json::parse(doc.to_pretty()).get("key").length() == 2, "JSON parser assertion 74")
+    }
+}
+run()
+print("json parser ok\n")

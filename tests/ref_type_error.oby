@@ -1,0 +1,1 @@
+type BadArity = ref<String, String>

@@ -1,0 +1,613 @@
+// Byte-oriented Thompson compiler and ordered Pike VM. All offsets are bytes.
+// Node kinds: empty, class, concat, alternate, capture, repeat, assertion.
+_RegexNode := struct int[10] {
+    kind := _RegexNode[0]; a := _RegexNode[1]; b := _RegexNode[2]
+    min := _RegexNode[3]; max := _RegexNode[4]; lazy := _RegexNode[5]
+    group := _RegexNode[6]; cost := _RegexNode[7]; pos := _RegexNode[8]
+    nullable := _RegexNode[9]
+}
+// Instructions: jump, class, split, save, assertion, accept.
+_RegexInst := struct int[4] {
+    op := _RegexInst[0]; x := _RegexInst[1]; y := _RegexInst[2]; value := _RegexInst[3]
+}
+_RegexTask := struct int[5] {
+    node := _RegexTask[0]; entry := _RegexTask[1]; next := _RegexTask[2]
+    exit := _RegexTask[3]; child := _RegexTask[4]
+}
+
+_RegexParser := type {
+    ::new := () -> _RegexParser { return {} }
+    ref<String> text = null
+    pos := 0
+    depth := 0
+    groups := 0
+    flags := 0
+    error := ""
+    _RegexNode[] nodes = []
+    byte[] classes = []
+
+    fail := (String message) {
+        if self.error == "" { self.error = "${message} at byte ${self.pos}" }
+    }
+    peek := () -> int {
+        if self.pos >= self.text.length { return -1 }
+        return int(self.text[self.pos])
+    }
+    eat := (int c) -> int {
+        if self.peek() != c { return 0 }
+        self.pos += 1
+        return 1
+    }
+    node := (int kind, int a = -1, int b = -1, int cost = 1) -> int {
+        if cost > 65530 or self.nodes.length >= 65530 {
+            self.fail("regex program exceeds 65536 instructions")
+            return 0
+        }
+        n := _RegexNode()
+        n.kind = kind; n.a = a; n.b = b; n.cost = cost; n.pos = self.pos
+        if kind == 0 or kind == 6 { n.nullable = 1 }
+        else if kind == 2 { n.nullable = self.nodes[a].nullable and self.nodes[b].nullable }
+        else if kind == 3 { n.nullable = self.nodes[a].nullable or self.nodes[b].nullable }
+        else if kind == 4 { n.nullable = self.nodes[a].nullable }
+        self.nodes.push(n)
+        return self.nodes.length - 1
+    }
+    set_bit := (byte[] bits, int c) {
+        bits[c >> 3] = byte(int(bits[c >> 3]) | (1 << (c & 7)))
+    }
+    has_bit := (byte[] bits, int c) -> int {
+        return (int(bits[c >> 3]) & (1 << (c & 7))) != 0
+    }
+    // A set is expanded over all 256 bytes once, at compile time.
+    fold := (byte[] bits) {
+        if (self.flags & 1) == 0 { return }
+        for (c := 65; c <= 90; c += 1) {
+            if self.has_bit(bits, c) or self.has_bit(bits, c + 32) {
+                self.set_bit(bits, c); self.set_bit(bits, c + 32)
+            }
+        }
+    }
+    invert := (byte[] bits) {
+        for (i := 0; i < 32; i += 1) { bits[i] = byte(255 ^ int(bits[i])) }
+    }
+    // Escape value >= 256 denotes a shorthand set or an assertion.
+    escape := (int in_class) -> int {
+        c := self.peek()
+        if c < 0 { self.fail("unfinished escape"); return 0 }
+        self.pos += 1
+        if c == 'n' { return 10 }
+        if c == 'r' { return 13 }
+        if c == 't' { return 9 }
+        if c == '0' { return 0 }
+        if c == 'x' {
+            value := 0
+            for (i := 0; i < 2; i += 1) {
+                h := self.peek()
+                digit := -1
+                if h >= '0' and h <= '9' { digit = h - '0' }
+                else if h >= 'a' and h <= 'f' { digit = h - 'a' + 10 }
+                else if h >= 'A' and h <= 'F' { digit = h - 'A' + 10 }
+                if digit < 0 { self.fail("expected two hex digits after \\x"); return 0 }
+                self.pos += 1; value = value * 16 + digit
+            }
+            return value
+        }
+        if c == 'd' { return 256 }
+        if c == 'D' { return 257 }
+        if c == 'w' { return 258 }
+        if c == 'W' { return 259 }
+        if c == 's' { return 260 }
+        if c == 'S' { return 261 }
+        if c == 'b' {
+            if in_class { return 8 }
+            return 262
+        }
+        if in_class == 0 {
+            if c == 'B' { return 263 }
+            if c == 'A' { return 264 }
+            if c == 'z' { return 265 }
+        }
+        if byte(c).is_alnum() {
+            self.fail("unsupported regex escape"); return 0
+        }
+        return c
+    }
+    add_value := (byte[] bits, int value) {
+        if value < 256 { self.set_bit(bits, value); return }
+        for (c := 0; c < 256; c += 1) {
+            hit := 0
+            if value == 256 or value == 257 { hit = byte(c).is_digit() }
+            else if value == 258 or value == 259 { hit = byte(c).is_alnum() or c == '_' }
+            else if value == 260 or value == 261 { hit = byte(c).is_space() }
+            if (value & 1) != 0 { hit = not hit }
+            if hit { self.set_bit(bits, c) }
+        }
+    }
+    class_value := () -> int {
+        c := self.peek()
+        if c < 0 { self.fail("unterminated character class"); return 0 }
+        self.pos += 1
+        if c == '\\' { return self.escape(1) }
+        return c
+    }
+    class_node := (move byte[] bits) -> int {
+        index := self.classes.length
+        for (i := 0; i < 32; i += 1) { self.classes.push(bits[i]) }
+        return self.node(1, index)
+    }
+    character_class := () -> int {
+        bits := [byte(0); 32]
+        negative := self.eat('^')
+        count := 0
+        while self.peek() >= 0 and self.peek() != ']' and self.error == "" {
+            lo := self.class_value()
+            if self.peek() == '-' and self.pos + 1 < self.text.length and self.text[self.pos + 1] != ']' {
+                self.pos += 1
+                hi := self.class_value()
+                if lo >= 256 or hi >= 256 or lo > hi {
+                    self.fail("invalid character class range"); break
+                }
+                for (c := lo; c <= hi; c += 1) { self.set_bit(bits, c) }
+            } else { self.add_value(bits, lo) }
+            count += 1
+        }
+        if self.eat(']') == 0 { self.fail("unterminated character class") }
+        if count == 0 { self.fail("empty character class") }
+        self.fold(bits)
+        if negative { self.invert(bits) }
+        return self.class_node(bits)
+    }
+    atom := () -> int {
+        c := self.peek()
+        self.pos += 1
+        if c == '[' { return self.character_class() }
+        if c == '^' { return self.node(6, 0) }
+        if c == '$' { return self.node(6, 1) }
+        if c == '*' or c == '+' or c == '?' or c == '{' or c == '}' {
+            self.fail("unexpected repetition operator"); return 0
+        }
+        if c == '\\' {
+            c = self.escape(0)
+            if c >= 262 { return self.node(6, c - 260) }
+        } else if c == '.' {
+            bits := [byte(255); 32]
+            if (self.flags & 4) == 0 { bits[1] = byte(255 ^ (1 << 2)) }
+            return self.class_node(bits)
+        }
+        bits := [byte(0); 32]
+        self.add_value(bits, c)
+        self.fold(bits)
+        return self.class_node(bits)
+    }
+    number := () -> int {
+        n := 0
+        if self.peek() < '0' or self.peek() > '9' { self.fail("expected repetition count"); return 0 }
+        while self.peek() >= '0' and self.peek() <= '9' {
+            n = n * 10 + self.peek() - '0'
+            self.pos += 1
+            if n > 65536 { self.fail("repetition count exceeds program limit"); return 0 }
+        }
+        return n
+    }
+    repeated := () -> int {
+        child := self.atom()
+        return self.quantified(child)
+    }
+    quantified := (int child) -> int {
+        if self.error != "" { return child }
+        c := self.peek()
+        if c != '*' and c != '+' and c != '?' and c != '{' { return child }
+        self.pos += 1
+        lo := 0; hi := -1
+        if c == '+' { lo = 1 }
+        if c == '?' { hi = 1 }
+        if c == '{' {
+            lo = self.number(); hi = lo
+            if self.eat(',') {
+                hi = -1
+                if self.peek() != '}' { hi = self.number() }
+            }
+            if self.eat('}') == 0 { self.fail("expected closing repetition brace") }
+            if hi >= 0 and hi < lo { self.fail("repetition maximum is less than minimum") }
+        }
+        if self.error != "" { return child }
+        // Check with division first: no integer overflow before the limit check.
+        copies := hi
+        if hi < 0 { copies = lo + 1 }
+        if hi < 0 and lo == 0 and self.nodes[child].nullable { copies = 2 }
+        unit := self.nodes[child].cost + 1
+        if copies > 65528 / unit { self.fail("regex program exceeds 65536 instructions"); return child }
+        n := self.node(5, child, -1, 2 + copies * unit)
+        self.nodes[n].min = lo; self.nodes[n].max = hi
+        self.nodes[n].nullable = lo == 0 or self.nodes[child].nullable
+        self.nodes[n].lazy = self.eat('?')
+        return n
+    }
+    // Explicit group stack: the advertised nesting limit must not depend on
+    // the Oby VM's call-frame limit. AST edges are indices, never owning trees.
+    expression := () -> int {
+        int[] sequences = []
+        int[] alternatives = []
+        int[] captures = []
+        result := self.node(0)
+        alternate := -1
+        while self.error == "" {
+            c := self.peek()
+            if c == '(' {
+                self.pos += 1; self.depth += 1
+                if self.depth > 256 { self.fail("regex nesting exceeds 256"); break }
+                capture := 1
+                if self.eat('?') {
+                    if self.eat(':') == 0 { self.fail("unsupported group construct"); break }
+                    capture = 0
+                }
+                group := 0
+                if capture {
+                    self.groups += 1; group = self.groups
+                    if group > 128 { self.fail("regex captures exceed 128"); break }
+                }
+                sequences.push(result); alternatives.push(alternate); captures.push(group)
+                result = self.node(0); alternate = -1
+            } else if c == '|' {
+                self.pos += 1
+                if alternate < 0 { alternate = result }
+                else { alternate = self.node(3, alternate, result, self.nodes[alternate].cost + self.nodes[result].cost + 1) }
+                result = self.node(0)
+            } else if c == ')' or c < 0 {
+                if alternate >= 0 { result = self.node(3, alternate, result, self.nodes[alternate].cost + self.nodes[result].cost + 1) }
+                if c < 0 {
+                    if self.depth > 0 { self.fail("expected closing parenthesis") }
+                    return result
+                }
+                if self.depth == 0 { self.fail("unexpected closing parenthesis"); break }
+                self.pos += 1; self.depth -= 1
+                group := captures.pop()
+                if group > 0 {
+                    result = self.node(4, result, -1, self.nodes[result].cost + 2)
+                    self.nodes[result].group = group
+                }
+                child := self.quantified(result)
+                result = sequences.pop(); alternate = alternatives.pop()
+                result = self.node(2, result, child, self.nodes[result].cost + self.nodes[child].cost + 1)
+            } else {
+                child := self.repeated()
+                if self.error != "" { break }
+                result = self.node(2, result, child, self.nodes[result].cost + self.nodes[child].cost + 1)
+            }
+        }
+        return result
+    }
+}
+
+RegexMatch := type {
+    private ::new := () -> RegexMatch { return {} }
+    private text := ""
+    private int[] offsets = []
+    private origin := 0
+    group_count := () -> int { return self.offsets.length / 2 - 1 }
+    start := (int index = 0) -> int {
+        if index < 0 or index >= self.offsets.length / 2 { return -1 }
+        return self.offsets[index * 2]
+    }
+    end := (int index = 0) -> int {
+        if index < 0 or index >= self.offsets.length / 2 { return -1 }
+        return self.offsets[index * 2 + 1]
+    }
+    group := (int index) -> String {
+        a := self.start(index); b := self.end(index)
+        if a < 0 or b < 0 { return null }
+        return self.text.slice(a - self.origin, b - self.origin)
+    }
+    ::make := (String source, int[] offsets) -> RegexMatch {
+        result := RegexMatch()
+        result.origin = offsets[0]
+        result.text = source.slice(offsets[0], offsets[1])
+        for (i := 0; i < offsets.length; i += 1) { result.offsets.push(offsets[i]) }
+        return result
+    }
+}
+
+_RegexQueue := type {
+    ::new := () -> _RegexQueue { return {} }
+    int[] pcs = []
+    int[] history = []
+    int[] seen = []
+    count := 0
+    epoch := 1
+    ::make := (int size) -> _RegexQueue {
+        q := _RegexQueue()
+        q.pcs = [0; size]; q.seen = [0; size]
+        return q
+    }
+    reset := () {
+        self.count = 0
+        // Avoid generation overflow even on very large or repeated searches.
+        if self.epoch == 2147483647 {
+            for (i := 0; i < self.seen.length; i += 1) { self.seen[i] = 0 }
+            self.epoch = 1
+        } else { self.epoch += 1 }
+    }
+}
+
+_RegexRunner := type {
+    ::new := () -> _RegexRunner { return {} }
+    ref<String> text = null
+    ref<_RegexInst[]> code = null
+    ref<byte[]> classes = null
+    flags := 0
+    slots := 0
+    found := 0
+    int[] result = []
+    int[] working = []
+    int[] stack = []
+
+    word := (int pos) -> int {
+        if pos < 0 or pos >= self.text.length { return 0 }
+        c := self.text[pos]
+        return c.is_alnum() or c == '_'
+    }
+    assertion := (int kind, int pos) -> int {
+        if kind == 0 {
+            return pos == 0 or ((self.flags & 2) != 0 and self.text[pos - 1] == '\n')
+        }
+        if kind == 1 {
+            return pos == self.text.length or ((self.flags & 2) != 0 and self.text[pos] == '\n')
+        }
+        if kind == 2 { return self.word(pos - 1) != self.word(pos) }
+        if kind == 3 { return self.word(pos - 1) == self.word(pos) }
+        if kind == 4 { return pos == 0 }
+        return pos == self.text.length
+    }
+    // Ordered DFS, with save/restore events instead of recursive closures.
+    add := (_RegexQueue q, int pc, int pos, int[] history, int offset) {
+        for (i := 0; i < self.slots; i += 1) {
+            self.working[i] = -1
+            if history != null { self.working[i] = history[offset + i] }
+        }
+        self.stack.push(pc)
+        while self.stack.length > 0 {
+            state := self.stack.pop()
+            if state < 0 {
+                old := self.stack.pop()
+                self.working[-state - 1] = old
+                continue
+            }
+            if q.seen[state] == q.epoch { continue }
+            q.seen[state] = q.epoch
+            inst := self.code[state]
+            if inst.op == 0 { self.stack.push(inst.x) }
+            else if inst.op == 2 { self.stack.push(inst.y); self.stack.push(inst.x) }
+            else if inst.op == 3 {
+                if self.slots > 0 {
+                    self.stack.push(self.working[inst.value])
+                    self.stack.push(-inst.value - 1)
+                    self.working[inst.value] = pos
+                }
+                self.stack.push(inst.x)
+            } else if inst.op == 4 {
+                if self.assertion(inst.value, pos) { self.stack.push(inst.x) }
+            } else {
+                q.pcs[q.count] = state
+                base := q.count * self.slots
+                for (i := 0; i < self.slots; i += 1) {
+                    if base + i == q.history.length { q.history.push(self.working[i]) }
+                    else { q.history[base + i] = self.working[i] }
+                }
+                q.count += 1
+            }
+        }
+    }
+    search := (int from, int full) {
+        self.working = [-1; self.slots]
+        self.result = [-1; self.slots]
+        a := _RegexQueue::make(self.code.length)
+        b := _RegexQueue::make(self.code.length)
+        ref<_RegexQueue> current = a
+        ref<_RegexQueue> next = b
+        self.add(current, 0, from, null, 0)
+        pos := from
+        while 1 {
+            next.reset()
+            for (i := 0; i < current.count; i += 1) {
+                inst := self.code[current.pcs[i]]
+                if inst.op == 5 {
+                    if full == 0 or pos == self.text.length {
+                        self.found = 1
+                        for (j := 0; j < self.slots; j += 1) { self.result[j] = current.history[i * self.slots + j] }
+                        break
+                    }
+                } else if pos < self.text.length {
+                    c := int(self.text[pos])
+                    bits := self.classes[inst.value + (c >> 3)]
+                    if (int(bits) & (1 << (c & 7))) != 0 {
+                        self.add(next, inst.x, pos + 1, current.history, i * self.slots)
+                    }
+                }
+            }
+            if pos == self.text.length or (self.found and next.count == 0) { return }
+            pos += 1
+            if self.found == 0 and full == 0 { self.add(next, 0, pos, null, 0) }
+            temp := current; current = next; next = temp
+            if current.count == 0 and full { return }
+        }
+    }
+}
+
+
+Regex := type {
+    private ::new := () -> Regex { return {} }
+    private _RegexInst[] code = []
+    private byte[] classes = []
+    private groups := 0
+    private flags := 0
+    private ::error := ""
+
+    ::last_error := () -> String { return Regex::error.copy() }
+    ::compile := (String pattern, String flags = "") -> Regex {
+        Regex::error = ""
+        if pattern == null or flags == null {
+            Regex::error = "null regex pattern or flags at byte 0"; return null
+        }
+        parser := _RegexParser()
+        parser.text = pattern
+        for (i := 0; i < flags.length; i += 1) {
+            bit := 0
+            if flags[i] == 'i' { bit = 1 }
+            else if flags[i] == 'm' { bit = 2 }
+            else if flags[i] == 's' { bit = 4 }
+            if bit == 0 or (parser.flags & bit) != 0 {
+                Regex::error = "unknown or duplicate regex flag at byte ${i}"; return null
+            }
+            parser.flags |= bit
+        }
+        root := parser.expression()
+        if parser.error == "" and parser.pos != pattern.length { parser.fail("unexpected closing parenthesis") }
+        if parser.error != "" { Regex::error = move parser.error; return null }
+        result := Regex()
+        result.groups = parser.groups; result.flags = parser.flags
+        result.classes = move parser.classes
+        result.build(parser.nodes, root)
+        return result
+    }
+    ::literal := (String pattern, String flags) -> Regex {
+        result := Regex::compile(pattern, flags)
+        if result == null { panic(Regex::error) }
+        return result
+    }
+    ::test := (String text, Regex pattern) -> int {
+        if pattern == null { return 0 }
+        return pattern.is_match(text)
+    }
+    private emit := (int op = 0, int x = 0, int y = 0, int value = 0) -> int {
+        if self.code.length >= 65536 { panic("regex compiler instruction limit invariant") }
+        inst := _RegexInst()
+        inst.op = op; inst.x = x; inst.y = y; inst.value = value
+        self.code.push(inst)
+        return self.code.length - 1
+    }
+    private task := (_RegexTask[] tasks, int node, int entry, int next, int exit = -1, int child = -1) {
+        t := _RegexTask(); t.node = node; t.entry = entry; t.next = next
+        t.exit = exit; t.child = child
+        tasks.push(t)
+    }
+    // Clone only the epsilon prefix of a nullable loop body. A consuming
+    // instruction resumes in the original graph; an empty iteration exits
+    // the loop directly, preserving its captures without an epsilon cycle.
+    private empty_prefix := (int source, int entry, int stop, int exit) {
+        mapping := [-1; self.code.length]
+        mapping[stop] = exit; mapping[source] = entry
+        pending := [source]
+        while pending.length > 0 {
+            old := pending.pop(); target := mapping[old]
+            inst := self.code[old]
+            if inst.op != 1 and inst.op != 5 {
+                if mapping[inst.x] < 0 {
+                    mapping[inst.x] = self.emit(); pending.push(inst.x)
+                }
+                inst.x = mapping[inst.x]
+                if inst.op == 2 {
+                    if mapping[inst.y] < 0 {
+                        mapping[inst.y] = self.emit(); pending.push(inst.y)
+                    }
+                    inst.y = mapping[inst.y]
+                }
+            }
+            self.code[target] = inst
+        }
+    }
+    private build := (_RegexNode[] nodes, int root) {
+        self.emit(3, 0, 0, 0) // overall capture start
+        end := self.emit(3, 2, 0, 1)
+        self.emit(5)
+        entry := self.emit()
+        self.code[0].x = entry
+        _RegexTask[] tasks = []
+        self.task(tasks, root, entry, end)
+        while tasks.length > 0 {
+            t := tasks.pop()
+            if t.node < 0 {
+                self.empty_prefix(t.child, t.entry, t.next, t.exit)
+                continue
+            }
+            n := nodes[t.node]
+            self.code[t.entry].x = t.next
+            if n.kind == 1 {
+                self.code[t.entry].op = 1; self.code[t.entry].value = n.a
+            } else if n.kind == 2 {
+                middle := self.emit()
+                self.task(tasks, n.a, t.entry, middle)
+                self.task(tasks, n.b, middle, t.next)
+            } else if n.kind == 3 {
+                a := self.emit(); b := self.emit()
+                self.code[t.entry].op = 2; self.code[t.entry].x = a; self.code[t.entry].y = b
+                self.task(tasks, n.a, a, t.next); self.task(tasks, n.b, b, t.next)
+            } else if n.kind == 4 {
+                a := self.emit(); b := self.emit(3, t.next, 0, n.group * 2 + 1)
+                self.code[t.entry].op = 3; self.code[t.entry].value = n.group * 2
+                self.code[t.entry].x = a
+                self.task(tasks, n.a, a, b)
+            } else if n.kind == 5 {
+                next := t.next
+                mandatory := n.min
+                if n.max < 0 {
+                    split := self.emit(2); child := self.emit()
+                    prefix := child
+                    if nodes[n.a].nullable {
+                        prefix = self.emit()
+                        self.task(tasks, -1, prefix, split, next, child)
+                    }
+                    self.code[split].x = prefix; self.code[split].y = next
+                    if n.lazy { self.code[split].x = next; self.code[split].y = prefix }
+                    self.task(tasks, n.a, child, split)
+                    // Compile star as (child+)? so a nullable preferred path
+                    // cannot lose its priority when closure states merge.
+                    next = prefix
+                    if n.min == 0 {
+                        optional := self.emit(2, prefix, t.next)
+                        if n.lazy { self.code[optional].x = t.next; self.code[optional].y = prefix }
+                        next = optional
+                    } else { mandatory -= 1 }
+                } else {
+                    for (i := n.min; i < n.max; i += 1) {
+                        child := self.emit(); split := self.emit(2, child, next)
+                        if n.lazy { self.code[split].x = next; self.code[split].y = child }
+                        self.task(tasks, n.a, child, next)
+                        next = split
+                    }
+                }
+                for (i := 0; i < mandatory; i += 1) {
+                    child := self.emit()
+                    self.task(tasks, n.a, child, next); next = child
+                }
+                self.code[t.entry].x = next
+            } else if n.kind == 6 {
+                self.code[t.entry].op = 4; self.code[t.entry].value = n.a
+            }
+        }
+    }
+    // The runner borrows immutable program data only for this call.
+    private run := (String text, int from, int full, int captures) -> _RegexRunner {
+        runner := _RegexRunner()
+        if text == null { return runner }
+        if from < 0 { from = 0 }
+        if from > text.length { return runner }
+        runner.text = text; runner.code = self.code; runner.classes = self.classes
+        runner.flags = self.flags
+        if captures { runner.slots = (self.groups + 1) * 2 }
+        runner.search(from, full)
+        return runner
+    }
+    is_match := (String text) -> int {
+        runner := self.run(text, 0, 0, 0)
+        return runner.found
+    }
+    full_match := (String text) -> int {
+        runner := self.run(text, 0, 1, 0)
+        return runner.found
+    }
+    find := (String text, int from = 0) -> RegexMatch {
+        runner := self.run(text, from, 0, 1)
+        if runner.found == 0 { return null }
+        return RegexMatch::make(text, runner.result)
+    }
+}

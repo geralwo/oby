@@ -1,0 +1,3 @@
+// The generic conversion can represent infinity; JSON cannot serialize it.
+value := Json::of_float("1e9999".to_double())
+print(value.to_string())

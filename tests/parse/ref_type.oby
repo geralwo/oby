@@ -1,0 +1,9 @@
+type Reader = (ref<String>[]) -> ref<String>
+type Nested = () -> (String) -> String
+type ItemRef = ref<String>
+first := (ref<String>[] values) -> ref<String> { return values[0] }
+identity := (String text) -> String { return text }
+int number = 1
+reference := ref<int>(number)
+copied := ref<int>(reference)
+nested := ref<ref<int>>(reference)

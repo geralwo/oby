@@ -1,44 +1,89 @@
-// Manual memory management: frees a heap value (array, string, object).
-// The value must not be used afterwards. A string constant (a literal) is
-// owned by the program, so freeing it is ignored, like a number.
-object::free = extern ob_free(object o) -> void
+panic := extern ob_panic(String message) -> void
+// Typed malloc<T>() and free(value) are compiler primitives.
 
-byte::new = extern byte_from_int(int n) -> byte
+byte::new := extern byte_from_int(int n) -> byte
+
+// ASCII character classification. Results are int 0/1; bytes above 127
+// match none of these classes. is_space includes space, tab, LF, VT, FF, CR.
+byte.is_lower := () -> int {
+	return self >= 'a' and self <= 'z'
+}
+
+byte.is_upper := () -> int {
+	return self >= 'A' and self <= 'Z'
+}
+
+byte.is_digit := () -> int {
+	return self >= '0' and self <= '9'
+}
+
+byte.is_alpha := () -> int {
+	return self.is_lower() or self.is_upper()
+}
+
+byte.is_alnum := () -> int {
+	return self.is_alpha() or self.is_digit()
+}
+
+byte.is_space := () -> int {
+	return self == ' ' or (self >= '\t' and self <= '\r')
+}
+
+byte.is_hex_digit := () -> int {
+	return self.is_digit() or
+	       (self >= 'a' and self <= 'f') or
+	       (self >= 'A' and self <= 'F')
+}
 
 // The signed <-> unsigned constructors are natives: crossing signedness is
 // always explicit, so their bodies cannot be written in OBY (`return n` would
 // be exactly the implicit conversion the language refuses). Everything else
 // only widens: int -> int64, uint -> uint64, uint -> int64.
-int::new = (int n) -> int {
+int::new := (int n) -> int {
 	return n
 }
-int::new = extern int_from_uint(uint u) -> int
+int::new := extern int_from_uint(uint u) -> int
+// Truncate toward zero; non-finite and out-of-range values are runtime errors.
+int::new := extern int_from_float(float f) -> int
 
-int::to_str = extern int_to_str(int i) -> String
-int64::to_str = extern int64_to_str(int64 i) -> String
-uint::to_str = extern uint_to_str(uint u) -> String
-uint64::to_str = extern uint64_to_str(uint64 u) -> String
+
+float.to_str := (float f) -> String {
+	return String::from_float(f)
+}
+
+int::to_str := extern int_to_str(int i) -> String
+int64::to_str := extern int64_to_str(int64 i) -> String
+uint::to_str := extern uint_to_str(uint u) -> String
+uint64::to_str := extern uint64_to_str(uint64 u) -> String
 
 // Round-trips a double (shortest of 15/17 significant digits), for JSON
 // numbers; the generic `to_str` keeps only six and would lose precision.
-double::to_str = extern double_to_str(double d) -> String
+double::to_str := extern double_to_str(double d) -> String
 
-uint::new = (uint n) -> uint {
+// Float instance formatting shares String::from_float's precision options.
+float.to_str := () -> String {
+	return String::from_float(self)
+}
+float.to_str := (int decimals) -> String {
+	return String::from_float(self, decimals)
+}
+
+uint::new := (uint n) -> uint {
 	return n
 }
-uint::new = extern uint_from_int(int n) -> uint
-uint::new = extern uint_from_int64(int64 n) -> uint
-uint::new = extern uint_from_uint64(uint64 n) -> uint
+uint::new := extern uint_from_int(int n) -> uint
+uint::new := extern uint_from_int64(int64 n) -> uint
+uint::new := extern uint_from_uint64(uint64 n) -> uint
 
-int64::new = (int64 n) -> int64 {
+int64::new := (int64 n) -> int64 {
 	return n
 }
-int64::new = extern int64_from_uint64(uint64 u) -> int64
+int64::new := extern int64_from_uint64(uint64 u) -> int64
 
-uint64::new = (uint64 n) -> uint64 {
+uint64::new := (uint64 n) -> uint64 {
 	return n
 }
-uint64::new = extern uint64_from_int64(int64 n) -> uint64
+uint64::new := extern uint64_from_int64(int64 n) -> uint64
 
 use "io.oby"
 use "String.oby"
@@ -54,11 +99,12 @@ use "Map.oby"
 use "Pair.oby"
 use "Set.oby"
 use "Json.oby"
+use "Regex.oby"
 
 // The buffered write to stdout, the one `io` owns; `io::flush` makes it
 // visible immediately. `Terminal::print` is an alias.
-print = extern io_print(String s) -> void
-echo = (String s) -> void {
+print := extern io_print(String s) -> void
+echo := (String s) -> void {
 	print(s)
 	io::flush()
 }
@@ -68,4 +114,16 @@ echo = (String s) -> void {
 // then the script and its arguments — `./build/oby tool.oby a b` sees all four.
 // Nothing after the script path is interpreted by the compiler: a flag there
 // belongs to the script.
-args = extern io_args() -> String[]
+args := extern io_args() -> String[]
+
+// Terminate the process with this status (0 means success). Flushes buffered
+// output and restores terminal state before exiting. This call never returns.
+exit := extern io_exit(int exitcode) -> void
+
+assert := (int comp, String msg = null) -> void {
+	if comp { return }
+	else {
+		print("${msg ? msg.trim_end() : "Assertion failed"}\n")
+		exit(io::ExitStatus::ASSERTION_FAILED)
+	}
+}

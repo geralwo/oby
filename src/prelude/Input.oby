@@ -19,11 +19,11 @@
 //   }
 //   Terminal::restore()
 
-Input = type {}
+Input := type {}
 
 // ASCII keys keep their byte values; the rest start at 256.
 // Must match the KEY_* defines in src/native/input.c.
-Input::Key = enum {
+Input::Key := enum {
 	NONE = 0
 	TAB = 9
 	ENTER = 13
@@ -94,7 +94,7 @@ Input::Key = enum {
 //
 //   if Input::is_key_pressed(Input::Key::UP) and
 //      (Input::mods(Input::Key::UP) & Input::Mod::CTRL) != 0 { ... }
-Input::Mod = enum {
+Input::Mod := enum {
 	SHIFT = 1
 	CTRL = 2
 	ALT = 4
@@ -102,44 +102,44 @@ Input::Mod = enum {
 
 // Drain pending input: the frame tick. Returns 1 when anything arrived (a
 // key, typed text, or mouse).
-Input::poll = extern input_poll() -> int
+Input::poll := extern input_poll() -> int
 
 // Like `poll`, but blocks up to `timeout_ms` for input to arrive first
 // (negative waits forever). Menus stop busy-looping.
-Input::wait = extern input_wait(int timeout_ms) -> int
+Input::wait := extern input_wait(int timeout_ms) -> int
 
 // 1 if `key` arrived since the last poll. Letters match either case.
-Input::is_key_pressed = extern input_is_key_pressed(Input::Key key) -> int
+Input::is_key_pressed := extern input_is_key_pressed(Input::Key key) -> int
 
 // The modifier bits `key` arrived with (0 when it did not arrive). Ctrl+letter
 // and Shift+letter fold to the letter plus the bit, so both cases report as
 // the same key.
-Input::mods = extern input_mods(Input::Key key) -> int
+Input::mods := extern input_mods(Input::Key key) -> int
 
 // Printable bytes (UTF-8 included) typed since the last poll, in arrival
 // order; null when nothing was typed. The ordered channel a key set cannot
 // express — what text entry wants.
-Input::text = extern input_text() -> String
+Input::text := extern input_text() -> String
 
 // Mouse. `Terminal::mouse_mode(1)` turns SGR reporting on (and
 // `Terminal::restore` turns it off); coordinates are 0-based, like `move_to`.
-Input::Mouse = enum {
+Input::Mouse := enum {
 	LEFT = 0
 	MIDDLE = 1
 	RIGHT = 2
 }
 
 // Position of the latest mouse event since the last poll.
-Input::mouse_x = extern input_mouse_x() -> int
-Input::mouse_y = extern input_mouse_y() -> int
+Input::mouse_x := extern input_mouse_x() -> int
+Input::mouse_y := extern input_mouse_y() -> int
 
 // Button edges since the last poll; `mouse_down` is the held state.
-Input::mouse_clicked = extern input_mouse_clicked(Input::Mouse button) -> int
-Input::mouse_released = extern input_mouse_released(Input::Mouse button) -> int
-Input::mouse_down = extern input_mouse_down(Input::Mouse button) -> int
+Input::mouse_clicked := extern input_mouse_clicked(Input::Mouse button) -> int
+Input::mouse_released := extern input_mouse_released(Input::Mouse button) -> int
+Input::mouse_down := extern input_mouse_down(Input::Mouse button) -> int
 
 // 1 when the mouse moved while a button was held since the last poll.
-Input::mouse_dragged = extern input_mouse_dragged() -> int
+Input::mouse_dragged := extern input_mouse_dragged() -> int
 
 // Net wheel ticks since the last poll: positive is up.
-Input::mouse_wheel = extern input_mouse_wheel() -> int
+Input::mouse_wheel := extern input_mouse_wheel() -> int

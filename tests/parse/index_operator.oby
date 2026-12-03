@@ -1,0 +1,9 @@
+Reader := type {
+    [] := (int key) -> int { return key }
+    [ ] := (String key) -> int { return key.length }
+}
+Reader.[] := (byte key) -> int { return int(key) }
+r := Reader()
+x := r[0]
+y := r.[](1)
+z := (r).[]( "key")

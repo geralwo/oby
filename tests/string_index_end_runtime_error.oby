@@ -1,0 +1,2 @@
+s := "abc"
+x := s[s.length]

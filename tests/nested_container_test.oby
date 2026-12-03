@@ -1,0 +1,85 @@
+// A user-defined nested container: a Box owns its items, a Shelf owns boxes.
+// Constructing, filling, replacing, returning and destroying the whole graph
+// must release each owned allocation exactly once.
+Box := type<T> {
+    T[] items = []
+
+    ::new := () -> Box<T> { return {} }
+
+    add := (move T item) {
+        self.items.push(item)
+    }
+
+    count := () -> int { return self.items.length }
+}
+
+Shelf := type {
+    Box<String>[] boxes = []
+
+    ::new := () -> Shelf { return {} }
+
+    put := (move Box<String> box) {
+        self.boxes.push(box)
+    }
+
+    replace := (int index, move Box<String> box) {
+        self.boxes[index] = box
+    }
+}
+
+fill := (int n) -> Shelf {
+    shelf := Shelf::new()
+    for (i := 0; i < n; i += 1) {
+        box := Box<String>::new()
+        box.add("item ${i}")
+        shelf.put(box)
+    }
+    return shelf
+}
+
+// Releasing a container whose parts were borrowed is fine: the borrows end
+// before the free, and the whole graph goes in one step.
+free_after_reads := () {
+    shelf := fill(3)
+    total := 0
+    for (i := 0; i < shelf.boxes.length; i += 1) {
+        view := shelf.boxes[i].items[0]
+        total += view.length
+        print("box ${i}: ${shelf.boxes[i].items.length} item(s), first '${view}'\n")
+    }
+    assert(total == 18)
+    free(shelf)
+}
+
+// Method calls through a nested projection keep the container's lifetime
+// rules conservative: this shelf is released at scope exit instead.
+reads_through_methods := () {
+    shelf := fill(2)
+    for (i := 0; i < shelf.boxes.length; i += 1) {
+        print("box ${i} holds ${shelf.boxes[i].count()}\n")
+    }
+}
+
+run := () {
+    free_after_reads()
+    reads_through_methods()
+
+    // Ownership transfer in and out: the moved box's items survive the move,
+    // and the replacement releases the box it displaces.
+    shelf := fill(2)
+    spare := Box<String>::new()
+    spare.add("spare ${9}")
+    shelf.replace(0, spare)
+    assert(shelf.boxes[0].items[0] == "spare 9")
+    assert(shelf.boxes[1].items.length == 1)
+
+    box := Box<String>::new()
+    box.add("kept ${1}")
+    box.add("kept ${2}")
+    holder := Shelf::new()
+    holder.put(box)
+    assert(holder.boxes[0].items.length == 2)
+}
+
+run()
+print("nested container ok\n")

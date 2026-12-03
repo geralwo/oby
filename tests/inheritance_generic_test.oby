@@ -1,0 +1,30 @@
+type Identity<T> = T
+type Entity<T> = {
+    T value = T()
+    read := () -> T { return self.value }
+    convert := <U>(Identity<U> input) -> Identity<U> { return input }
+}
+type Player<T> extends Entity<T> = {
+    bonus := 7
+    override read := () -> T { return self.value }
+    override convert := <V>(V input) -> V {
+        self.bonus += 1
+        return super.convert<V>(input)
+    }
+}
+type Child<T> extends Player<T> = {}
+Player<int> player = { value = 42 }
+ref<Entity<int>> view = player
+assert(view.read() == 42)
+assert(view.convert<int>(9) == 9)
+assert(player.bonus == 8)
+assert(view.convert<String>("hello") == "hello")
+assert(player.bonus == 9)
+Child<int> child = { value = 11 }
+ref<Entity<int>> other = child
+assert(other.convert<int>(4) == 4)
+assert(child.bonus == 8)
+callback := other.convert<int>
+assert(callback(6) == 6)
+assert(child.bonus == 9)
+print("generic inheritance ok\n")

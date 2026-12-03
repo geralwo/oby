@@ -1,0 +1,40 @@
+check := (int condition) {
+	// A false condition fails the run, rather than producing a passing golden.
+	1 / condition
+}
+
+// Explicit membership is an independent oracle for the range-based helpers.
+in_set := (String characters, byte c) -> int {
+	for (i := 0; i < characters.length; i += 1) {
+		if characters[i] == c { return 1 }
+	}
+	return 0
+}
+
+for (i := 0; i < 256; i += 1) {
+	c := byte(i)
+	check(c.is_lower() == in_set("abcdefghijklmnopqrstuvwxyz", c))
+	check(c.is_upper() == in_set("ABCDEFGHIJKLMNOPQRSTUVWXYZ", c))
+	check(c.is_digit() == in_set("0123456789", c))
+	check(c.is_alpha() == in_set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ", c))
+	check(c.is_alnum() == in_set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", c))
+	check(c.is_space() == in_set(" \t\n\x0B\x0C\r", c))
+	check(c.is_hex_digit() == in_set("0123456789abcdefABCDEF", c))
+}
+
+// Character literals and string-index results are bytes too.
+check('A'.is_alpha())
+check('9'.is_digit())
+check(not '_'.is_alpha())
+check(not '_'.is_alnum())
+check(not '\0'.is_space())
+check(not '\x7F'.is_space())
+source := "name_42"
+check(source[0].is_alpha())
+check(source[4] == '_')
+check(source[5].is_digit())
+
+// Bound method values preserve a one-byte receiver.
+is_digit := '5'.is_digit
+check(is_digit())
+print("ASCII classification ok\n")

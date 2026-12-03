@@ -1,7 +1,7 @@
 // `List<T>` from the prelude: a growable, element-typed list. `Map` and `Pair`
 // are covered by `map_test`.
 
-l = List<int>()
+l := List<int>()
 l.push(1)
 l.push(2)
 l.push(3)
@@ -15,40 +15,41 @@ print("${l.remove(0)} ${l.length()}\n")
 print("${l.is_empty()}\n")
 
 // A static factory per instantiation, and a copy that shares nothing.
-from_array = List<int>::with([4, 5, 6])
+from_array := List<int>::with([4, 5, 6])
 print("${from_array.length()} ${from_array.at(2)}\n")
-copied = from_array.clone()
+copied := from_array.clone()
 copied.push(9)
 print("${from_array.length()} ${copied.length()}\n")
 from_array.clear()
 print("${from_array.length()}\n")
 
 // A second instantiation: `List<String>` needs `==` on String, nothing else.
-words = List<String>()
+words := List<String>()
 words.push("alpha")
 words.push("beta")
-beta = "beta"
-gamma = "gamma"
+beta := "beta"
+gamma := "gamma"
 print("${words.contains(beta)} ${words.index_of(gamma)}\n")
 
-// Sorting: in place with `<`, or with a comparator, or as a copy.
-s = List<int>::with([3, 1, 2])
-s.sort()
+// Sorting: in place with `<` (a free function), with a comparator, or as a copy.
+s := List<int>::with([3, 1, 2])
+sort_list(s)
 print("${s.at(0)} ${s.at(1)} ${s.at(2)}\n")
 
-t = List<String>::with(["pear", "apple"])
-u = t.sorted()
+copy_string := (String value) -> String { return value.slice(0, value.length) }
+t := List<String>::with(["pear", "apple"], copy_string)
+u := sorted_list(t, copy_string)
 print("${u.at(0)} ${u.at(1)} ${t.at(0)}\n")
 
-desc = (int a, int b) -> int { return b - a }
+desc := (int a, int b) -> int { return b - a }
 s.sort_by(desc)
 print("${s.at(0)} ${s.at(2)}\n")
 
 // `map`/`fold` take the method's own type parameter; `filter` does not need one.
-doubled = s.map((int x) -> int { return x * 2 })
+doubled := s.map((int x) -> int { return x * 2 })
 print("${doubled.length()} ${doubled.at(0)} ${doubled.at(2)}\n")
 
-evens = s.filter((int x) -> int {
+evens := s.filter((int x) -> int {
 	if x % 2 == 0 {
 		return 1
 	}
@@ -56,10 +57,20 @@ evens = s.filter((int x) -> int {
 })
 print("${evens.length()} ${evens.at(0)}\n")
 
-total = s.fold(0, (int acc, int x) -> int { return acc + x })
+total := s.fold(0, (int acc, int x) -> int { return acc + x })
 print("${total}\n")
 
+// `foreach` is for the side effect. The element count is read once, so a push
+// inside `fn` does not extend the walk.
+seen := List<int>()
+s.foreach((int x) { $seen.push(x * 10) })
+print("${seen.length()} ${seen.at(0)} ${seen.at(2)}\n")
+
+grow := List<int>::with([1, 2])
+grow.foreach((int x) { $grow.push(x + 10) })
+print("${grow.length()} ${grow.at(2)} ${grow.at(3)}\n")
+
 // The mapped type may differ from the element type.
-words2 = s.map((int x) -> String { return int::to_str(x * 10) })
+words2 := s.map((int x) -> String { return int::to_str(x * 10) })
 print(words2.at(0))
 print("\n")

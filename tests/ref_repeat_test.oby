@@ -1,0 +1,11 @@
+Item := type { value := 1 }
+run := () {
+    Item item = {}
+    n := 8
+    ref<Item>[] references = [item; n]
+    assert(references.length == n and references[7].value == 1)
+    free(references)
+    assert(item.value == 1)
+}
+run()
+print("reference repeats ok\n")

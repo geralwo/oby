@@ -1,0 +1,57 @@
+// A member whose declared type is a plain function type takes a plain function
+// literal, not a method: **the declared type decides**. A method's value carries
+// its receiver as the first parameter, so it cannot go into a plain slot — the
+// receiver would be inserted anyway and the literal would not fit its own
+// member.
+
+type Fn = (float) -> void
+
+// --- a declared plain function type: a plain function ---
+Plain := type {
+	Fn cb = (float dt) -> void { print("plain ${dt}\n") }
+	::new := () -> Plain { return {} }
+}
+p := Plain()
+p.cb(1.5f)          // method sugar on a member holding a value
+f := p.cb
+f(2.5f)             // and read out as a value
+
+// --- an inferred function member declares a method ---
+Counter := type {
+	n := 0
+	bump := (int by) -> void {
+		self.n += by
+		print("n=${self.n}\n")
+	}
+	::new := () -> Counter { return {} }
+}
+type MFn = (Counter, int) -> void
+
+c := Counter()
+c.bump(3)           // the receiver is passed, so the body reads `n`
+c.bump(4)
+
+// --- no declared type: still a method (unchanged) ---
+Bare := type {
+	n := 0
+	bump := (int by) -> void {
+		self.n += by
+		print("bare n=${self.n}\n")
+	}
+	::new := () -> Bare { return {} }
+}
+b := Bare()
+b.bump(5)
+
+// --- a `{}` literal's function member is a plain value (unchanged) ---
+o := { cb := (float dt) -> void { print("literal ${dt}\n") } }
+o.cb(3.5f)
+
+// --- a generic instance: the declared type resolves through the subst scope ---
+Box := type<T> {
+	T v = 0
+	Fn cb = (float dt) -> void { print("generic ${dt}\n") }
+	::new := () -> Box { return {} }
+}
+g := Box<int>()
+g.cb(4.5f)

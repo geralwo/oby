@@ -1,5 +1,5 @@
 // error: expected a member name after '::'
-Holder = type {
-	x = 0
+Holder := type {
+	x := 0
 	::= 5
 }

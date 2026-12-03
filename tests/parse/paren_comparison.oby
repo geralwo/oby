@@ -6,9 +6,9 @@ while (j < n) {
     j += 1
 }
 
-x = (a < b)
-y = (a) < (b)
+x := (a < b)
+y := (a) < (b)
 
 // A parenthesized function literal stays a function literal.
-f = (int n) -> int { return n }
-g = ((int n) -> int { return n })
+f := (int n) -> int { return n }
+g := ((int n) -> int { return n })

@@ -1,0 +1,9 @@
+select := (int value) -> int { return 1 }
+select := (ref<int> value) -> int { value += 1; return 2 }
+int count = 10
+assert(select(count) == 1 and count == 10)
+assert(select(ref count) == 2 and count == 11)
+only_ref := (ref<int> value) { value += 1 }
+only_ref(count)
+assert(count == 12)
+print("reference overloads ok\n")

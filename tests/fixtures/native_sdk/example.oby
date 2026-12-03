@@ -1,0 +1,22 @@
+use "bindings.oby"
+run := () {
+    before := fixture_stats()
+    FixturePoint point = [40, 2.5]
+    shifted := shift_point(point, 2)
+    require(shifted.id == 42 and shifted.weight == 3.0)
+    require(point.id == 40)
+    widget := create_widget(42)
+    require(widget.address != null and widget_value(widget) == 42)
+    destroy_widget(widget)
+    label := make_label("sdk", 42)
+    require(label == "sdk:42")
+    byte[] data = [1, 2, 3]
+    require(sum_bytes(data) == 6)
+    invert_bytes(data)
+    require(data[0] == 254 and data[1] == 253 and data[2] == 252)
+    after := fixture_stats()
+    require(after.live == 0 and after.created == before.created + 1)
+    require(after.created == after.destroyed and after.strings_created == after.strings_freed)
+    require(after.wrong_thread == 0)
+}
+run()

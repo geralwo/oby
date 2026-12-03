@@ -1,17 +1,16 @@
 # The OBY compiler
 
-The compiler turns OBY source into bytecode for the VM (see `docs/vm.md`). It is
-a straight pipeline of four stages, all under `src/compiler/`:
+For Oby 0.9 cleanup and `ref<T>` storage semantics, see [memory](memory.md).
 
-```
-source ──▶ lexer ──▶ parser ──▶ sema ──▶ codegen ──▶ bytecode
-           tokens     AST        typed AST   Functions
-```
+The language frontend (`src/compiler/`) lexes, parses and checks source,
+producing a typed AST. The separate bytecode target (`src/backend/bytecode.c`)
+lowers it to an owned artifact defined in `bytecode/`. The VM consumes that
+contract; it has no frontend dependency. See [backends](backends.md).
 
-`src/main.c` drives it: read the file, lex and parse it, typecheck it (which also
-loads the prelude and any `use`d files), then compile it and hand the result to
-the VM. `-check` stops after sema; `-printast` also prints the typed AST, and
-`-printast-all` prints it for every loaded file.
+The combined `oby` CLI coordinates these pieces. Compilation can use a worker
+with a larger compiler stack. It frees frontend/source state before running the
+VM and native calls on the main thread. `-check` stops after semantic checking;
+`-printast` and `-printast-all` print typed trees before frontend teardown.
 
 Sources are looked up in the **embedded table** first (`core/embed.h`) and read
 from disk otherwise. The prelude is baked into the binary by `compile.sh`
@@ -87,11 +86,11 @@ all.
 to be used before it is written:
 
 1. **`collect_types`** — walks the program and loads `use`d files (pragma-once),
-   registering every type name (`NAME = type {...}`, `NAME = packed BASE[N] {...}`,
+   registering every type name (`NAME = type {...}`, `NAME = struct BASE[N] {...}`,
    enums). Imports resolve relative to the importing file (normalized before
    the pragma-once check).
 2. **`collect_defs`** — registers globals, function signatures, members and
-   static members, and resolves `extern` names against the native registry.
+   static members, and resolves `extern` names against supplied declaration metadata.
    Signatures are built here so calls can be checked before bodies are.
 3. **Check bodies** — walks every statement and expression, resolving paths to
    symbols and annotating each node with its type. Type errors, unknown names and
@@ -106,6 +105,21 @@ to be used before it is written:
 carries its `Type`, its kind (`SYM_TYPE`, `SYM_VALUE`, `SYM_FUNC`, `SYM_MEMBER`),
 its slot, and — for functions — a `next` link to the next overload.
 
+**Ownership contracts.** After type checking,
+`compiler/static_ownership.c` tracks binding capabilities (owned, manual,
+reference, shared constant, inline). It validates move parameters, owning
+returns, stores, extraction and explicit captures, and joins conditional and
+loop states. It does not track allocation identities, loans or reference
+lifetimes. An alias cannot perform an owning handoff.
+
+`src/backend/bytecode_ownership.inc` emits typed drops at lexical exits and
+full-expression boundaries. Unconditional handoffs close cleanup intervals;
+conditional handoffs use local flags. Temporary root spill slots precede call
+scratch storage so callees cannot overwrite them. Function cleanup tables
+identify roots live at an instruction for VM error unwinding. Shared
+`DropSchema` metadata describes concrete field/element/capture destruction;
+objects carry no owner records or descriptor pointers.
+
 **Overloads.** Several functions may share a name; `pick_overload` chooses by
 exact parameter types first, then by assignability.
 
@@ -117,7 +131,7 @@ each intermediate body can pass it along (`OP_GETUPVAL`).
 
 ## 5. Codegen
 
-`codegen.c` walks the typed AST and emits instructions (`docs/vm.md`).
+`src/backend/bytecode.c` walks the typed AST and emits instructions (`docs/vm.md`).
 
 - **Registers are byte offsets.** `reg_alloc(size)` hands out the next free
   offset and `reg_free(size)` gives it back; `frame_size` is the high-water mark.
@@ -138,7 +152,7 @@ each intermediate body can pass it along (`OP_GETUPVAL`).
   is neither a local of the current function (`locals_base` hides enclosing
   ones) nor a global.
 
-The result is a `CompiledProgram`: the top-level `main` function, every function
+The result is a `BytecodeProgram`: the top-level `main` function, every function
 it defined, and the global block size.
 
 ## 6. Diagnostics
@@ -174,6 +188,9 @@ The command line is parsed by `src/cli.c` (`include/cli.h` states the rules);
 | `oby -printast <script.oby>` | print the typed AST (when there are no errors) |
 | `oby -printast-all <script.oby>` | print the typed AST of every loaded file |
 | `oby -emit <script.oby>` | write the parsed script back out as OBY (`ast_emit`) |
+| `oby -disasm <script.oby>` | compile and print the bytecode listing (`disasm.c`) |
+| `oby --run-bytecode <program.obc>` | execute bytecode without compiling |
+| `oby --compile <script.oby> <output.obc>` | write an independent bytecode artifact |
 | `oby --bundle <script.oby> <output>` | write a standalone executable |
 | `oby --lsp` | speak LSP on stdio |
 | `oby -h` / `-v` | help / version |
@@ -201,22 +218,24 @@ under a `=== <file> ===` header, in dependency order. `-emit` output comes from
 a formatter — comments are not in the tree — and it stops before checking, so
 `i += 1` is written back as itself.
 
-**Standalone executables.** `--bundle` compiles the entry with the prelude and
-its imports (`vm/image.c` serializes the result) and writes `<output>` as a
-**copy of the running binary** with the image and the footer appended. Nothing
-but `oby` is needed to bundle, and nothing is needed to run the artifact: no
-files, no toolchain, no compilation at startup. The price is size — the artifact
-is the toolchain (~256 KB) plus the program (17–35 KB); see `docs/oby.md` §12.
+`-disasm` output comes from `src/vm/disasm.c`: one line per instruction, with
+the operands decoded per opcode (registers as `R<n>`, globals as `G<n>`,
+constants as `K<n>` and their value, natives by name, jumps as their target) and
+a header per function. The prelude is compiled like any script, so its functions
+are in the listing; the script's own come last. A function literal is named
+after the binding it is assigned to (`run`, `vec2i::new`), which is what makes
+the listing readable — a literal with no binding stays `anon`. The format is
+pinned by `tests/disasm_test.c`, so a codegen change shows up as a diff.
 
-**Bundled binaries.** Before the command line is parsed, `main` checks whether
-the running executable ends in a bundle footer (`core/bundle.h`) and, if so,
-runs its image payload through the VM. A binary without a footer is the plain
-compiler, and an unknown payload type is refused rather than ignored. A bundled
-binary never reaches the CLI, so `--bundle` cannot be run from one.
+**Standalone artifacts and applications.** `--compile` writes an image using
+`bytecode/image.h`; `oby-run` executes it without a compiler. `--bundle` appends
+that image to the runtime-only template embedded inside the development tool, or
+the optional template selected by `OBY_RUNNER`. The application contains no compiler, LSP
+or prelude source and executes on its main thread.
 
-Compiling is split so a bundle needs no temporary file: `compile_source` runs
-the frontend over an in-memory buffer, and `compile_file` is the read-then-
-compile case the CLI uses.
+The combined development executable does not serve as the bundle template.
+The runtime runner handles embedded payloads before interpreting its own raw-image
+arguments. See [backends](backends.md) for ownership, APIs and distribution.
 
 ## 8. Tests
 
@@ -249,3 +268,27 @@ registry). It is compiled against the compiler's objects (`src/`, minus
 `main.c`) into its own binary and must exit 0. A test may also drive the built
 compiler through the shell (`tests/relocate_test.c` runs `build/oby` from a
 foreign working directory to check the embedded prelude).
+
+### Member visibility
+
+Declaration syntax carries `ASTNode.is_private`; typed static declarations use
+`AST_MEMBER_ASSIGN.declared_type`. Cloning and source emission preserve both.
+Member symbols record visibility and their declaring type. Semantic checking
+uses a lexical access owner independently of the receiver/default-initializer
+owner, so constructing another type does not grant access to its internals.
+Overloads are selected before checking access. Generic instances share their
+nominal definition's access rights. Completion filtering uses the same access
+predicate and the lexical context recorded on checked expressions.
+Visibility does not change layouts, bytecode, or VM access behavior.
+
+### Implicit instance members
+
+Before checking runtime expressions, bare instance members are normalized to
+`self.member` paths when a lexical receiver is visible. Parameters and captured
+locals shadow members. Non-declaring assignments use the existing member-store
+path after normalization, so ownership, reference rebinding, privacy, overloads,
+and closure capture use the same checks as explicit access. Type annotations
+and declaration targets are not rewritten. Static/unrelated functions cannot
+inherit a receiver from the context that happens to check or instantiate them.
+Synthetic receiver segments have no source token; tooling still points at the
+original member name. Source emission preserves the user's written shorthand.

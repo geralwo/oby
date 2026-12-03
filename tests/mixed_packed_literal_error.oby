@@ -1,0 +1,2 @@
+Pair := struct { int x; float y }
+Pair p = [1, "bad"]

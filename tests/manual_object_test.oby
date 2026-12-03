@@ -1,0 +1,52 @@
+Token := type { text := "" }
+
+make_token := (int id) -> Token {
+    return { text = "token ${id}" }
+}
+
+run := () {
+    token := make_token(1)
+    holder := { saved := token }
+    seen := holder.saved.text
+    assert(seen == "token 1")
+
+    next := make_token(2)
+    holder.saved = next
+    assert(holder.saved.text.length == 7)
+    free(holder)
+
+    explicit_token := make_token(3)
+    object explicit = { saved := explicit_token }
+    assert(explicit.saved.text.length == 7)
+    free(explicit)
+
+    container := { child := { text := "nested ${4}" } }
+    assert(container.child.text.length == 8)
+    free(container)
+}
+
+run()
+
+top_token := make_token(4)
+top_holder := { saved = move top_token }
+assert(top_holder.saved.text.length == 7)
+next_top := make_token(5)
+top_holder.saved = move next_top
+assert(top_holder.saved.text.length == 7)
+free(top_holder)
+
+Returned := type { text := "" }
+make_manual := () -> Returned {
+    return { text := "returned ${6}" }
+}
+return_manual := () -> Returned {
+    holder := make_manual()
+    return holder
+}
+free_returned := () {
+    Returned holder = return_manual()
+    free(holder)
+}
+free_returned()
+
+print("manual object ok\n")

@@ -1,0 +1,5 @@
+Node := type { value := 0 }
+Bucket := type {
+    Node[] items = []
+    push := (Node node) { self.items.push(node) }
+}

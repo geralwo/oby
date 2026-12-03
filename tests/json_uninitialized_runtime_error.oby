@@ -1,0 +1,3 @@
+// NONE is an uninitialized value, not JSON null.
+value := Json()
+print(value.to_string())

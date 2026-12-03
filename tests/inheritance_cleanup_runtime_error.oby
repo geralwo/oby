@@ -1,0 +1,18 @@
+type Parent = {
+    owned := [1, 2, 3]
+    run := () {}
+}
+type Child extends Parent = {
+    extra := [4, 5, 6]
+    override run := () {
+        temporary := [7, 8, 9]
+        assert(temporary.length == 3)
+        panic("inheritance error cleanup")
+    }
+}
+exercise := () {
+    Child child = {}
+    ref<Parent> base = child
+    base.run()
+}
+exercise()

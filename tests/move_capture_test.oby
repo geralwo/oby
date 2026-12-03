@@ -1,0 +1,30 @@
+State := type { count := 0; text := "" }
+
+counter := () -> () -> int {
+    State state = { text = "capture ${1}" }
+    return () [move state] -> int {
+        state.count += 1
+        return state.count
+    }
+}
+
+once := () -> () -> State {
+    State state = { count = 42 }
+    return () [move state] -> State { return move state }
+}
+
+exercise := () {
+    next := counter()
+    assert(next() == 1 and next() == 2)
+    take := once()
+    state := take()
+    assert(state.count == 42)
+    assert(take() == null)
+    free(take)
+    assert(state.count == 42)
+    ref<State> view = state
+    read := () -> int { return view.count }
+    assert(read() == 42)
+}
+for (iteration := 0; iteration < 100; iteration += 1) { exercise() }
+print("move captures ok\n")

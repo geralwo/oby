@@ -1,0 +1,7 @@
+int value = 3
+double other = 2.5
+ref<double> wrong = ref<double>(value)
+ref<int> reference = value
+incompatible := ref<double>(reference)
+void_pointer := ref<void>(value)
+not_a_type := ref<MissingType>(value)

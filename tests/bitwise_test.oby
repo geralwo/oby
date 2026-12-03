@@ -2,11 +2,11 @@
 // precedence (bitwise binds tighter than comparisons).
 // Self-check: `1 / cond` fails the run when a condition is false.
 
-check = (int cond) {
+check := (int cond) {
 	print(int::to_str(1 / cond))
 }
 
-flags = 5
+flags := 5
 check(flags & 4 != 0)                   // (flags & 4) != 0
 check((flags & 2) == 0)
 check(flags | 2 == 7)
@@ -33,13 +33,13 @@ check(1 << 4 | 1 << 2 == 0x14)          // building a mask
 // `>>` is arithmetic for signed values and logical for unsigned ones.
 check(-8 >> 1 == -4)
 check(int64(0) - int64(1) >> 1 == int64(-1))
-u = uint(0) - uint(1)
+u := uint(0) - uint(1)
 check(u >> 4 == uint(268435455))
-big = uint64(1) << 63
+big := uint64(1) << 63
 check(big >> 63 == uint64(1))
 
 // Compound forms.
-f = 0
+f := 0
 f |= 4
 f |= 1
 f &= 5
@@ -50,12 +50,12 @@ f >>= 1
 check(f == 8)
 
 // Enum items as masks.
-Flags = enum {
+Flags := enum {
 	A = uint(1)
 	B = 2
 	C = 4
 }
-m = Flags::A | Flags::C
+m := Flags::A | Flags::C
 check(uint(m) == 5)
 check(m & Flags::A == Flags::A)
 check(~Flags::A == uint(4294967294))

@@ -170,9 +170,10 @@ none of them changes the language.
   `goto *table[op]`, removes the compare chain/indirect jump of `switch` and
   lets GCC keep the operation counters in registers. Typical 15–30% on
   branch-heavy bytecode. Cost: a GNU extension, and `compile.sh` uses
-  `-pedantic -Werror` — so either build `vm.c` as `gnu11`, use a portable
-  fallback switch, or drop `-pedantic` project-wide. Decide by measurement in
-  Phase 2 (spike both).
+  `-pedantic -Werror` — so either wrap the dispatch in `#pragma GCC diagnostic
+  ignored "-Wpedantic"` (`__extension__` cannot prefix a `goto`), build `vm.c`
+  with `-Wno-pedantic`, or keep the portable `switch`. Decide by measurement in
+  Phase 3 (spike both).
 - **Opcode ordering / hot first.** With a `switch`, ordering matters little
   (GCC makes a jump table); with computed goto, it is free. Keep as a
   measurement-driven final pass.
@@ -342,20 +343,24 @@ Add nothing else here except keeping the loader strict.
 
 ## 6. Measurement (build this first)
 
-No benchmarks exist today. Proposed harness:
+The harness landed in `plans/vm_optimization.md` Phase 0 (2026-10-15); the
+baseline it recorded is §10 below.
 
-- `benchmarks/*.oby`: `loop.oby` (counting/nested), `arith.oby` (int64/double
-  mixes), `array.oby` (index loops, packed elements), `calls.oby` (direct,
-  method, closure), `strings.oby` (builder, interpolation), `game_loop.oby`
-  (input poll + terminal calls + array state, headless-ish), `json.oby`.
-- `bench.sh`: build `-O2`, warm up, N runs, report best/median wall ms per
-  script; same for a `--bundle` image run to track startup.
+- `benchmarks/*.oby`: `loop` (counting/nested), `arith` (int/int64/double/
+  bitwise), `array` (index loops, growth, packed elements), `calls` (direct,
+  method, closure, recursion), `strings` (interpolation, concat, builder, the
+  prelude's search/trim kit), `game_loop` (entity state, movement, all-pairs
+  collision — headless), `json` (parse, build, serialize), `packed` (packed
+  aggregates in objects and arrays), `startup` (the floor).
+- `benchmarks/run.sh` (via `./compile.sh bench [runs] [--bundle]`): build
+  `-O2`, warm up, N runs, report the median wall ms per script; `--bundle`
+  repeats it on standalone executables to separate startup from compilation.
 - `-DVM_STATS` build: per-opcode execution counts (one counter array in the
-  interpreter, printed at exit). This is the profile that decides which fusions
-  and specializations are worth their opcode space.
-- Record the baseline (wall times + top-20 histogram) in this report before
-  Phase 2; record each phase's delta. Wall time is machine-dependent; **opcode
-  counts and instruction counts are the stable signal**.
+  interpreter, printed at exit) plus the `MOVEN` breakdown by size. This is the
+  profile that decides which fusions and specializations are worth their opcode
+  space.
+- Wall time is machine-dependent; **opcode counts and instruction counts are
+  the stable signal**.
 
 Acceptance for the rework: no test regressions (`bash compile.sh test`, 156
 `.oby` + 19 C tests), no benchmark regression, and a recorded median speedup
@@ -415,7 +420,7 @@ no kind sub-switch (the fused compare has its own opcode).
 
 | Risk / question | Mitigation |
 |---|---|
-| Computed goto vs `-pedantic`/C11 | spike both in Phase 2; options: gnu11 for `vm.c`, `__extension__`, or keep switch. Decide by measured delta. |
+| Computed goto vs `-pedantic`/C17 | spike both in Phase 3; options: the `-Wpedantic` pragma around the dispatch, `-Wno-pedantic` for `vm.c`, or keep switch. Decide by measured delta. |
 | Codegen churn from ISA v2 | opcode X-macro + disassembler + full suite at every phase; keep fused forms additive at first, delete old ops only when unused. |
 | Superinstruction explosion | cap the set; require histogram evidence for each; one table row each. |
 | Image v1 breakage | expected (build-coupled); version bump + tests updated deliberately; bundles rebuilt. |
@@ -426,11 +431,172 @@ no kind sub-switch (the fused compare has its own opcode).
 
 ---
 
-## 9. What the plan does with this
+## 9. What the plans do with this
 
-`plans/vm_rework.md` stages the work: baseline+harness → spec+tooling →
-interpreter core → ISA v2+superinstructions → memory integration → docs. Each
-phase is independently shippable and validated by the existing suite plus the
-new benchmarks. Parser/AST/sema/natives are out of the diff by construction;
-the only compiler file in scope is `codegen.c` (emission) and the new bytecode
-optimizer.
+`plans/vm_optimization.md` stages the measured, non-architectural work:
+harness → disassembler → operand folding → interpreter loop → fused opcodes →
+memory verification. `plans/vm_two_level.md` holds the architectural half
+(the bytecode module, the linker, the X-form, the host native table) and is
+gated on a measured ≥10% win. Each phase is independently shippable and
+validated by the existing suite plus the benchmarks. Parser/AST/sema/natives
+are out of the diff by construction; the only compiler file in scope is
+`codegen.c` (emission).
+
+---
+
+## 10. Baseline (2026-10-15)
+
+Recorded before any of `plans/vm_optimization.md`'s optimization phases landed,
+by the harness its Phase 0 built. Reproduce the wall times with
+`bash compile.sh bench 7 --bundle`; the counts come from a `-DVM_STATS` build
+(`build/probe/stats_build.sh`, scratch).
+
+**Environment.** WSL2 on Windows, AMD Ryzen 7 5800X3D, gcc 12.2.0, `-O2`.
+Wall time is machine-dependent and noisy — on this machine a 2× swing between
+sessions is normal, so **`best` is the number to compare** (the
+least-contended run, closest to the work's true cost) and the opcode counts
+are the stable signal.
+
+### 10.1 Wall time (ms, 7 runs)
+
+| benchmark | source best | source median | bundled best | bundled median |
+|---|---|---|---|---|
+| arith | 165 | 175 | 163 | 166 |
+| array | 121 | 132 | 105 | 115 |
+| calls | 100 | 104 | 98 | 101 |
+| game_loop | 61 | 61 | 52 | 55 |
+| json | 142 | 153 | 138 | 142 |
+| loop | 106 | 113 | 100 | 101 |
+| packed | 161 | 164 | 159 | 161 |
+| startup | 15 | 16 | 8 | 9 |
+| strings | 298 | 308 | 291 | 293 |
+
+`startup` is the floor: compiling the prelude and the script costs ~7 ms over
+the bundled run, and every other benchmark runs long enough (60 ms+) that the
+compile is invisible in the source/bundled difference.
+
+### 10.2 Opcode mix
+
+Aggregate over the benchmarks (251 M dispatches; iteration-weighted, so the
+arithmetic-heavy ones dominate):
+
+| opcode | share | opcode | share |
+|---|---|---|---|
+| MOVEN | 34.8% | GETINDEX | 1.7% |
+| LOADK | 12.2% | SETFIELD | 1.4% |
+| ADD_INT | 9.0% | CONV | 1.2% |
+| TEST | 6.9% | SUB_INT | 1.1% |
+| JMP | 6.2% | MUL_INT | 1.0% |
+| GETFIELD | 5.3% | RETURN | 1.0% |
+| COLLECT | 4.5% | CALL | 1.0% |
+| LT | 4.4% | NE | 0.9% |
+| | | PROMOTE | 0.9% |
+| | | APPEND | 0.8% |
+
+Per benchmark, the `MOVEN` share is 26–41%:
+
+| benchmark | dispatches | MOVEN | LOADK | top after those |
+|---|---|---|---|---|
+| arith | 45.6 M | 31.6% | 17.3% | ADD_INT 9.6% |
+| array | 21.8 M | 33.9% | 14.2% | ADD_INT 11.0% |
+| calls | 21.1 M | 40.7% | 7.6% | ADD_INT 9.5% |
+| game_loop | 13.0 M | 37.7% | 6.3% | GETFIELD 11.6% |
+| json | 22.9 M | 25.8% | 13.8% | GETFIELD 8.5% |
+| loop | 25.9 M | 41.0% | 9.0% | ADD_INT 16.7% |
+| packed | 33.6 M | 41.1% | 8.0% | ADD_INT 14.9% |
+| strings | 66.9 M | 32.5% | 13.6% | TEST 9.9% |
+
+### 10.3 The counting loop
+
+`for (local i = 0; i < n; i += 1) { total += i + 1 }` disassembles to **14
+dispatches per iteration** (the exit `JMP` runs once, not per iteration):
+
+```
+ 2  COLLECT
+ 3  MOVEN    t, i          ; condition: i < n
+ 4  MOVEN    u, n
+ 5  LT       c, t, u
+ 6  TEST     c
+ 7  JMP      ->exit
+ 8  MOVEN    v, total      ; total = total + (i + 1)
+ 9  MOVEN    w, i
+10  LOADK    k, 1
+11  ADD_INT  w, w, k
+12  ADD_INT  total, v, w
+13  MOVEN    x, i          ; i += 1
+14  LOADK    k2, 1
+15  ADD_INT  i, x, k2
+16  JMP      ->cond
+```
+
+Four of the five `MOVEN`s are read-only copies of a local into a temporary
+(the condition's two, the `total` read, and the step's `i` read — where the
+destination *is* the local, so `ADD i, i, k` is already correct); the fifth
+feeds a temporary destination (`i + 1` must not clobber `i`). This is the
+yardstick `plans/vm_optimization.md` measures against: **14 → 9 (operand
+folding, §11.3) → 6 (fused opcodes)**.
+
+---
+
+## 11. Phase 2: operand folding (2026-10-15)
+
+`plans/vm_optimization.md` Phase 2: an operand that is a bare local read
+borrows the local's register instead of being copied into a temporary. Measured
+against §10 by building the same sources with the folding off (a scratch
+`-DOBY_NO_FOLD` switch, since removed), so both columns are the same scripts on
+the same machine, back to back.
+
+### 11.1 Dispatches
+
+| benchmark | before | after | change |
+|---|---|---|---|
+| arith | 45.60 M | 32.00 M | −29.8% |
+| array | 21.80 M | 17.60 M | −19.3% |
+| calls | 21.14 M | 16.33 M | −22.8% |
+| game_loop | 13.00 M | 10.41 M | −19.9% |
+| json | 22.88 M | 20.79 M | −9.1% |
+| loop | 25.93 M | 15.29 M | −41.0% |
+| packed | 33.60 M | 27.10 M | −19.3% |
+| strings | 66.90 M | 56.10 M | −16.1% |
+| **total** | **250.9 M** | **195.5 M** | **−22.1%** |
+
+### 11.2 Wall time (best of 5, ms)
+
+| benchmark | before | after | change |
+|---|---|---|---|
+| arith | 163 | 112 | −31% |
+| array | 117 | 107 | −9% |
+| calls | 90 | 85 | −6% |
+| game_loop | 59 | 50 | −15% |
+| json | 139 | 135 | −3% |
+| loop | 100 | 62 | −38% |
+| packed | 155 | 142 | −8% |
+| strings | 289 | 253 | −12% |
+
+Wall time tracks the dispatch count on the dispatch-bound benchmarks (`loop`
+−38% against −41% dispatches, `arith` −31% against −30%); the allocation-bound
+ones (`json`, `strings`) move less, as expected.
+
+### 11.3 The counting loop
+
+`for (local i = 0; i < n; i += 1) { total += i + 1 }` is now **9 dispatches
+per iteration**, from 14:
+
+```
+ 2  COLLECT
+ 3  LT       c, i, n
+ 4  TEST     c
+ 5  JMP      ->exit
+ 6  LOADK    k, 1
+ 7  ADD_INT  t, i, k
+ 8  ADD_INT  total, total, t
+ 9  LOADK    k2, 1
+10  ADD_INT  i, i, k2
+11  JMP      ->cond
+```
+
+All five `MOVEN`s are gone — including the one §10.3 called irreducible: the
+copy feeding `i + 1` was `MOVEN t, i` followed by `ADD t, t, k`, and `ADD t, i,
+k` is the same thing with the source borrowed (the destination is a fresh
+temporary, so nothing is clobbered). The remaining target for Phase 4 is
+**9 → 6**.

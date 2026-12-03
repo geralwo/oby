@@ -1,0 +1,7 @@
+// A member enum has one simple name, and shares the member namespace.
+Owner := type {
+	Kind := enum { A }
+	Kind := enum { B }
+	Nested::Kind := enum { C }
+}
+

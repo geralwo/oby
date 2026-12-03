@@ -40,6 +40,7 @@ static void t_size(Text *t, size_t v) {
     snprintf(tmp, sizeof tmp, "%zu", v);
     t_put(t, tmp);
 }
+
 static void t_indent(Text *t, int depth) {
     for (int i = 0; i < depth; i++) t_put(t, "    ");
 }
@@ -105,7 +106,7 @@ static void emit_path(Text *t, const ASTNode *node) {
     }
 }
 
-/* An element of `T[N]` or `packed T[N]`: a function type needs its own
+/* An element of `T[N]` or `struct T[N]`: a function type needs its own
    parentheses, or the suffix would attach to the result instead of the
    function (`((int) -> int)[]`). */
 static void emit_suffixed_element(Text *t, const ASTNode *element) {
@@ -135,6 +136,7 @@ static void emit_type(Text *t, const ASTNode *node) {
             Array *params = node->as.func_type.params;
             for (size_t i = 0; i < array_length(params); i++) {
                 if (i) t_put(t, ", ");
+                if (node->as.func_type.param_moves && *(bool *)array_get(node->as.func_type.param_moves, i)) t_put(t, "move ");
                 emit_type(t, *(ASTNode **)array_get(params, i));
             }
             t_put(t, ") -> ");
@@ -154,10 +156,16 @@ static void emit_params(Text *t, Array *params) {
         if (i) t_put(t, ", ");
         const char *name = p && p->kind == AST_PARAM ? p->as.param.name : NULL;
         const ASTNode *type = p && p->kind == AST_PARAM ? p->as.param.type : NULL;
+        if (p && p->as.param.moves) t_put(t, "move ");
+        if (p && false) t_put(t, "readonly ");
         if (type) emit_type(t, type);
         if (type && name) t_char(t, ' ');
         if (name) t_put(t, name);
         if (!type && !name) t_put(t, "void");
+        if (p && p->as.param.default_value) {
+            t_put(t, " = ");
+            emit_expr(t, p->as.param.default_value);
+        }
     }
 }
 
@@ -194,7 +202,7 @@ static void emit_table(Text *t, const ASTNode *table, int depth) {
 }
 
 static void emit_extern(Text *t, const ASTNode *node) {
-    t_put(t, "extern ");
+    if (!node->as.extern_def.library) t_put(t, "extern ");
     t_put(t, node->as.extern_def.name ? node->as.extern_def.name : "?");
     t_char(t, '(');
     emit_params(t, node->as.extern_def.params);
@@ -223,6 +231,15 @@ static void emit_func_literal(Text *t, const ASTNode *node, int depth) {
     t_char(t, '(');
     emit_params(t, node->as.func.params);
     t_char(t, ')');
+    if (array_length(node->as.func.move_captures)) {
+        t_put(t, " [");
+        for (size_t i = 0; i < array_length(node->as.func.move_captures); i++) {
+            if (i) t_put(t, ", ");
+            t_put(t, "move ");
+            emit_expr(t, *(ASTNode **)array_get(node->as.func.move_captures, i));
+        }
+        t_char(t, ']');
+    }
     if (node->as.func.ret_type) {
         t_put(t, " -> ");
         emit_type(t, node->as.func.ret_type);
@@ -238,7 +255,8 @@ static void emit_func_literal(Text *t, const ASTNode *node, int depth) {
    calls, member reads, and table, array and function literals — is a primary
    the parser reads as one piece. */
 static bool expr_plain(const ASTNode *n) {
-    return n->kind != AST_BINARY_EXPR && n->kind != AST_UNARY_EXPR;
+    return n->kind != AST_BINARY_EXPR && n->kind != AST_UNARY_EXPR &&
+           n->kind != AST_CONDITIONAL_EXPR;
 }
 
 static void emit_expr(Text *t, const ASTNode *node) {
@@ -267,6 +285,18 @@ static void emit_expr(Text *t, const ASTNode *node) {
             emit_path(t, node);
             break;
         case AST_CALL: {
+            if (node->token.kind == TOKEN_REGEX) {
+                t_token(t, node->token);
+                break;
+            }
+            if (node->token.kind == TOKEN_REGEX_MATCH) {
+                t_char(t, '(');
+                emit_expr(t, *(ASTNode **)array_get(node->as.call.args, 0));
+                t_put(t, " =~ ");
+                emit_expr(t, *(ASTNode **)array_get(node->as.call.args, 1));
+                t_char(t, ')');
+                break;
+            }
             emit_expr(t, node->as.call.callee);
             t_char(t, '(');
             Array *args = node->as.call.args;
@@ -315,8 +345,18 @@ static void emit_expr(Text *t, const ASTNode *node) {
             break;
         case AST_UNARY_EXPR:
             t_token(t, node->as.unary.op);
-            t_char(t, ' ');
+            // Parenthesize the operand so `(not name) { ... }` cannot be
+            // mistaken for a function literal with a typed parameter.
+            t_put(t, " (");
             emit_expr(t, node->as.unary.operand);
+            t_char(t, ')');
+            break;
+        case AST_CONDITIONAL_EXPR:
+            emit_expr(t, node->as.conditional.cond);
+            t_put(t, " ? ");
+            emit_expr(t, node->as.conditional.then_expr);
+            t_put(t, " : ");
+            emit_expr(t, node->as.conditional.else_expr);
             break;
         case AST_FUNC_LITERAL:
             emit_func_literal(t, node, 0);
@@ -339,6 +379,21 @@ static void emit_expr(Text *t, const ASTNode *node) {
             }
             t_char(t, ']');
             break;
+        case AST_EXTERN_BLOCK:
+            if (node->as.extern_block.name) {
+                t_put(t, node->as.extern_block.name);
+                t_put(t, " := ");
+            }
+            t_put(t, "extern \"C\" ");
+            t_quoted(t, node->as.extern_block.library, strlen(node->as.extern_block.library), '"');
+            t_put(t, " {\n");
+            for (size_t i = 0; i < array_length(node->as.extern_block.declarations); i++) {
+                t_indent(t, 1);
+                emit_stmt(t, *(ASTNode **)array_get(node->as.extern_block.declarations, i), 1);
+                t_char(t, '\n');
+            }
+            t_char(t, '}');
+            break;
         case AST_EXTERN_DEF:
             emit_extern(t, node);
             break;
@@ -353,6 +408,8 @@ static void emit_expr(Text *t, const ASTNode *node) {
 
 static void emit_stmt(Text *t, const ASTNode *node, int depth) {
     if (!node) return;
+    if (node->is_private) t_put(t, "private ");
+    if (node->is_override) t_put(t, "override ");
     switch (node->kind) {
         case AST_USE:
             t_put(t, "use \"");
@@ -361,19 +418,18 @@ static void emit_stmt(Text *t, const ASTNode *node, int depth) {
             break;
 
         case AST_BIND:
-            if (node->as.bind.is_local) t_put(t, "local ");
             if (node->as.bind.type) {
                 emit_type(t, node->as.bind.type);
                 t_char(t, ' ');
             }
             t_put(t, node->as.bind.name ? node->as.bind.name : "?");
-            t_put(t, " = ");
+            t_put(t, node->as.bind.type ? " = " : " := ");
             emit_expr(t, node->as.bind.value);
             break;
 
         case AST_ASSIGN:
             emit_expr(t, node->as.assign.target);
-            t_put(t, " = ");
+            t_put(t, node->as.assign.is_declaration ? " := " : " = ");
             emit_type_params_decl(t, node->as.assign.value);
             emit_expr(t, node->as.assign.value);
             break;
@@ -387,6 +443,10 @@ static void emit_stmt(Text *t, const ASTNode *node, int depth) {
             break;
 
         case AST_MEMBER_ASSIGN:
+            if (node->as.member_assign.declared_type) {
+                emit_type(t, node->as.member_assign.declared_type);
+                t_char(t, ' ');
+            }
             if (node->as.member_assign.target) {
                 emit_expr(t, node->as.member_assign.target);
                 t_put(t, node->as.member_assign.is_static ? "::" : ".");
@@ -394,7 +454,7 @@ static void emit_stmt(Text *t, const ASTNode *node, int depth) {
                 t_put(t, "::");
             }
             t_put(t, node->as.member_assign.member ? node->as.member_assign.member : "?");
-            t_put(t, " = ");
+            t_put(t, node->as.member_assign.is_declaration && !node->as.member_assign.declared_type ? " := " : " = ");
             emit_type_params_decl(t, node->as.member_assign.value);
             emit_expr(t, node->as.member_assign.value);
             break;
@@ -487,7 +547,7 @@ static void emit_stmt(Text *t, const ASTNode *node, int depth) {
 
         case AST_TYPE_DEF:
             emit_expr(t, node->as.type_def.target);
-            t_put(t, " = type");
+            t_put(t, " := type");
             if (node->as.type_def.type_params) {
                 t_char(t, '<');
                 Array *names = node->as.type_def.type_params;
@@ -498,13 +558,18 @@ static void emit_stmt(Text *t, const ASTNode *node, int depth) {
                 t_char(t, '>');
             }
             t_char(t, ' ');
+            if (node->as.type_def.super_type) {
+                t_put(t, "extends ");
+                emit_type(t, node->as.type_def.super_type);
+                t_char(t, ' ');
+            }
             if (node->as.type_def.body) emit_table(t, node->as.type_def.body, depth);
             else t_put(t, "{}");
             break;
 
         case AST_ENUM_DEF: {
             emit_expr(t, node->as.enum_def.target);
-            t_put(t, " = enum {\n");
+            t_put(t, " := enum {\n");
             Array *items = node->as.enum_def.items;
             for (size_t i = 0; i < array_length(items); i++) {
                 EnumItem *item = (EnumItem *)array_get(items, i);
@@ -523,7 +588,30 @@ static void emit_stmt(Text *t, const ASTNode *node, int depth) {
 
         case AST_PACKED_DEF:
             emit_expr(t, node->as.packed_def.target);
-            t_put(t, " = packed ");
+            t_put(t, " := struct ");
+            if (node->as.packed_def.fields) {
+                t_put(t, "{\n");
+                for (size_t i = 0; i < array_length(node->as.packed_def.fields); i++) {
+                    ASTNode *f = *(ASTNode **)array_get(node->as.packed_def.fields, i);
+                    t_indent(t, depth + 1);
+                    if (f->is_private) t_put(t, "private ");
+                    emit_type(t, f->as.param.type);
+                    t_char(t, ' ');
+                    t_put(t, f->as.param.name);
+                    t_char(t, '\n');
+                }
+                if (node->as.packed_def.body) {
+                    Array *statics = node->as.packed_def.body->as.table.fields;
+                    for (size_t i = 0; i < array_length(statics); i++) {
+                        t_indent(t, depth + 1);
+                        emit_stmt(t, *(ASTNode **)array_get(statics, i), depth + 1);
+                        t_char(t, '\n');
+                    }
+                }
+                t_indent(t, depth);
+                t_char(t, '}');
+                break;
+            }
             emit_suffixed_element(t, node->as.packed_def.element);
             t_char(t, '[');
             t_size(t, node->as.packed_def.count);
@@ -617,6 +705,8 @@ static void dump_names(Text *t, Array *names) {
 
 static void dump_node(Text *t, const ASTNode *node) {
     if (!node) { t_char(t, '-'); return; }
+    if (node->is_private) t_put(t, "private ");
+    if (node->is_override) t_put(t, "override ");
     switch (node->kind) {
         case AST_PROGRAM:
             t_put(t, "(program ");
@@ -631,9 +721,19 @@ static void dump_node(Text *t, const ASTNode *node) {
             break;
 
         case AST_PACKED_DEF:
-            t_put(t, "(packed-def ");
+            t_put(t, "(struct-def ");
             dump_node(t, node->as.packed_def.target);
             t_char(t, ' ');
+            if (node->as.packed_def.fields) {
+                t_put(t, "fields=");
+                dump_list(t, node->as.packed_def.fields);
+                if (node->as.packed_def.body) {
+                    t_put(t, " body=");
+                    dump_node(t, node->as.packed_def.body);
+                }
+                t_char(t, ')');
+                break;
+            }
             dump_node(t, node->as.packed_def.element);
             t_put(t, " count=");
             t_size(t, node->as.packed_def.count);
@@ -645,6 +745,10 @@ static void dump_node(Text *t, const ASTNode *node) {
         case AST_TYPE_DEF:
             t_put(t, "(type-def ");
             dump_node(t, node->as.type_def.target);
+            if (node->as.type_def.super_type) {
+                t_put(t, " extends=");
+                dump_node(t, node->as.type_def.super_type);
+            }
             t_put(t, " params=");
             dump_names(t, node->as.type_def.type_params);
             t_char(t, ' ');
@@ -689,6 +793,13 @@ static void dump_node(Text *t, const ASTNode *node) {
         case AST_FUNC_TYPE:
             t_put(t, "(func-type ");
             dump_list(t, node->as.func_type.params);
+            t_put(t, " moves=");
+            for (size_t i = 0; i < array_length(node->as.func_type.params); i++)
+                t_char(t, node->as.func_type.param_moves && *(bool *)array_get(node->as.func_type.param_moves, i) ? '1' : '0');
+
+
+
+
             t_char(t, ' ');
             dump_node(t, node->as.func_type.ret);
             t_char(t, ')');
@@ -697,8 +808,6 @@ static void dump_node(Text *t, const ASTNode *node) {
         case AST_BIND:
             t_put(t, "(bind name=");
             dump_str(t, node->as.bind.name);
-            t_put(t, " local=");
-            t_char(t, node->as.bind.is_local ? '1' : '0');
             t_char(t, ' ');
             dump_node(t, node->as.bind.type);
             t_char(t, ' ');
@@ -707,7 +816,7 @@ static void dump_node(Text *t, const ASTNode *node) {
             break;
 
         case AST_ASSIGN:
-            t_put(t, "(assign ");
+            t_put(t, node->as.assign.is_declaration ? "(declare " : "(assign ");
             dump_node(t, node->as.assign.target);
             t_char(t, ' ');
             dump_node(t, node->as.assign.value);
@@ -725,7 +834,12 @@ static void dump_node(Text *t, const ASTNode *node) {
             break;
 
         case AST_MEMBER_ASSIGN:
-            t_put(t, "(member-assign ");
+            if (node->as.member_assign.declared_type) {
+                t_put(t, "typed ");
+                dump_node(t, node->as.member_assign.declared_type);
+                t_char(t, ' ');
+            }
+            t_put(t, node->as.member_assign.is_declaration ? "(member-declare " : "(member-assign ");
             dump_node(t, node->as.member_assign.target);
             t_put(t, " member=");
             dump_str(t, node->as.member_assign.member);
@@ -799,6 +913,15 @@ static void dump_node(Text *t, const ASTNode *node) {
             t_token(t, node->as.unary.op);
             t_char(t, ' ');
             dump_node(t, node->as.unary.operand);
+            t_char(t, ')');
+            break;
+        case AST_CONDITIONAL_EXPR:
+            t_put(t, "(conditional ");
+            dump_node(t, node->as.conditional.cond);
+            t_char(t, ' ');
+            dump_node(t, node->as.conditional.then_expr);
+            t_char(t, ' ');
+            dump_node(t, node->as.conditional.else_expr);
             t_char(t, ')');
             break;
 
@@ -922,6 +1045,10 @@ static void dump_node(Text *t, const ASTNode *node) {
         case AST_FUNC_LITERAL:
             t_put(t, "(func params=");
             dump_list(t, node->as.func.params);
+            t_put(t, " captures=");
+            dump_list(t, node->as.func.move_captures);
+
+
             t_put(t, " ret=");
             dump_node(t, node->as.func.ret_type);
             t_put(t, " type-params=");
@@ -931,6 +1058,15 @@ static void dump_node(Text *t, const ASTNode *node) {
             t_char(t, ')');
             break;
 
+        case AST_EXTERN_BLOCK:
+            t_put(t, "(extern-block ");
+            dump_str(t, node->as.extern_block.name);
+            t_char(t, ' ');
+            dump_str(t, node->as.extern_block.library);
+            t_char(t, ' ');
+            dump_list(t, node->as.extern_block.declarations);
+            t_char(t, ')');
+            break;
         case AST_EXTERN_DEF:
             t_put(t, "(extern name=");
             dump_str(t, node->as.extern_def.name);
@@ -944,8 +1080,15 @@ static void dump_node(Text *t, const ASTNode *node) {
         case AST_PARAM:
             t_put(t, "(param name=");
             dump_str(t, node->as.param.name);
+            t_put(t, node->as.param.moves ? " move=1" : " move=0");
+
+
             t_char(t, ' ');
             dump_node(t, node->as.param.type);
+            if (node->as.param.default_value) {
+                t_put(t, " default=");
+                dump_node(t, node->as.param.default_value);
+            }
             t_char(t, ')');
             break;
 

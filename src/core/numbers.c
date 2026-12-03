@@ -1,6 +1,8 @@
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <inttypes.h>
+#include <math.h>
 #include "core/numbers.h"
 #include "core/string.h"
 #include "native/native.h"
@@ -10,6 +12,7 @@ typedef struct { int64_t i; } int64_args;
 typedef struct { uint32_t u; } uint_args;
 typedef struct { uint64_t u; } uint64_args;
 typedef struct { double d; } double_args;
+typedef struct { float f; } float_args;
 
 /* One formatter serves `int` and `int64`: the value is 64-bit either way, so
    they print identically. */
@@ -70,6 +73,19 @@ static void nat_int_from_uint(void *args, void *result) {
     *(int32_t *)result = (int32_t)a->u;
 }
 
+/* int_from_float(float f) -> int: checked truncation toward zero. */
+static void nat_int_from_float(void *args, void *result) {
+    float_args *a = args;
+    double value = a->f;
+    int32_t converted = 0;
+    /* Compare in double: INT32_MAX rounds up to 2^31 as a float. */
+    if (!isfinite(value) || value < -2147483648.0 || value >= 2147483648.0)
+        native_error("int(float) requires a finite value in the int range");
+    else
+        converted = (int32_t)value;
+    memcpy(result, &converted, sizeof converted);
+}
+
 static void nat_int64_from_uint64(void *args, void *result) {
     uint64_args *a = args;
     *(int64_t *)result = (int64_t)a->u;   /* 64-bit sign flips are bit-identical */
@@ -125,16 +141,17 @@ static void nat_double_to_str(void *args, void *result) {
 }
 
 void numbers_register_natives(void) {
-    native_add("int_to_str", nat_int_to_str, "(int) -> String");
-    native_add("int64_to_str", nat_int64_to_str, "(int64) -> String");
+    native_add_borrowing("int_to_str", nat_int_to_str, "(int) -> String", true);
+    native_add_borrowing("int64_to_str", nat_int64_to_str, "(int64) -> String", true);
     native_add("byte_from_int", nat_byte_from_int, "(int) -> byte");
     native_add("uint_from_int", nat_uint_from_int, "(int) -> uint");
     native_add("uint_from_int64", nat_uint_from_int64, "(int64) -> uint");
     native_add("uint_from_uint64", nat_uint_from_uint64, "(uint64) -> uint");
     native_add("int_from_uint", nat_int_from_uint, "(uint) -> int");
+    native_add("int_from_float", nat_int_from_float, "(float) -> int");
     native_add("int64_from_uint64", nat_int64_from_uint64, "(uint64) -> int64");
     native_add("uint64_from_int64", nat_uint64_from_int64, "(int64) -> uint64");
-    native_add("uint_to_str", nat_uint_to_str, "(uint) -> String");
-    native_add("uint64_to_str", nat_uint64_to_str, "(uint64) -> String");
-    native_add("double_to_str", nat_double_to_str, "(double) -> String");
+    native_add_borrowing("uint_to_str", nat_uint_to_str, "(uint) -> String", true);
+    native_add_borrowing("uint64_to_str", nat_uint64_to_str, "(uint64) -> String", true);
+    native_add_borrowing("double_to_str", nat_double_to_str, "(double) -> String", true);
 }

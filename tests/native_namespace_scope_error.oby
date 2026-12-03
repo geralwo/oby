@@ -1,0 +1,6 @@
+Fixture := extern "C" "libfixture.so" {
+    Point := struct { int x; double y }
+    shift(Point point, int delta) -> Point
+}
+Point leaked = [1,2.5]
+shift(1,2)

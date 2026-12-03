@@ -1,0 +1,120 @@
+==================
+Owning and reference storage
+==================
+type Link = ref<Node>
+links := List<ref<Node>>()
+identity := (Node node) -> Node { return node }
+
+---
+
+(source_file
+  (type_alias
+    (identifier)
+    (generic_expression
+      (identifier)
+      (type_arguments
+        (identifier))))
+  (assignment
+    (identifier)
+    (call_expression
+      (generic_expression
+        (identifier)
+        (type_arguments
+          (generic_expression
+            (identifier)
+            (type_arguments
+              (identifier)))))))
+  (assignment
+    (identifier)
+    (function_literal
+      (parameter
+        (identifier)
+        (identifier))
+      (identifier)
+      (block
+        (return_statement
+          (identifier))))))
+
+==================
+Move contracts and captures
+==================
+
+consume := (move Node node) -> Node { return move node.child }
+identity := (ref<String> text) -> ref<String> { return text }
+factory := () { state := [7]; return () [move state] -> int { return state[0] } }
+callback := (move Node) -> Node
+move := (int n) -> int { return n }
+value := move(3)
+
+---
+
+(source_file
+  (assignment
+    (identifier)
+    (function_literal
+      (parameter
+        (unary_expression
+          (identifier))
+        (identifier))
+      (identifier)
+      (block
+        (return_statement
+          (unary_expression
+            (member_expression
+              (identifier)
+              (identifier)))))))
+  (assignment
+    (identifier)
+    (function_literal
+      (parameter
+        (generic_expression
+          (identifier)
+          (type_arguments
+            (identifier)))
+        (identifier))
+      (generic_expression
+        (identifier)
+        (type_arguments
+          (identifier)))
+      (block
+        (return_statement
+          (identifier)))))
+  (assignment
+    (identifier)
+    (function_literal
+      (block
+        (assignment
+          (identifier)
+          (array_literal
+            (number)))
+        (return_statement
+          (function_literal
+            (capture_list
+              (identifier))
+            (identifier)
+            (block
+              (return_statement
+                (array_type
+                  (identifier)
+                  (number)))))))))
+  (assignment
+    (identifier)
+    (function_type
+      (unary_expression
+        (identifier))
+      (identifier)))
+  (assignment
+    (identifier)
+    (function_literal
+      (parameter
+        (identifier)
+        (identifier))
+      (identifier)
+      (block
+        (return_statement
+          (identifier)))))
+  (assignment
+    (identifier)
+    (unary_expression
+      (parenthesized_expression
+        (number)))))

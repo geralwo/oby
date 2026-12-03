@@ -1,0 +1,6 @@
+// The floor: compiling the prelude and the script, then running almost
+// nothing. In the source run this is the compile cost; in the `--bundle` run
+// it is startup alone. Every other benchmark's time is read against it.
+
+x := 1
+print(int::to_str(x))

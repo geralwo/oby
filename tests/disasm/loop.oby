@@ -1,0 +1,23 @@
+// The disassembler's golden input: a counting loop and a nested one, so the
+// listing covers the loop-control shapes every later phase of
+// `plans/vm_optimization.md` changes. Compiled by `tests/disasm_test.c`, never
+// run — the names are distinctive so the test can pick these functions out of
+// the prelude's.
+
+probe_loop := (int n) -> int {
+	total := 0
+	for (i := 0; i < n; i += 1) {
+		total += i
+	}
+	return total
+}
+
+probe_nested := (int n) -> int {
+	total := 0
+	for (i := 0; i < n; i += 1) {
+		for (j := 0; j < n; j += 1) {
+			total += 1
+		}
+	}
+	return total
+}

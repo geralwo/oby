@@ -1,0 +1,32 @@
+type Reader = (List<String>) -> int
+
+read := (List<String> items) -> int { return items.length() }
+another := (List<String> items) -> int { return items.at(0).length }
+
+invoke := (Reader reader, List<String> items) -> int {
+    return reader(items)
+}
+
+run := () {
+    items := List<String>()
+    items.push("value ${1}")
+    Reader reader = read
+    reader = another
+    view := items.at(0)
+    assert(reader(items) == 7)
+    assert(invoke(reader, items) == 7)
+    assert(view == "value 1")
+
+    inferred := read
+    inferred = another
+    assert(inferred(items) == 7)
+    assert(view.length == 7)
+
+    plain := (List<String> values) -> int { return values.length() }
+    plain = (List<String> values) -> int { return values.at(0).length }
+    assert(plain(items) == 7)
+    assert(view.length == 7)
+}
+
+run()
+print("readonly callbacks ok\n")

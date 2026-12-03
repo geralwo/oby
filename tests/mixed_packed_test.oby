@@ -1,0 +1,51 @@
+Vec := struct { float x; float y }
+Item := struct { byte tag; int id; double weight; Vec position }
+Item::new := (byte tag, int id, double weight, Vec pos) -> Item {
+    return [tag, id, weight, pos]
+}
+change := (Item value) -> Item {
+    value.id += 2
+    value.position.x = 3.5f
+    return value
+}
+value := Item(7, 40, 2.5, [1.0f, 2.0f])
+print("${value.tag}\n")
+print("${value.id}\n")
+print("${value.weight}\n")
+print("${value.position.y}\n")
+value = change(value)
+print("${value.id}\n")
+print("${value.position.x}\n")
+copy := value
+copy.id = 99
+print("${value.id}\n")
+print("${copy.id}\n")
+zero := Item()
+print("${zero.id}\n")
+print("${zero.position.x}\n")
+Box := type { Item item = Item() }
+Box box = {}
+box.item.position.y = 9.0f
+print("${box.item.position.y}\n")
+items := [value, copy]
+items[0].position.y = 8.0f
+print("${items[0].position.y}\n")
+print("${value.position.y}\n")
+Item literal = [1, 2, 3.0, [4.0f, 5.0f]]
+print("${literal.position.x}\n")
+
+// Nested homogeneous inline values also write back through heap arrays.
+ItemPair := struct Item[2]
+ItemPair pair = [value, copy]
+pairs := [pair]
+pairs[0][1].position.x = 12.0f
+print("${pairs[0][1].position.x}\n")
+// Inline structs stay plain values when used by generic code.
+identity := <T>(T v) -> T { return v }
+restored := identity<Item>(literal)
+print("${restored.id}\n")
+// Qualified definitions share the same field layout.
+Scope := type {}
+Scope::Point := struct { int x; double y }
+Scope::Point point = [6, 7.5]
+print("${point.y}\n")

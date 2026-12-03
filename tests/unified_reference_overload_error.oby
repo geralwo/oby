@@ -1,0 +1,3 @@
+f := (ref<int> value) {}
+f := (ref<double> value) {}
+f(null)

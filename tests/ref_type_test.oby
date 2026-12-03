@@ -1,0 +1,61 @@
+Item := type {
+    number := 0
+    copy := () -> Item { return { number = self.number } }
+}
+type ItemRef = ref<Item>
+
+run := () {
+    items := List<Item>()
+    refs := List<ref<Item>>()
+    Item first = { number = 7 }
+    refs.push(first)
+    items.push(first)
+    assert(first.number == 7 and refs.at(0).number == 7)
+    items.push(first.copy())
+    items.at(1).number = 9
+    assert(first.number == 7)
+    refs.clear()
+    assert(items.at(0).number == 7)
+    refs.push(first)
+    copied_refs := refs.clone()
+    free(copied_refs)
+    assert(first.number == 7)
+    copied_items := items.clone((Item item) -> Item { return item.copy() })
+    copied_items.at(0).number = 13
+    assert(first.number == 7)
+
+    map := Map<String, ref<Item>>()
+    map.set("first", first)
+    assert(map.get("first", null).number == 7)
+    map.clear()
+    assert(first.number == 7)
+
+    key := "lookup ${42}"
+    owned_values := Map<ref<String>, Item>()
+    owned_values.set(key, first.copy())
+    assert(owned_values.get(key, null).number == 7)
+    free(owned_values)
+    assert(key == "lookup 42")
+
+    set := Set<ref<Item>>()
+    set.add(first)
+    set.clear()
+    assert(first.number == 7)
+    free(set)
+
+    ref<Item>[] array = [first]
+    array.push(items.at(1))
+    view := array.pop()
+    free(array)
+    assert(view.number == 9)
+
+    ItemRef alias = first
+    assert(alias.number == 7)
+    free(refs)
+    free(map)
+    taken := items.remove(0)
+    free(items)
+    assert(taken.number == 7)
+}
+run()
+print("ref types ok\n")

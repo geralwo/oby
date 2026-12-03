@@ -1,0 +1,53 @@
+use "bindings.oby"
+run := () {
+    text := fixture_text("direct")
+    assert(text == "direct")
+    byte byte_result = fixture_small(254)
+    assert(byte_result == 255)
+    float f = 1.25
+    assert(fixture_float(f) == 1.75)
+    uint64 forty = 40
+    uint64 forty_two = 42
+    uint64 ten = 10
+    byte four = 4
+    int64 mixed = fixture_mix(-5, 2.5, forty, f, four)
+    assert(mixed == 42)
+    int first = 40
+    fixture_store(first, 2)
+    assert(first == 42)
+    int second = 10
+    ref<int> pointer = first
+    fixture_rebind(ref pointer, second)
+    pointer = 11
+    assert(first == 42 and second == 11)
+    FixturePoint inner = [7, 0.5]
+    FixtureNested nested = [inner, ten]
+    nested_result := fixture_nested(nested, 2.0, forty_two)
+    assert(nested_result.point.id == 7 and nested_result.point.weight == 2.5)
+    assert(nested_result.marker == forty_two and nested.marker == ten)
+    byte[] empty = []
+    assert(sum_bytes(empty) == 0)
+    session := fixture_session_create()
+    assert(session != null and fixture_sessions_alive() == 1)
+    FixturePoint point = [40, 2.5]
+    shifted := fixture_shift(point, 2)
+    assert(shifted.id == 42 and shifted.weight == 3.0)
+    widget := fixture_widget_create(session, 42)
+    assert(widget != null and fixture_widget_value(widget) == 42)
+    fixture_widget_destroy(widget)
+    label := make_label(session, "ffi", 42)
+    assert(label == "ffi:42")
+    byte[] data = [1, 2, 3]
+    assert(sum_bytes(data) == 6)
+    invert_bytes(data)
+    assert(data[0] == 254 and data[1] == 253 and data[2] == 252)
+    stats := fixture_stats(session)
+    assert(stats.live == 0 and stats.created == stats.destroyed)
+    assert(stats.strings_created == stats.strings_freed and stats.strings_created == 1)
+    assert(stats.wrong_thread == 0)
+    failure := fixture_failure(session)
+    assert(failure != "")
+    fixture_session_destroy(session)
+    assert(fixture_sessions_alive() == 0)
+}
+run()

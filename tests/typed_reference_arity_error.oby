@@ -1,0 +1,4 @@
+int value = 3
+missing_value := ref<int>()
+extra_value := ref<int>(value, value)
+extra_type := ref<int, double>(value)

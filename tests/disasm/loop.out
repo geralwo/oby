@@ -1,0 +1,34 @@
+; probe_loop  frame=16  code=12  params=1
+    0  LOADK        R4    K0    int     ; int 0
+    1  LOADK        R8    K1    int     ; int 0
+    2  LT           R12, R8, R0  ; int
+    3  TEST         R12  ; int
+    4  JMP          -> 9
+    5  ADD_INT      R4, R4, R8  ; int
+    6  LOADK        R12   K2    int     ; int 1
+    7  ADD_INT      R8, R8, R12  ; int
+    8  JMP          -> 2
+    9  MOVEN        R12, R4, 4 bytes
+   10  RETURN       R12, 4 bytes  ; packed
+   11  RETURN       R0, 0 bytes  ; packed
+; probe_nested  frame=20  code=20  params=1
+    0  LOADK        R4    K0    int     ; int 0
+    1  LOADK        R8    K1    int     ; int 0
+    2  LT           R12, R8, R0  ; int
+    3  TEST         R12  ; int
+    4  JMP          -> 17
+    5  LOADK        R12   K2    int     ; int 0
+    6  LT           R16, R12, R0  ; int
+    7  TEST         R16  ; int
+    8  JMP          -> 14
+    9  LOADK        R16   K3    int     ; int 1
+   10  ADD_INT      R4, R4, R16  ; int
+   11  LOADK        R16   K4    int     ; int 1
+   12  ADD_INT      R12, R12, R16  ; int
+   13  JMP          -> 6
+   14  LOADK        R16   K5    int     ; int 1
+   15  ADD_INT      R8, R8, R16  ; int
+   16  JMP          -> 2
+   17  MOVEN        R16, R4, 4 bytes
+   18  RETURN       R16, 4 bytes  ; packed
+   19  RETURN       R0, 0 bytes  ; packed

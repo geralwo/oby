@@ -1,0 +1,13 @@
+// The wrong forms of a qualified type declaration: an unknown prefix and a
+// redefinition (including a name that already exists as an enum member type).
+// A declaration error stops the compile there, the way any other declaration
+// error does.
+
+Outer := type {}
+
+Terminal::Color := type {}   // cannot redefine 'Color' (an enum member type)
+
+NoSuch::Box := type {}       // unknown type 'NoSuch'
+
+Outer::Dup := type {}
+Outer::Dup := type {}        // cannot redefine 'Dup'

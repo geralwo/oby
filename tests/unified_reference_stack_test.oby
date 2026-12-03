@@ -1,0 +1,30 @@
+LargeFrame := struct int[60]
+recurse := (int depth, ref<int> value) {
+    LargeFrame padding = LargeFrame()
+    padding[0] = depth
+    if depth > 0 { recurse(depth - 1, value) }
+    value += 1
+    assert(padding[0] == depth)
+}
+run := (byte pad, int local) {
+    ref<int> reference = local
+    recurse(80, reference)
+    assert(local == 91)
+    outer := () -> int {
+        int value = 5
+        ref<int> p = value
+        callback := () { p += 1 }
+        callback()
+        return value
+    }
+    assert(outer() == 6)
+    int captured = 5
+    capture_value := () -> int {
+        ref<int> p = captured
+        p += 1
+        return captured
+    }
+    assert(capture_value() == 6 and capture_value() == 7 and captured == 5)
+}
+run(1, 10)
+print("reference stack stability ok\n")

@@ -1,7 +1,7 @@
 // Input: the non-interactive bits. The harness has no pending input, so a
 // non-blocking wait drains nothing.
 
-check = (int cond) {
+check := (int cond) {
 	print(int::to_str(1 / cond))
 }
 

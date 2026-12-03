@@ -1,0 +1,2 @@
+ref<int> p = null
+p = 3

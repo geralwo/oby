@@ -1,0 +1,181 @@
+Counter := type { value := 0 }
+Token := type { text := ""; line := 0 }
+
+make_array := (int n) -> int[] {
+    values := [n, n + 1]
+    return values
+}
+
+make_object := (int n) -> Counter {
+    Counter counter = { value = n }
+    return counter
+}
+
+make_closure := (int n) -> () -> int {
+    read := () -> int { return n }
+    return read
+}
+
+extract_text := () -> String {
+    texts := ["text ${10}"]
+    return texts.pop()
+}
+
+make_reader := (int n) -> () -> int {
+    text := "reader ${n}"
+    return () [move text] -> int { return text.length }
+}
+
+consume_text := (String text) -> int {
+    return text.length
+}
+
+relay_text := (String text) -> ref<String> {
+    return text
+}
+
+type TextRelay = (String) -> ref<String>
+
+saved_text := ""
+save_text := (move String text) {
+    $saved_text = text
+}
+
+Sink := type {
+    accept := (String text) -> int { return text.length }
+}
+
+run := () {
+    numbers := make_array(4)
+    array_alias := numbers
+    array_alias.push(8)
+    array_alias[0] = 6
+    values := numbers
+    assert(values.length == 3 and values[0] == 6 and values[2] == 8)
+
+    counter := make_object(10)
+    counter_alias := counter
+    counter_alias.value = 21
+    counter_alias.value += 1
+    result := counter
+    assert(result.value == 22)
+
+    read := make_closure(31)
+    read_alias := read
+    assert(read_alias() == 31)
+    callback := read
+    // The closure must also survive loop checkpoints in this frame.
+    for (i := 0; i < 3; i += 1) {
+        assert(callback() == 31)
+    }
+
+    Token[] tokens = [{ text = "line ${1}"; line = 1 }]
+    tokens.push({ text = "line ${2}"; line = 2 })
+    tokens.insert(1, { text = "line ${3}"; line = 3 })
+    assert(tokens[1].line == 3)
+    if 1 {
+        view := tokens[1].text
+        assert(view == "line 3")
+    }
+    collected := tokens
+    assert(collected[2].line == 2)
+
+    readers := [make_closure(42), make_closure(43)]
+    reader := readers[1]
+    assert(reader() == 43)
+
+    texts := ["text ${11}", "text ${12}"]
+    view := texts[0]
+    assert(view == "text 11")
+    texts[0] = "text ${13}"
+    value := texts.remove(0)
+    moved_text := value
+    assert(moved_text == "text 13")
+    texts.pop()
+    assert(texts.length == 0)
+
+    Token token = { text = "text ${14}" }
+    view_text := token.text
+    assert(view_text == "text 14")
+    token.text = "text ${15}"
+    new_text := token.text
+    assert(new_text == "text 15")
+    extracted := extract_text()
+    assert(extracted == "text 10")
+
+    input := "text ${16}"
+    texts.push(input)
+    another := "text ${17}"
+    texts[0] = another
+    token.text = "text ${18}"
+    field_input := "text ${19}"
+    token.text = field_input
+    assert(token.text.length == 7)
+    assert(texts.pop() == "text 17")
+
+    fresh := [extract_text()]
+    from_call := fresh.pop()
+    moved_call := from_call
+    assert(moved_call == "text 10")
+
+    pair := { first := "text ${20}"; second := "text ${21}" }
+    first := pair.first
+    pair.second = "text ${22}"
+    assert(first == "text 20")
+    free(pair)
+    read_text := make_reader(42)
+    assert(read_text() == 9)
+    source := "prefix ${42}"
+    sliced := source.slice(7, 9)
+    own_text := sliced
+    own_source := source
+    assert(own_text == "42")
+    assert(own_source == "prefix 42")
+    argument := "one ${1}"
+    assert(consume_text(argument) == 5)
+    assert(consume_text(make_literal_text()) == 5)
+    TextRelay relay = relay_text
+    indirect := "two ${2}"
+    relayed := relay(indirect)
+    assert(relayed == "two 2")
+    saved := "saved ${42}"
+    save_text(saved)
+    assert($saved_text.length == 8)
+
+    Sink sink = {}
+    direct := "item ${1}"
+    assert(sink.accept(direct) == 6)
+    accept := sink.accept
+    through_bound := "item ${12}"
+    assert(accept(through_bound) == 7)
+    free(sink)
+
+    record := { left := { n := 1 }; right := { n := 2 } }
+    left := record.left
+    right := record.right
+    left.n = 3
+    assert(right.n == 2)
+    assert(left.n == 3)
+    free(record)
+}
+
+make_literal_text := () -> String {
+    return "one ${1}"
+}
+run()
+cached := "cache ${1}"
+assert(cached.length == 7)
+cached = "cache ${42}"
+assert(cached.length == 8)
+
+check_manual_holders := () {
+    holder := { text := "manual ${1}" }
+    other_holder := { text := "manual ${2}" }
+    snapshot := holder.text
+    assert(snapshot == "manual 1")
+    free(holder)
+    free(other_holder)
+}
+check_manual_holders()
+
+print("heap ownership ok\n")

@@ -2,8 +2,8 @@
 // not a silent no-op. Both the statement form (a function body) and the
 // expression slot (a literal element) are checked.
 
-f = () {
+f := () {
 	use "does_not_exist.oby"
 }
 
-a = [use "does_not_exist.oby"]
+a := [use "does_not_exist.oby"]

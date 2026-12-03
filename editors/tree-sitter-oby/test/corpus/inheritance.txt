@@ -1,0 +1,113 @@
+==================
+Single inheritance and overrides
+==================
+
+type Base<T> = {
+    value := 0
+    update := (int amount) -> int { return amount }
+    convert := <U>(U input) -> U { return input }
+}
+type Child<T> extends Base<T> = {
+    value = 12
+    override update := (int amount) -> int { return super.update(amount) }
+    override convert := <V>(V input) -> V { return super.convert<V>(input) }
+}
+Legacy := type extends Child<int> {}
+callback := instance.convert<int>
+
+---
+
+(source_file
+  (type_alias
+    (identifier)
+    (type_parameters
+      (identifier))
+    (table_literal
+      (assignment
+        (identifier)
+        (number))
+      (assignment
+        (identifier)
+        (function_literal
+          (parameter
+            (identifier)
+            (identifier))
+          (identifier)
+          (block
+            (return_statement
+              (identifier)))))
+      (assignment
+        (identifier)
+        (function_literal
+          (type_parameters
+            (identifier))
+          (parameter
+            (identifier)
+            (identifier))
+          (identifier)
+          (block
+            (return_statement
+              (identifier)))))))
+  (type_alias
+    (identifier)
+    (type_parameters
+      (identifier))
+    (inheritance_clause
+      (generic_expression
+        (identifier)
+        (type_arguments
+          (identifier))))
+    (table_literal
+      (assignment
+        (identifier)
+        (number))
+      (override_declaration
+        (assignment
+          (identifier)
+          (function_literal
+            (parameter
+              (identifier)
+              (identifier))
+            (identifier)
+            (block
+              (return_statement
+                (call_expression
+                  (member_expression
+                    (identifier)
+                    (identifier))
+                  (identifier)))))))
+      (override_declaration
+        (assignment
+          (identifier)
+          (function_literal
+            (type_parameters
+              (identifier))
+            (parameter
+              (identifier)
+              (identifier))
+            (identifier)
+            (block
+              (return_statement
+                (call_expression
+                  (member_expression
+                    (identifier)
+                    (identifier)
+                    (type_arguments
+                      (identifier)))
+                  (identifier)))))))))
+  (assignment
+    (identifier)
+    (type_literal
+      (inheritance_clause
+        (generic_expression
+          (identifier)
+          (type_arguments
+            (identifier))))
+      (table_literal)))
+  (assignment
+    (identifier)
+    (member_expression
+      (identifier)
+      (identifier)
+      (type_arguments
+        (identifier)))))

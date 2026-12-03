@@ -1,0 +1,34 @@
+// JSON: the prelude's heaviest kit — parsing into a tree, reading it, building
+// and serializing. Allocation-heavy, so it is also the memory benchmark.
+
+doc_text := "{\"name\":\"oby\",\"n\":3,\"f\":2.5,\"ok\":true,\"nil\":null,\"xs\":[10,20,30,40,50],\"nested\":{\"a\":[1,2,3],\"b\":{\"c\":\"deep\"}}}"
+
+parse_loop := (int n) -> int {
+	total := 0
+	for (i := 0; i < n; i += 1) {
+		doc := Json::parse($doc_text)
+		total += doc.length()
+		total += doc.get("xs").length()
+		total += doc.get("nested").get("b").get("c").as_string().length
+		Json::free(doc)
+	}
+	return total
+}
+
+build_loop := (int n) -> int {
+	total := 0
+	for (i := 0; i < n; i += 1) {
+		o := Json::Object()
+		o.set("i", i)
+		o.set("text", "value")
+		arr := Json::Array()
+		arr.push(Json::of_int(i))
+		arr.push(Json::of_string("two"))
+		o.set("arr", arr)
+		total += o.to_string().length
+		Json::free(o)
+	}
+	return total
+}
+
+print(int::to_str(parse_loop(2000) + build_loop(2000)))

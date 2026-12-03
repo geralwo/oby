@@ -35,15 +35,15 @@ A stack value is one of two representations:
 |----------------|-------|------|
 | **Tagged** | `String`, `Array`, `{}` objects, functions, closures, `null` | 8 B (a pointer to the `Obj`) |
 | **Packed** | `byte` 1, `int`/`uint`/`float` 4, `int64`/`uint64`/`double` 8 | raw bytes |
-| **Packed (user)** | `NAME = packed BASE[N]` | `N × sizeof(BASE)` bytes |
+| **Packed (user)** | `NAME = struct BASE[N]` | `N × sizeof(BASE)` bytes |
 
 A tagged value is a bare pointer to a heap value (`include/core/object.h`);
 `null` is `NULL`, and the kind lives in the object's own header. A packed value
-is just its bytes — no tag, no allocation. `vec3i = packed int[3]` is 12 bytes
+is just its bytes — no tag, no allocation. `vec3i = struct int[3]` is 12 bytes
 on the stack; a `String` is 8.
 
 Instructions that touch packed data carry a **`ValueKind`** in their `N` field
-(`include/vm/opcode.h`), so the VM never guesses a width:
+(`include/bytecode/opcode.h`), so the VM never guesses a width:
 
 | Kind | Meaning |
 |------|---------|
@@ -85,10 +85,18 @@ operand from `B+C`; `OP_SBX` sign-extends it for jumps.
 | `LOADK` | `A Bx N` | `R[A] = K[Bx]`, as kind `N` |
 | `LOADNIL` | `A` | `R[A] = null` |
 | `ZERO` | `A B` | zero `B` bytes at `R[A]` |
+| `DROP_TYPED` | `A Bx` | destroy `R[A]` using schema type `Bx` |
+| `DROP_IF` | `A B C` | destroy `R[A]` as type `C` when local byte `R[B]` is set |
+| `STORE_DROP` | `C` | static destructor metadata following an owning store |
+| `EXTRACT_FIELD` `EXTRACT_INDEX` `EXTRACT_UPVAL` | varies | move from and clear an owning slot |
+| `NEWSTRING` | `A` | allocate an initialized empty manual string |
 | `MOVE` | `A B` | copy one tagged value |
 | `MOVEN` | `A B N` | copy `N` bytes |
 | `GETGLOBAL` | `A Bx N` | copy `N` bytes from `G[Bx]` to `R[A]` |
 | `SETGLOBAL` | `A Bx N` | copy `N` bytes from `R[A]` to `G[Bx]` |
+| `SETGLOBAL_TAGGED` | `A Bx N` | replace a tagged global; adjacent static metadata describes old-value destruction. |
+| `MOVE_GLOBAL` | `A Bx` | transfer a tagged global into `R[A]` and clear its old slot |
+| `MANUAL_OBJECT` `TAKE_ARG` `PROMOTE` `ADOPT` `RELEASE` `COLLECT` | reserved | legacy no-ops, not emitted |
 | `ADD_INT` `SUB_INT` `MUL_INT` `DIV_INT` `MOD_INT` | `A B C N` | integer arithmetic, kind `N`; a zero divisor is a runtime error |
 | `ADD_FLOAT` `SUB_FLOAT` `MUL_FLOAT` `DIV_FLOAT` | `A B C N` | float arithmetic, kind `N` |
 | `NEG_INT` `NEG_FLOAT` | `A B N` | negate |
@@ -99,24 +107,23 @@ operand from `B+C`; `OP_SBX` sign-extends it for jumps.
 | `TEST` | `A N` | if `R[A]` is truthy, skip the next instruction |
 | `GETFIELD` | `A B C N` | copy `N` bytes from `R[B].field[C]` to `R[A]` |
 | `SETFIELD` | `A B C N` | copy `N` bytes from `R[C]` to `R[A].field[B]` |
-| `NEWOBJ` | `A Bx N` | allocate an object with `Bx` bytes of field storage; `N` = ownership |
-| `NEWARRAY` | `A B C N` | allocate an array with element size `B` and capacity `C`; `N` = ownership |
-| `APPEND` | `A B N` | append `N` bytes from `R[B]` to the array at `R[A]` |
+| `NEWOBJ` | `A Bx N` | allocate an object with `Bx` bytes of field storage; `N` reserved |
+| `NEWARRAY` | `A B C N` | allocate an array with element size `B` and capacity `C`; `N` reserved |
+| `APPEND` | `A B C N` | append `N` bytes from `R[B]` to the array at `R[A]`. ownership transfer is a compiler contract. |
+| `ARRAY_SWAP` | `A B C` | swap the elements at indices `R[B]` and `R[C]` in `R[A]` |
+| `ARRAY_BORROW` | `A B` | reserved legacy opcode; no compiler-generated borrow guards |
 | `GETINDEX` | `A B C` | `R[A] = arr(R[B])[R[C]]`; `C` is an `int32` index, bounds-checked |
 | `SETINDEX` | `A B C` | `arr(R[A])[R[B]] = R[C]`; `B` is an `int32` index, bounds-checked |
 | `ARRAY_POP` | `A B` | `R[B] = pop(arr(R[A]))`; heap arrays only |
 | `ARRAY_INSERT` | `A B C` | insert `R[C]` into `arr(R[A])` at `int32` index `R[B]` |
 | `ARRAY_REMOVE` | `A B C` | `R[C] = remove(arr(R[A]), int32 index R[B])` |
 | `ARRAY_FIXED` | `A` | mark `arr(R[A])` fixed: it can no longer be resized |
-| `CALL` | `A B C N` | call `R[A]` with `B` arguments; `N` = how the result slot is owned |
+| `CALL` | `A B C N` | call `R[A]` with `B` arguments; `C` and `N` reserved |
 | `CALLNATIVE` | `A B C N` | call native `B`; `C` is the argument block size, `N` = ownership of the result |
 | `RETURN` | `A B N` | return `B` bytes from `R[A]`; `N` = the result is tagged |
 | `CONV` | `A B C N` | convert `R[B]` from kind `C` to kind `N` |
 | `GETUPVAL` | `A B C` | copy `C` bytes from the current closure's upvalue `B` to `R[A]` |
-| `CLOSURE` | `A B C N` | `R[A] = closure(K[B].fn)`, captures copied from `R[C..]`; `N` = ownership |
-| `PROMOTE` | `A` | the tagged value at `R[A]` is script-owned now (see §3) |
-| `RELEASE` | `A` | a store is about to overwrite `R[A]`: demote a frame-owned value to a temporary |
-| `COLLECT` | — | reclaim the current frame's pooled values (see §3) |
+| `CLOSURE` | `A B C N` | `R[A] = closure(K[B].fn)`, captures copied from `R[C..]`; `N` reserved |
 
 `R(i)` denotes the bytes at `stack + base + i`. Tagged operations read those
 bytes as a pointer to an `Obj`; packed operations read them as the kind's C
@@ -133,8 +140,6 @@ typedef struct {
     uint32_t  ip;
     size_t    base;      /* byte offset of R[0] */
     size_t    ret_base;  /* caller's byte offset for results */
-    size_t    pool_base; /* frame pool height at entry: the frame's region */
-    bool      ret_temp;  /* the caller's result slot is a temporary */
 } Frame;
 ```
 
@@ -163,96 +168,35 @@ fn->up_off[B]` into `R[A]`.
 
 Captures are **by value and read-only**: the compiler rejects assigning to a
 captured name, and mutable state is shared by capturing a reference value (an
-object or array) and mutating that. A closure is a heap value; `object::free`
-releases the closure and its captured bytes (not the values they point at).
+object or array) and mutating that. A closure is a heap value; `free`
+releases the closure and recursively destroys explicit owning captures. Default
+heap captures are references; inline captures copy.
 
 The stack starts at `VM_STACK_INIT` (4096 bytes) and doubles as needed; at most
 `VM_FRAMES_MAX` (256) frames may be active.
 
-### The frame pool
+### Static cleanup
 
-A heap value created into a *temporary* register is **frame-owned**: the VM
-appends it to the frame pool (`VM.pool`), a stack of entries with a per-frame
-watermark (`Frame.pool_base`). A durable store — a global, a field, an array
-element, a closure capture, or a returned value — **promotes** it
-(`OBJ_F_PROMOTED`), and a collect frees every entry above the frame's watermark
-that no store promoted.
+The compiler emits typed destruction at lexical exits and expression boundaries.
+`DROP_TYPED` destroys an unconditional root; `DROP_IF` tests a local cleanup
+flag. Ordinary scalar loops emit neither scope instructions nor cleanup records.
+There is no VM scope pool, allocation owner list, child graph or runtime adoption.
 
-An entry has a **kind**:
+Functions reference a shared `DropSchema` describing owning fields, array elements
+and closure captures. `STORE_DROP` metadata at a store describes destruction of
+the replaced slot. Extraction instructions clear the source field/index/global.
+Function cleanup tables record instruction intervals and optional local flags;
+on an error the VM destroys roots live in each frame before unwinding it. Owning
+arguments are also released if entering a compiled call fails. Native move
+parameters implement their own declared contract.
 
-- `POOL_TEMP` — a temporary's value. A loop head reclaims it (the loop head
-dominates the back-edge and every `continue`), and so does a return.
-- `POOL_LOCAL` — a `local`'s value, created into the local's own register. It
-  outlives a loop, so a loop head keeps it; the frame's end reclaims it, and so
-  does the store that overwrites it (`RELEASE`, which *demotes* the old value to
-  a temporary rather than freeing it — an accumulator reads it while the new
-  value is computed).
+The 8-byte object header contains only kind, flags and payload size. Schema
+retention belongs to program/VM/host lifetime, not individual allocations. Script
+arena selection is disabled pending a new static lifetime optimization. Reserved
+legacy ownership opcodes have no authority and are not emitted.
 
-A local declared inside a loop body stays script-owned: a store may overwrite
-it every pass, and the slot's old value cannot be told from a dead temporary's.
-
-- **Creation sites** carry the ownership in `N` (`NEWARRAY`, `NEWOBJ`,
-  `CLOSURE`, `CALLNATIVE`); codegen decides from the consumer and the
-  destination (see "The frame arena" below). A native result that
-  pointer-equals an argument is never pooled — `CALLNATIVE`'s `C` is the
-  argument block size, the guard's bound.
-- **Promotion** is `PROMOTE`, emitted before every durable store of a tagged
-  value. `RETURN` promotes the returned value, or — when the call site's slot is
-  frame-owned (`CALL`'s `N`) — moves its pool entry into the caller's region
-  instead, so the caller's collect (or its own store) reclaims it.
-- **Collect points**: one `COLLECT` at every loop head, `RETURN` for the ending
-  frame's region, and `vm_free` for an aborted run.
-- **`object::free` on a pool-tracked value** defers to the next collect (the
-  pool's entry is the owner); a value whose entry has been popped is
-  script-owned and frees immediately.
-- A `s.buffer` view is embedded in its `String`: promoting a view promotes the
-  string, so the pool cannot free bytes a live view aliases.
-
-The pool is an optimization, never a correctness requirement: a value that
-cannot be pooled (a constant, the interpolation builder, a failed grow) is
-simply script-owned, as before.
-
-**Poison mode** (`-DOBY_POOL_POISON`): a collect poisons the value's payload
-(`0xDD`) and marks it (`Obj.pad`) instead of freeing it, and an arena reset
-poisons the region it rewinds. The memory stays valid, so a read of a value the
-frame reclaimed shows up as wrong output — the suite's goldens catch it —
-rather than as a use-after-free. It is a correctness check, not a memory test:
-the poisoned values are never freed, so a retention measurement under it is
-meaningless.
-
-### The frame arena
-
-A value that is **consumed where it is created** — read by a member access, a
-comparison, an index, a native call, or discarded — never needs the heap at
-all: it lives in the frame arena (`VM.arena`), a chunked bump allocator beside
-the stack, and the collect's watermark reset reclaims it with no per-value
-`free`. The creation instructions' `N` says which of the three applies
-(`OwnKind` in `include/vm/opcode.h`):
-
-| `N` | Ownership |
-|---|---|
-| `OWN_DURABLE` | the script's own storage: plain heap |
-| `OWN_POOLED` | heap, with a frame pool entry (a temporary) |
-| `OWN_ARENA` | the frame arena: reclaimed by its reset |
-| `OWN_LOCAL` | heap, with a frame pool entry (a local's value) |
-
-Codegen decides at the creation site from the consumer: a store, a return, a
-closure capture, an array/object literal element or a call to an OBY function
-may keep the value, so those are heap; everything else is arena. A native
-borrows its arguments and never retains them, so a native call site is arena
-for both its arguments and its result — the call site sets the allocation
-context (`ob_set_arena`), so whatever the native allocates for the result
-(`to_str`, `str_slice`, `str_concat`, `read_*`) lands in the arena too.
-
-A **String** returned from an OBY call may be built in the callee's arena: the
-return keeps it when the caller's slot is arena too (the reset is skipped, and
-the caller's next collect reclaims it), and copies it to the heap otherwise —
-a string copy is invisible, because strings compare by content. Any other kind
-is heap from the start (a copy would change its identity).
-
-`ob_free` on an arena value is a no-op, and an arena array's buffer comes from
-the arena as well (growth copies instead of `realloc`), so the reset releases
-the whole value.
+See [memory](memory.md) for language and host lifetime rules. Earlier versions
+are preserved on `archive/borrow-checker` and `archive/runtime-ownership`.
 
 ## 4. Globals
 
@@ -308,42 +252,32 @@ packed integer is tested as raw bytes, a tagged value is true unless it is
 - `CALL`'s `C` operand is reserved (the VM ignores it).
 - `Function.param_count` is informational; the caller lays out arguments from the
   callee's function type.
-- A pool entry is only ever freed by a collect: `object::free` on a
-  pool-tracked value defers, so no entry can dangle.
-- An arena value is never stored: `PROMOTE` asserts on one, and the codegen
-  classification is what keeps the two apart.
+- Owning slots have known concrete destruction layouts; references never
+  contribute recursive cleanup.
+- Cleanup intervals include only initialized roots and exclude completed handoffs.
+- The programmer keeps references valid and avoids owning cycles.
 
 ## 10. Images
 
-A **program image** is how a compiled program travels inside a bundled
-executable: `oby --bundle` compiles the prelude and the script, `src/vm/image.c`
-writes the result, and the copy of `oby` that carries it loads and runs it — no
-source files, no filesystem. See `docs/oby.md` §12 for the command and
-`plans/done/standalone_executable_bundling.md` for the format at large.
+A program image is an owned, serialized artifact defined in `bytecode/`.
+`oby --compile` writes one; `oby-run` loads it without compiler code. `--bundle`
+appends an image to the runtime-only runner. The format is **17**, with named
+destruction schemas, cleanup tables and a native import manifest.
 
-The layout is a header (magic, format version, native fingerprint,
-`global_size`, function count, entry index) and then one record per function:
-its name, the raw `uint64` instruction array, the constant pool, and the closure
-metadata (`up_off`/`up_size`/`up_total`). Everything is little-endian, field by
-field, so the layout does not depend on the machine. The format version is 3
-(the frame pool's `PROMOTE`/`COLLECT` and the `N` fields above).
+The image reader checks structural metadata and import-table integrity without
+consulting native implementations. `CALLNATIVE` indexes the artifact's own import
+table. `vm_init` receives a `NativeHost`, which resolves declarations by name and
+signature before execution. The VM stores resolved functions separately from the
+artifact; runtime registry order does not affect bytecode operands.
 
-Two properties are worth knowing:
-
-- **The constant pool only carries `int`, `float`, `string` and `function`.**
-  The loader resolves function constants in a second pass, because a constant
-  can name a function that comes later in the image.
-- **An image is coupled to the build that runs it.** `CALLNATIVE` carries a
-  native *id*, which depends on registration order, so the header records FNV-1a
-  over the native names and the loader refuses a mismatch instead of calling the
-  wrong C function. Objects need nothing extra: `NEWOBJ` carries a field count,
-  so no type table travels.
+See [backends](backends.md) for the format, ownership, embedding and distribution
+contracts. The VM library builds without frontend, backend or standard host code.
 
 ## Not yet
 
 - **NaN-boxing** — tagged values are pointers; packing a tag into the pointer
   itself is a separate step.
-- **GC** — heap values are freed manually (`object::free`).
+- **GC** — heap values use automatic ownership cleanup or explicit manual lifetimes.
 - **Superinstructions**, **inline caching**.
 - **Dynamic object member-add overflow** — a member added after a value of that
   type was created has no slot in the older value.

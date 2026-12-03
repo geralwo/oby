@@ -1,168 +1,191 @@
+// The ownership query folds during generic specialization. Heap copies need
+// an explicit copier; inline and reference elements can be copied directly.
+collection_copy := <T>(T value, (T) -> T copier) -> T {
+    if is_owned<T>() {
+        if copier == null { panic("owning collection copies require a copier") }
+        return copier(value)
+    } else {
+        if copier != null { return copier(value) }
+        return value
+    }
+}
+
 // A growable list. `List<T>` is a generic type (`docs/oby.md` §4.7): one
 // concrete list type per element type, holding a real `T[]`, so an `int` stays
 // packed and nothing is boxed or cast.
 //
 // The methods live in the body because a method written outside it would have
 // to name the type's own arguments (`List<T>::push = ...`), which generic
-// declarations do not support yet.
+// declarations do not support yet. The `<`-based sort is the exception: it is a
+// free function (`sort_list`), because a member's body is checked when the type
+// is instantiated, and a `sort` member would make every `List<T>` require `<`
+// on `T` — even one that is never sorted.
 //
-// Members are public: `l.items` is the underlying array.
+// The list owns its backing array and the heap values transferred into it.
 
-List = type<T> {
+List := type<T> {
 	T[] items = []
 
-	::new = () -> List {
+	::new := () -> List {
 		return {}
 	}
 
 	// A list holding a copy of `xs`.
-	::with = (T[] xs) -> List {
-		local l = List::new()
-		for (local i = 0; i < xs.length; i += 1) {
-			l.push(xs[i])
+	::with := (T[] xs, (T) -> T copier = null) -> List {
+		l := List::new()
+		for (i := 0; i < xs.length; i += 1) {
+			if copier == null {
+				l.items.push(collection_copy<T>(xs[i], copier))
+			} else {
+				l.push(copier(xs[i]))
+			}
 		}
 		return l
 	}
 
-	length = () -> int {
-		return items.length
+	length := () -> int {
+		return self.items.length
 	}
 
-	is_empty = () -> int {
-		if items.length == 0 {
+	is_empty := () -> int {
+		if self.items.length == 0 {
 			return 1
 		}
 		return 0
 	}
 
-	push = (T x) {
-		items.push(x)
+	push := (move T x) {
+		self.items.push(x)
 	}
 
 	// The last element; popping an empty list is a runtime error, so check
 	// `length` first.
-	pop = () -> T {
-		return items.pop()
+	pop := () -> T {
+		return self.items.pop()
 	}
 
-	at = (int i) -> T {
-		return items[i]
+	at := (int i) -> ref<T> {
+		return self.items[i]
 	}
 
-	set = (int i, T x) {
-		items[i] = x
+	set := (int i, move T x) {
+		self.items[i] = x
 	}
 
-	insert = (int i, T x) {
-		items.insert(i, x)
+	insert := (int i, move T x) {
+		self.items.insert(i, x)
 	}
 
-	remove = (int i) -> T {
-		return items.remove(i)
+	remove := (int i) -> T {
+		return self.items.remove(i)
 	}
 
 	// The first index of `x`, or -1. Needs `==` on `T`.
-	index_of = (T x) -> int {
-		for (local i = 0; i < items.length; i += 1) {
-			if items[i] == x {
+	index_of := (T x) -> int {
+		for (i := 0; i < self.items.length; i += 1) {
+			if self.items[i] == x {
 				return i
 			}
 		}
 		return -1
 	}
 
-	contains = (T x) -> int {
-		if index_of(x) >= 0 {
+	contains := (T x) -> int {
+		if self.index_of(x) >= 0 {
 			return 1
 		}
 		return 0
 	}
 
-	clear = () {
-		while items.length > 0 {
-			items.pop()
+	clear := () {
+		while self.items.length > 0 {
+			self.items.pop()
 		}
 	}
 
 	// A copy, element by element (arrays are references; this one is fresh).
-	clone = () -> List {
-		local l = List::new()
-		for (local i = 0; i < items.length; i += 1) {
-			l.push(items[i])
-		}
-		return l
-	}
-
-	// In place, ascending, using `<` on the element type. There are no bounds to
-	// declare, so instantiating with a type that has no `<` is an error at that
-	// instantiation.
-	sort = () {
-		for (local i = 1; i < items.length; i += 1) {
-			local x = items[i]
-			local j = i - 1
-			while j >= 0 {
-				if items[j] <= x {
-					break
-				}
-				items[j + 1] = items[j]
-				j -= 1
-			}
-			items[j + 1] = x
-		}
+	clone := ((T) -> T copier = null) -> List {
+		return List::with(self.items, copier)
 	}
 
 	// In place, with `cmp(a, b)` negative when `a` belongs before `b`. `-> void`
 	// is written out because a parameter is itself a function type.
-	sort_by = ((T, T) -> int cmp) -> void {
-		for (local i = 1; i < items.length; i += 1) {
-			local x = items[i]
-			local j = i - 1
-			while j >= 0 {
-				if cmp(items[j], x) <= 0 {
+	sort_by := ((T, T) -> int cmp) -> void {
+		for (i := 1; i < self.items.length; i += 1) {
+			j := i
+			while j > 0 {
+				if cmp(self.items[j - 1], self.items[j]) <= 0 {
 					break
 				}
-				items[j + 1] = items[j]
+				self.items.swap(j - 1, j)
 				j -= 1
 			}
-			items[j + 1] = x
 		}
-	}
-
-	// A sorted copy; `sort` is in place.
-	sorted = () -> List {
-		local c = clone()
-		c.sort()
-		return c
 	}
 
 	// A new list of `f` applied to each element, in order. `U` is the method's
 	// own type parameter, inferred from `f`.
-	map = <U>((T) -> U f) -> List<U> {
-		local out = List<U>::new()
-		for (local i = 0; i < items.length; i += 1) {
-			out.push(f(items[i]))
+	map := <U>((T) -> U f) -> List<U> {
+		out := List<U>::new()
+		for (i := 0; i < self.items.length; i += 1) {
+			out.push(f(self.items[i]))
 		}
 		return out
 	}
 
 	// A new list of the elements `keep` accepts (a non-zero result).
-	filter = ((T) -> int keep) -> List<T> {
-		local out = List<T>::new()
-		for (local i = 0; i < items.length; i += 1) {
-			local x = items[i]
-			if keep(x) != 0 {
-				out.push(x)
+	filter := ((T) -> int keep, (T) -> T copier = null) -> List<T> {
+		out := List<T>::new()
+		for (i := 0; i < self.items.length; i += 1) {
+			if keep(self.items[i]) != 0 {
+				if copier == null {
+					out.items.push(collection_copy<T>(self.items[i], copier))
+				} else {
+					out.push(copier(self.items[i]))
+				}
 			}
 		}
 		return out
 	}
 
 	// `acc = f(acc, x)` for every element, starting from `init`.
-	fold = <U>(U init, (U, T) -> U f) -> U {
-		local acc = init
-		for (local i = 0; i < items.length; i += 1) {
-			acc = f(acc, items[i])
+	fold := <U>(move U init, (move U, T) -> U f) -> U {
+		acc := move init
+		for (i := 0; i < self.items.length; i += 1) {
+			acc = f(acc, self.items[i])
 		}
 		return acc
 	}
+
+	// `fn` applied to each element, in order, for its side effect. The element
+	// count is read once. Appending leaves current heap elements valid.
+	foreach := ((T) -> void fn) -> void {
+		n := self.items.length
+		for (i := 0; i < n; i += 1) {
+			fn(self.items[i])
+		}
+	}
+}
+
+// In place, ascending, using `<` on the element type. A free function, not a
+// member: a member's body is checked when the type is instantiated, so a
+// `sort` member would make every `List<T>` require `<` on `T`. `sort_by` stays
+// a member — a comparator needs nothing of `T`.
+sort_list := <T>(List<T> l) {
+	l.sort_by((T a, T b) -> int {
+		if a < b { return -1 }
+		if b < a { return 1 }
+		return 0
+	})
+}
+
+// A sorted copy; `sort_list` is in place.
+sorted_list := <T>(List<T> l, (T) -> T copier = null) -> List<T> {
+	c := l.clone(copier)
+	c.sort_by((T a, T b) -> int {
+		if a < b { return -1 }
+		if b < a { return 1 }
+		return 0
+	})
+	return c
 }

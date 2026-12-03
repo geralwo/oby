@@ -1,0 +1,28 @@
+// The FactionWars collection pattern, independent of local example files.
+type GameObject = {
+    pos := vec2i()
+    update := (float dt) -> void {}
+    draw := () -> void {}
+}
+type TestGame = { game_objects := List<ref<GameObject>>() }
+
+type SimulatedPlayer extends GameObject = {
+    updates := 0
+    draws := 0
+    override update := (float dt) -> void {
+        self.updates += 1
+        self.pos += vec2i(1, 0)
+    }
+    override draw := () -> void { self.draws += 1 }
+}
+TestGame game = {}
+SimulatedPlayer player = {}
+game.game_objects.push(player)
+game.game_objects.foreach((ref<GameObject> entity) {
+    entity.update(1.0f)
+    entity.draw()
+})
+assert(player.updates == 1)
+assert(player.draws == 1)
+assert(player.pos.x == 1)
+print("inheritance game ok\n")

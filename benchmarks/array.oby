@@ -1,0 +1,51 @@
+// Arrays: fixed-size packed storage, growth, and `{}` elements. Index loops
+// with bounds-checked access, and the literal shapes a game allocates.
+
+sum_fixed := (int n) -> int {
+	a := [0; 64]
+	for (i := 0; i < n; i += 1) {
+		j := i % 64
+		a[j] = a[j] + 1
+	}
+	total := 0
+	for (i := 0; i < 64; i += 1) {
+		total += a[i]
+	}
+	return total
+}
+
+sum_grow := (int n) -> int {
+	a := [0; 0]
+	for (i := 0; i < n; i += 1) {
+		a.push(i)
+	}
+	total := 0
+	for (i := 0; i < a.length; i += 1) {
+		total += a[i]
+	}
+	return total
+}
+
+sum_objects := (int n) -> int {
+	total := 0
+	for (i := 0; i < n; i += 1) {
+		v := { x := i  y := i * 2 }
+		total += v.x + v.y
+	}
+	return total
+}
+
+sum_literals := (int n) -> int {
+	total := 0
+	for (i := 0; i < n; i += 1) {
+		a := [1, 2, 3, 4]
+		total += a[0] + a[3]
+	}
+	return total
+}
+
+total := sum_fixed(300000)
+total += sum_grow(200000)
+total += sum_objects(200000)
+total += sum_literals(200000)
+print(int::to_str(total))

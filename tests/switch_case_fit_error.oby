@@ -1,6 +1,6 @@
 // A case literal must fit the switch value's type: adapting stops at the
 // type's range, it never truncates.
-b = byte(1)
+b := byte(1)
 switch b {
 case 300 {
 	print("x\n")
