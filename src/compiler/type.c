@@ -47,6 +47,24 @@ Type *type_string(TypeContext *tc, const char *name) {
     return type_new(tc, TYPE_STRING, name);
 }
 
+Type *type_pack(TypeContext *tc, Type *const *elements, size_t count) {
+    for (size_t i = 0; i < array_length(tc->all); i++) {
+        Type *t = *(Type **)array_get(tc->all, i);
+        if (!t->is_type_pack || t->param_count != count) continue;
+        bool same = true;
+        for (size_t j = 0; j < count; j++)
+            if (t->params[j] != elements[j]) { same = false; break; }
+        if (same) return t;
+    }
+    Type *t = type_new(tc, TYPE_UNKNOWN, "pack");
+    if (!t) return NULL;
+    t->is_type_pack = true;
+    t->param_count = count;
+    t->params = arena_alloc(tc->arena, (count ? count : 1) * sizeof *t->params);
+    if (count) memcpy(t->params, elements, count * sizeof *t->params);
+    return t;
+}
+
 /* Structural types (arrays, function signatures) are interned: the same shape
    is one `Type*`. That keeps pointer equality meaningful — a generic type
    argument written twice must reach the same instance, and object types are
@@ -220,6 +238,7 @@ void type_context_init(TypeContext *tc, Arena *arena) {
 /* ------------------------------------------------------------------ */
 
 void type_str(const Type *t, char *buf, size_t cap) {
+    if (!cap) return;
     if (t && t->referent) {
         char inner[192]; type_str(t->referent, inner, sizeof inner);
         snprintf(buf, cap, "ref<%s>", inner); return;
@@ -227,7 +246,17 @@ void type_str(const Type *t, char *buf, size_t cap) {
     if (!t) { snprintf(buf, cap, "?"); return; }
     switch (t->kind) {
         case TYPE_REFERENCE: break; /* ref qualifiers are rendered separately */
-        case TYPE_UNKNOWN: snprintf(buf, cap, "?"); break;
+        case TYPE_UNKNOWN:
+            snprintf(buf, cap, t->is_type_pack ? "pack<" : "?");
+            if (t->is_type_pack) {
+                for (size_t i = 0; i < t->param_count; i++) {
+                    char item[128]; type_str(t->params[i], item, sizeof item);
+                    if (i) strncat(buf, ", ", cap - strlen(buf) - 1);
+                    strncat(buf, item, cap - strlen(buf) - 1);
+                }
+                strncat(buf, ">", cap - strlen(buf) - 1);
+            }
+            break;
         case TYPE_VOID:    snprintf(buf, cap, "void"); break;
         case TYPE_NULL:    snprintf(buf, cap, "null"); break;
         case TYPE_PACKED:

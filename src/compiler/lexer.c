@@ -384,7 +384,9 @@ Token scan_token(Lexer *l) {
         case ']': return make_token(l, TOKEN_RIGHT_BRACKET);
         case ';': return make_token(l, TOKEN_SEMICOLON);
         case ',': return make_token(l, TOKEN_COMMA);
-        case '.': return make_token(l, match(l, '.') ? TOKEN_DOT_DOT : TOKEN_DOT);
+        case '.':
+            if (!match(l, '.')) return make_token(l, TOKEN_DOT);
+            return make_token(l, match(l, '.') ? TOKEN_ELLIPSIS : TOKEN_DOT_DOT);
         case '$': return make_token(l, TOKEN_DOLLAR);
         case '?': return make_token(l, TOKEN_QUESTION);
         case ':':
@@ -446,6 +448,7 @@ const char *token_kind_name(TokenKind kind) {
         case TOKEN_COMMA:        return "','";
         case TOKEN_DOT:          return "'.'";
         case TOKEN_DOT_DOT:      return "'..'";
+        case TOKEN_ELLIPSIS:     return "'...'";
         case TOKEN_DOLLAR:       return "'$'";
         case TOKEN_ARROW:        return "'->'";
         case TOKEN_EQUAL:        return "'='";

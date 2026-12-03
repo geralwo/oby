@@ -26,6 +26,14 @@ check(pick()(9) == 10)
 thunk := (() -> int t) -> int {
 	return t()
 }
+
+// Calling a function parameter from a nested closure must capture the callable
+// as well as its ordinary inputs.
+nested_apply := ((int) -> int operation, int value) -> int {
+    inner := () -> int { return operation(value) }
+    return inner()
+}
+assert(nested_apply(inc, 41) == 42)
 check(thunk(() -> int { return 3 }) == 3)
 
 // A comparator-style two-parameter function type.

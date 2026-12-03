@@ -293,9 +293,9 @@ Notes:
 A free function may take its own type parameters, written `<T>` before the parameter list:
 
 ```oby
-identity := <T>(T x) -> T { return x }
+identity := <T>(move T x) -> T { return x }
 
-max_of := <T>(T a, T b) -> T {
+max_of := <T>(move T a, move T b) -> T {
     if a < b { return b }
     return a
 }
@@ -306,7 +306,7 @@ Each call instantiates the function for the argument types, which are **inferred
 ```oby
 print("${identity(42)}\n")     // T = int
 hi := "hi"
-print("${identity(hi)}\n")     // T = String
+print("${identity(move hi)}\n") // T = String; transfer the owned global slot
 print("${max_of(3, 7)}\n")     // T = int
 ```
 

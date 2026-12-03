@@ -75,6 +75,7 @@ struct Symbol {
     Array *slot_aliases; /* StoragePath*: storage bindings reached through this alias */
     bool scoped_parameter_alias; /* named alias of a verified call-duration borrow */
     Array *function_targets; /* implementations that may be assigned to this binding */
+    Array *value_pack; /* compile-time-only AST_PARAM sequence, including empty */
     bool function_target_unknown;
     ASTNode *ownership_initializer; /* root's original expression */
     bool owns_array_slots;  /* every value placed in this array is owned or shared */
@@ -174,6 +175,8 @@ struct Type {
     const char *src_file;
     const char *src_source;
     bool is_template;
+    bool has_type_pack; /* template's last type parameter binds a pack */
+    bool is_type_pack; /* compile-time-only ordered types in params/param_count */
     Token decl_tok;     /* the declaration's name token, for tooling; zeroed = unknown */
     /* instance: where it was instantiated. The body check can be deferred
        (`pending_insts`), so the use site has to travel with the type — an
@@ -223,6 +226,8 @@ Type *type_enum(TypeContext *tc, const char *name, Type *underlying);
 /* Function types are interned too (same parameter and return types). */
 Type *type_func(TypeContext *tc, Type **params, size_t count, Type *ret);
 Type *type_func_modes(TypeContext *tc, Type **params, const bool *moves, size_t count, Type *ret);
+/* Interned compile-time type sequences; never a runtime value or C ABI type. */
+Type *type_pack(TypeContext *tc, Type *const *elements, size_t count);
 bool type_param_moves(const Type *type, size_t index);
 
 /* A generic template: `type<T, ...>`, with no members until instantiated. */

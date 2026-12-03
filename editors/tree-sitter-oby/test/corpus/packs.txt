@@ -1,0 +1,106 @@
+==================
+Typed packs and named function types
+==================
+type Operation<R, Args...> = (Args...) -> R
+invoke := <R, Args...>(Args... inputs, Operation<R, Args...> operation) -> R {
+    return operation(inputs...)
+}
+answer := invoke(21, double_number)
+empty<>()
+
+---
+
+(source_file
+  (type_alias
+    (identifier)
+    (type_parameters
+      (identifier)
+      (identifier))
+    (function_type
+      (pack_expansion
+        (identifier))
+      (identifier)))
+  (assignment
+    (identifier)
+    (function_literal
+      (type_parameters
+        (identifier)
+        (identifier))
+      (parameter
+        (pack_expansion
+          (identifier))
+        (identifier))
+      (parameter
+        (generic_expression
+          (identifier)
+          (type_arguments
+            (identifier)
+            (pack_expansion
+              (identifier))))
+        (identifier))
+      (identifier)
+      (block
+        (return_statement
+          (call_expression
+            (identifier)
+            (pack_expansion
+              (identifier)))))))
+  (assignment
+    (identifier)
+    (call_expression
+      (identifier)
+      (number)
+      (identifier)))
+  (call_expression
+    (generic_expression
+      (identifier)
+      (type_arguments))))
+
+==================
+Owning pack forwarding
+==================
+type Consumer<R, Args...> = (move Args...) -> R
+consume := <R, Args...>(move Args... values, Consumer<R, Args...> operation) -> R {
+    return operation(move values...)
+}
+
+---
+
+(source_file
+  (type_alias
+    (identifier)
+    (type_parameters
+      (identifier)
+      (identifier))
+    (function_type
+      (unary_expression
+        (pack_expansion
+          (identifier)))
+      (identifier)))
+  (assignment
+    (identifier)
+    (function_literal
+      (type_parameters
+        (identifier)
+        (identifier))
+      (parameter
+        (unary_expression
+          (pack_expansion
+            (identifier)))
+        (identifier))
+      (parameter
+        (generic_expression
+          (identifier)
+          (type_arguments
+            (identifier)
+            (pack_expansion
+              (identifier))))
+        (identifier))
+      (identifier)
+      (block
+        (return_statement
+          (call_expression
+            (identifier)
+            (unary_expression
+              (pack_expansion
+                (identifier)))))))))

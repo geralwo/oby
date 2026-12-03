@@ -375,11 +375,12 @@ result := add5(10)     // 15
 A function type represents a callable signature `(param_types...) -> return_type`.
 
 #### A. Named Function-Type Aliases
-Define reusable function type names using standard `=` assignment:
+Define reusable function type names with `type Name = ...` or the keyword-free
+`Name := ...` form:
 
 ```oby
-// Syntax: Name = (param_types...) -> return_type
-Predicate  = (int) -> int
+// Syntax: type Name = (param_types...) -> return_type
+type Predicate = (int) -> int
 Comparator := (int, int) -> int
 Callback   := (String) -> void
 Supplier   := () -> int
@@ -407,6 +408,18 @@ Mapper<T, R>  := (T) -> R
 sort_numbers := (int[] list, Comparator<int> cmp) { ... }
 sort_strings := (String[] list, Comparator<String> cmp) { ... }
 ```
+
+Aliases can also name signatures with a typed parameter pack:
+
+```oby
+type Operation<R, Args...> = (Args...) -> R
+invoke := <R, Args...>(Args... inputs, Operation<R, Args...> operation) -> R {
+    return operation(inputs...)
+}
+```
+
+See [typed parameter packs](parameter-packs.md) for examples with named
+functions, empty packs, forwarding, and ownership.
 
 #### C. Inline Anonymous Function Types
 Function types can also be written inline directly in parameter lists or return types:

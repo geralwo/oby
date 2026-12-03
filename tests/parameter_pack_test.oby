@@ -1,0 +1,111 @@
+type Operation<R, Args...> = (Args...) -> R
+
+invoke := <R, Args...>(Args... inputs, Operation<R, Args...> operation) -> R {
+    return operation(inputs...)
+}
+
+double_number := (int number) -> int { return number * 2 }
+damage := (int strength, float multiplier) -> int { return int(float(strength) * multiplier) }
+constant := () -> int { return 42 }
+assert(invoke(21, double_number) == 42)
+assert(invoke(20, 1.5f, damage) == 30)
+assert(invoke(constant) == 42)
+assert(invoke(7, double_number) == 14)
+assert(invoke(21, (int value) -> int { return value * 2 }) == 42)
+
+forward := <R, Args...>(Operation<R, Args...> operation, Args... values) -> R {
+    return invoke<R, Args...>(values..., operation)
+}
+assert(forward(damage, 20, 1.5f) == 30)
+assert(forward(constant) == 42)
+
+empty := <Args...>() -> int { return 42 }
+assert(empty<>() == 42)
+
+notify := () -> void {}
+invoke(notify)
+invoke<void>(notify)
+
+sum_three := (int a, int b, int c) -> int { return a + b + c }
+with_edges := <R, Args...>(int head, Args... middle, int tail, Operation<R, int, Args..., int> operation) -> R {
+    return operation(head, middle..., tail)
+}
+assert(with_edges(10, 20, 12, sum_three) == 42)
+
+calls := 0
+next := () -> int { $calls += 1; return $calls }
+ordered := (int a, int b, int c) -> int { return a * 100 + b * 10 + c }
+assert(invoke(next(), next(), next(), ordered) == 123)
+assert(calls == 3)
+
+capture := <Args...>(Args... values, (Args...) -> int operation) -> int {
+    nested := () -> int { return operation(values...) }
+    return nested()
+}
+assert(capture(21, double_number) == 42)
+assert(capture(constant) == 42)
+
+type IntOperation<Args...> = Operation<int, Args...>
+named_alias := <Args...>(Args... inputs, IntOperation<Args...> operation) -> int {
+    return operation(inputs...)
+}
+assert(named_alias(21, double_number) == 42)
+
+type Consumer<R, Args...> = (move Args...) -> R
+consume := <R, Args...>(move Args... values, Consumer<R, Args...> operation) -> R {
+    return operation(move values...)
+}
+text_length := (move String text) -> int { return text.length }
+assert(consume("hello ${42}", text_length) == 8)
+
+type Dispatch<Args...> = {
+    ::apply := (Args... values, (Args...) -> int operation) -> int {
+        return operation(values...)
+    }
+}
+assert(Dispatch<int>::apply(21, double_number) == 42)
+assert(Dispatch<>::apply(constant) == 42)
+
+Block := struct double[40]
+block := Block()
+block[39] = 42
+last := (Block value) -> double { return value[39] }
+assert(invoke(block, last) == 42)
+
+set_number := (ref<int> target, int number) { target = number }
+number := 0
+ref<int> pointer = number
+invoke(pointer, 42, set_number)
+assert(number == 42)
+
+type Bundle<Args...> = { value := 42 }
+read_bundle := <Args...>(Bundle<Args...> bundle) -> int { return bundle.value }
+Bundle<int, float> nonempty_bundle = {}
+Bundle<> empty_bundle = {}
+assert(read_bundle(nonempty_bundle) == 42)
+assert(read_bundle(empty_bundle) == 42)
+
+discard := <Args...>(Args... values) {}
+discard(1, 2.0f, "three")
+discard<>()
+
+Dispatcher := type {
+    ::new := () -> Dispatcher { return {} }
+    apply := <R, Args...>(Args... inputs, Operation<R, Args...> operation) -> R {
+        return operation(inputs...)
+    }
+}
+dispatcher := Dispatcher()
+assert(dispatcher.apply(21, double_number) == 42)
+assert(dispatcher.apply(constant) == 42)
+bound := dispatcher.apply<int, int>
+assert(bound(21, double_number) == 42)
+
+type Twice<Args...> = (Args..., Args...) -> int
+twice := <Args...>(Args... values, Twice<Args...> operation) -> int {
+    return operation(values..., values...)
+}
+add_pair := (int a, int b) -> int { return a + b }
+assert(twice(21, add_pair) == 42)
+assert(twice(constant) == 42)
+print("parameter packs ok\n")

@@ -86,7 +86,7 @@ static void t_quoted(Text *t, const char *bytes, size_t len, char quote) {
 }
 
 static void emit_type_args(Text *t, Array *args) {
-    if (!args || array_length(args) == 0) return;
+    if (!args) return;
     t_char(t, '<');
     for (size_t i = 0; i < array_length(args); i++) {
         if (i) t_put(t, ", ");
@@ -122,6 +122,10 @@ static void emit_suffixed_element(Text *t, const ASTNode *element) {
 static void emit_type(Text *t, const ASTNode *node) {
     if (!node) { t_put(t, "void"); return; }
     switch (node->kind) {
+        case AST_PACK_EXPANSION:
+            emit_type(t, node->as.unary.operand);
+            t_put(t, "...");
+            break;
         case AST_PATH:
             emit_path(t, node);
             break;
@@ -223,6 +227,7 @@ static void emit_type_params_decl(Text *t, const ASTNode *value) {
     for (size_t i = 0; i < array_length(names); i++) {
         if (i) t_put(t, ", ");
         t_put(t, *(char **)array_get(names, i));
+        if (value->has_type_pack && i + 1 == array_length(names)) t_put(t, "...");
     }
     t_char(t, '>');
 }
@@ -342,6 +347,10 @@ static void emit_expr(Text *t, const ASTNode *node) {
             t_token(t, node->as.binary.op);
             t_char(t, ' ');
             emit_expr(t, node->as.binary.right);
+            break;
+        case AST_PACK_EXPANSION:
+            emit_expr(t, node->as.unary.operand);
+            t_put(t, "...");
             break;
         case AST_UNARY_EXPR:
             t_token(t, node->as.unary.op);
@@ -554,6 +563,7 @@ static void emit_stmt(Text *t, const ASTNode *node, int depth) {
                 for (size_t i = 0; i < array_length(names); i++) {
                     if (i) t_put(t, ", ");
                     t_put(t, *(char **)array_get(names, i));
+                    if (node->has_type_pack && i + 1 == array_length(names)) t_put(t, "...");
                 }
                 t_char(t, '>');
             }
@@ -633,6 +643,7 @@ static void emit_stmt(Text *t, const ASTNode *node, int depth) {
                 for (size_t i = 0; i < array_length(names); i++) {
                     if (i) t_put(t, ", ");
                     t_put(t, *(char **)array_get(names, i));
+                    if (node->has_type_pack && i + 1 == array_length(names)) t_put(t, "...");
                 }
                 t_char(t, '>');
             }
@@ -751,6 +762,7 @@ static void dump_node(Text *t, const ASTNode *node) {
             }
             t_put(t, " params=");
             dump_names(t, node->as.type_def.type_params);
+            if (node->has_type_pack) t_put(t, "...");
             t_char(t, ' ');
             dump_node(t, node->as.type_def.body);
             t_char(t, ')');
@@ -761,6 +773,7 @@ static void dump_node(Text *t, const ASTNode *node) {
             dump_str(t, node->as.type_alias.name);
             t_put(t, " params=");
             dump_names(t, node->as.type_alias.type_params);
+            if (node->has_type_pack) t_put(t, "...");
             t_char(t, ' ');
             dump_node(t, node->as.type_alias.type);
             t_char(t, ')');
@@ -908,6 +921,11 @@ static void dump_node(Text *t, const ASTNode *node) {
             t_char(t, ')');
             break;
 
+        case AST_PACK_EXPANSION:
+            t_put(t, "(expand ");
+            dump_node(t, node->as.unary.operand);
+            t_char(t, ')');
+            break;
         case AST_UNARY_EXPR:
             t_put(t, "(unary ");
             t_token(t, node->as.unary.op);
@@ -1053,6 +1071,7 @@ static void dump_node(Text *t, const ASTNode *node) {
             dump_node(t, node->as.func.ret_type);
             t_put(t, " type-params=");
             dump_names(t, node->as.func.type_params);
+            if (node->has_type_pack) t_put(t, "...");
             t_char(t, ' ');
             dump_node(t, node->as.func.body);
             t_char(t, ')');

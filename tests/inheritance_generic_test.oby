@@ -2,12 +2,12 @@ type Identity<T> = T
 type Entity<T> = {
     T value = T()
     read := () -> T { return self.value }
-    convert := <U>(Identity<U> input) -> Identity<U> { return input }
+    convert := <U>(move Identity<U> input) -> Identity<U> { return input }
 }
 type Player<T> extends Entity<T> = {
     bonus := 7
     override read := () -> T { return self.value }
-    override convert := <V>(V input) -> V {
+    override convert := <V>(move V input) -> V {
         self.bonus += 1
         return super.convert<V>(input)
     }

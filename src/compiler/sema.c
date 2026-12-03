@@ -89,8 +89,9 @@ static void collect_type_members(Sema *s, Type *type);
 static void check_type_body(Sema *s, Type *type);
 static void synchronize_inherited_members(Sema *s, Type *type, unsigned depth);
 static Array *resolve_type_arg_list(Sema *s, const char *what, Array *param_names,
-                                    size_t want, Array *written, Scope *scope, Token at);
+                                    size_t want, bool has_pack, Array *written, Scope *scope, Token at);
 static Symbol *instantiate_func(Sema *s, Symbol *tmpl, Array *args, Type *owner_inst, Token at);
+static void expand_function_parameters(Sema *s, ASTNode *function, Scope *scope);
 static void register_virtual_method(Sema *s, Symbol *tmpl, Symbol *result, Array *args, Token at);
 
 static ASTNode *known_callback_literal(Symbol *sym) {
@@ -624,6 +625,26 @@ static void member_visibility(Sema *s, Symbol *sym, ASTNode *decl, Type *owner) 
     sym->declaring_type = owner;
 }
 
+/* A pack has no runtime type. Only list positions may expand it. */
+static Type *resolve_pack(Sema *s, ASTNode *node, Scope *scope) {
+    while (node && node->kind == AST_PACK_EXPANSION) node = node->as.unary.operand;
+    if (node && node->kind == AST_PATH && array_length(node->as.path.parts) == 1) {
+        PathSegment *part = array_get(node->as.path.parts, 0);
+        Symbol *sym = lookup_type_name(scope, part->name);
+        if (!part->type_args && sym && sym->type && sym->type->is_type_pack) return sym->type;
+    }
+    sema_error(s, node ? node->token : (Token){0}, "a type expansion requires a declared type parameter pack");
+    return NULL;
+}
+
+static void bind_type_parameters(Sema *s, Scope *scope, Array *names, Array *args, bool has_pack) {
+    for (size_t i = 0; i < array_length(names); i++) {
+        Type *type = args && i < array_length(args) ? *(Type **)array_get(args, i) : s->types.unknown;
+        if (!args && has_pack && i + 1 == array_length(names)) type = type_pack(&s->types, NULL, 0);
+        scope_define(s->arena, scope, *(char **)array_get(names, i), type, SYM_TYPE, false)->type_parameter = true;
+    }
+}
+
 static Type *resolve_type_node(Sema *s, ASTNode *node, Scope *scope) {
     if (!node) return s->types.void_type;
     if (node->kind == AST_PATH && array_length(node->as.path.parts) == 1) {
@@ -640,6 +661,10 @@ static Type *resolve_type_node(Sema *s, ASTNode *node, Scope *scope) {
     }
     if (node->kind == AST_PATH) {
         Type *type = resolve_path(s, node, scope);
+        if (type && type->is_type_pack) {
+            sema_error(s, node->token, "a type parameter pack must be expanded with '...'");
+            return node->type = s->types.unknown;
+        }
         if (type && type->is_namespace) {
             sema_error(s, node->token, "namespace '%s' is not a value type", type->name);
             return node->type = s->types.unknown;
@@ -653,13 +678,29 @@ static Type *resolve_type_node(Sema *s, ASTNode *node, Scope *scope) {
         return node->type;
     }
     if (node->kind == AST_FUNC_TYPE) {
-        size_t n = array_length(node->as.func_type.params);
-        Type **params = arena_alloc(s->arena, (n ? n : 1) * sizeof *params);
-        for (size_t i = 0; i < n; i++)
-            params[i] = resolve_type_node(s, *(ASTNode **)array_get(node->as.func_type.params, i), scope);
+        Array *params = arena_array_new(s->arena, sizeof(Type *));
+        Array *moves = arena_array_new(s->arena, sizeof(bool));
+        for (size_t i = 0; i < array_length(node->as.func_type.params); i++) {
+            ASTNode *param = *(ASTNode **)array_get(node->as.func_type.params, i);
+            bool move = node->as.func_type.param_moves && *(bool *)array_get(node->as.func_type.param_moves, i);
+            if (param->kind == AST_PACK_EXPANSION) {
+                Type *pack = resolve_pack(s, param, scope);
+                if (!pack) continue;
+                for (size_t j = 0; j < pack->param_count; j++) {
+                    array_push(params, &pack->params[j]);
+                    array_push(moves, &move);
+                }
+            } else {
+                Type *type = resolve_type_node(s, param, scope);
+                array_push(params, &type);
+                array_push(moves, &move);
+            }
+        }
         Type *ret = resolve_type_node(s, node->as.func_type.ret, scope);
-        return node->type = type_func_modes(&s->types, params, node->as.func_type.param_moves ? node->as.func_type.param_moves->buffer : NULL, n, ret);
+        return node->type = type_func_modes(&s->types, params->buffer, moves->buffer, array_length(params), ret);
     }
+    if (node->kind == AST_PACK_EXPANSION)
+        sema_error(s, node->token, "a type pack can only expand inside a type list");
     return s->types.unknown;
 }
 
@@ -807,6 +848,10 @@ static Type *resolve_path(Sema *s, ASTNode *node, Scope *scope) {
     }
     if (sym->is_global && sym->kind == SYM_VALUE && s->func_depth > 0)
         sym->global_lifetime_dynamic = true;
+    if (sym->value_pack) {
+        sema_error(s, node->token, "value parameter pack '%s' must be expanded with '...'", sym->name);
+        return node->type = s->types.unknown;
+    }
     if (moved_reference(sym)) {
         if (sym->is_moved)
             sema_error(s, first->tok, "owned local '%s' was already moved", sym->name);
@@ -967,7 +1012,7 @@ static bool bind_method(Sema *s, ASTNode *node, Symbol *sym, Type *owner,
             return false;
         }
         Array *names = sym->decl->as.func.type_params;
-        Array *args = resolve_type_arg_list(s, sym->name, names, array_length(names), last->type_args, scope, node->token);
+        Array *args = resolve_type_arg_list(s, sym->name, names, array_length(names), sym->decl->has_type_pack, last->type_args, scope, node->token);
         if (!args) return false;
         Type *saved_access = s->access_owner;
         s->access_owner = sym->declaring_type;
@@ -1116,11 +1161,16 @@ static Type *func_type_from_params(Sema *s, Array *params, ASTNode *ret_node, Sc
     size_t n = array_length(params);
     Type **ptypes = (Type **)arena_alloc(s->arena, sizeof(Type *) * (n ? n : 1));
     bool *moves = arena_alloc(s->arena, (n ? n : 1) * sizeof(bool));
-    bool saw_default = false;
+    bool saw_default = false, saw_pack = false;
     for (size_t i = 0; i < n; i++) {
         ASTNode *p = *(ASTNode **)array_get(params, i);
         Type *pt;
-        if (p->as.param.type) {
+        if (p->as.param.type && p->as.param.type->kind == AST_PACK_EXPANSION) {
+            if (saw_pack && report) sema_error(s, p->token, "a function may have only one value parameter pack");
+            saw_pack = true;
+            resolve_pack(s, p->as.param.type, scope);
+            pt = s->types.unknown; /* expanded in the concrete instantiation */
+        } else if (p->as.param.type) {
             pt = resolve_type_node(s, p->as.param.type, scope);
         } else {
             if (report) sema_error(s, p->token, "a parameter needs a type and a name; write 'Type name'");
@@ -1136,6 +1186,7 @@ static Type *func_type_from_params(Sema *s, Array *params, ASTNode *ret_node, Sc
         p->sema.default_scope = scope;
         p->sema.default_file = s->diag->file;
         if (p->as.param.default_value) {
+            if (saw_pack && report) sema_error(s, p->token, "a parameter pack and its trailing parameters cannot have defaults");
             saw_default = true;
             if (report && !default_syntax(p->as.param.default_value))
                 sema_error(s, p->as.param.default_value->token,
@@ -1554,6 +1605,11 @@ static void validate_type_params(Sema *s, Token at, Array *params) {
 static void check_alias_type_names(Sema *s, ASTNode *node, Scope *params, Symbol *self) {
     if (!node) return;
 
+    if (node->kind == AST_PACK_EXPANSION) {
+        resolve_pack(s, node, params);
+        return;
+    }
+
     if (node->kind == AST_ARRAY_TYPE) {
         check_alias_type_names(s, node->as.array_type.element, params, self);
         return;
@@ -1586,6 +1642,10 @@ static void check_alias_type_names(Sema *s, ASTNode *node, Scope *params, Symbol
         return;
     }
     Type *t = sym->type;
+    if (t && t->is_type_pack) {
+        sema_error(s, node->token, "a type parameter pack must be expanded with '...'");
+        return;
+    }
     if (t && t->origin) t = t->origin;
     bool generic = t && t->is_template;
     if (first->type_args) {
@@ -1594,7 +1654,10 @@ static void check_alias_type_names(Sema *s, ASTNode *node, Scope *params, Symbol
         } else {
             size_t want = array_length(t->type_params);
             size_t got = array_length(first->type_args);
-            if (want != got)
+            bool expands = false;
+            for (size_t i = 0; i < got; i++)
+                if ((*(ASTNode **)array_get(first->type_args, i))->kind == AST_PACK_EXPANSION) expands = true;
+            if (!expands && (t->has_type_pack ? got + 1 < want : want != got))
                 sema_error(s, node->token,
                            "'%s' expects %zu type argument%s, got %zu", first->name,
                            want, want == 1 ? "" : "s", got);
@@ -1734,6 +1797,7 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
                    instantiated (`plans/done/generics.md` Phase 3). */
                 Type *t = type_template(&s->types, name, params);
                 if (!t) continue;
+                t->has_type_pack = stmt->has_type_pack;
                 t->inst_body = stmt->as.type_def.body;
                 t->definition = stmt;
                 t->super_node = stmt->as.type_def.super_type;
@@ -1837,6 +1901,7 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
         if (params && array_length(params) > 0) {
             Type *tmpl = type_template(&s->types, name, params);
             if (!tmpl) continue;
+            tmpl->has_type_pack = stmt->has_type_pack;
             stmt->type = tmpl;
             Symbol *sym = scope_define(s->arena, s->global, name, tmpl, SYM_TYPE, false);
             if (sym) {
@@ -1869,9 +1934,7 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
         Array *params = stmt->as.type_alias.type_params;
         if (!params || array_length(params) == 0) continue;
         Scope *pnames = scope_new(s->arena, s->global);
-        for (size_t j = 0; j < array_length(params); j++)
-            scope_define(s->arena, pnames, *(char **)array_get(params, j),
-                         s->types.unknown, SYM_TYPE, false);
+        bind_type_parameters(s, pnames, params, NULL, stmt->has_type_pack);
         Symbol *self = stmt->as.type_alias.name
                            ? scope_lookup_local(s->global, stmt->as.type_alias.name)
                            : NULL;
@@ -1970,9 +2033,9 @@ static Type *member_func_type(Sema *s, ASTNode *value, Scope *scope) {
     Scope *fnscope = scope;
     if (own && array_length(own) > 0) {
         fnscope = scope_new(s->arena, scope);
-        for (size_t k = 0; k < array_length(own); k++)
-            scope_define(s->arena, fnscope, *(char **)array_get(own, k),
-                         s->types.unknown, SYM_TYPE, false);
+        bind_type_parameters(s, fnscope, own, NULL, value->has_type_pack);
+    } else {
+        expand_function_parameters(s, value, fnscope);
     }
     return func_type_from_params(s, value->as.func.params, value->as.func.ret_type, fnscope, true);
 }
@@ -2599,10 +2662,7 @@ static void collect_defs(Sema *s, ASTNode *program) {
                        signature. */
                     Scope *tparams = scope_new(s->arena, s->global);
                     Array *tnames = value->as.func.type_params;
-                    for (size_t i = 0; i < array_length(tnames); i++) {
-                        const char *pn = *(char **)array_get(tnames, i);
-                        scope_define(s->arena, tparams, pn, s->types.unknown, SYM_TYPE, false);
-                    }
+                    bind_type_parameters(s, tparams, tnames, NULL, value->has_type_pack);
                     Type *ft = func_type_from_params(s, value->as.func.params,
                                                      value->as.func.ret_type, tparams, true);
                     value->type = ft;
@@ -3049,7 +3109,17 @@ static Array *decl_params(Symbol *sym) {
     return d && d->kind == AST_FUNC_LITERAL ? d->as.func.params : NULL;
 }
 
+static size_t parameter_pack_index(Array *params) {
+    for (size_t i = 0; i < array_length(params); i++) {
+        ASTNode *param = *(ASTNode **)array_get(params, i);
+        if (param->as.param.type && param->as.param.type->kind == AST_PACK_EXPANSION) return i;
+    }
+    return array_length(params);
+}
+
 static bool params_accept(Array *params, size_t argc) {
+    if (params && parameter_pack_index(params) < array_length(params))
+        return argc + 1 >= array_length(params);
     if (!params || argc > array_length(params)) return false;
     for (size_t i = argc; i < array_length(params); i++) {
         ASTNode *p = *(ASTNode **)array_get(params, i);
@@ -3190,6 +3260,7 @@ static Type *resolve_call_overload(Sema *s, ASTNode *callee, Array *args,
     Symbol *named = callee->as.path.is_global
                         ? scope_lookup_local(s->global, first->name)
                         : lookup_value_name(s, scope, first->name);
+    note_capture(s, named); /* callee resolution bypasses resolve_path's value read */
     if (named && named->is_global && named->kind == SYM_VALUE && s->func_depth > 0)
         named->global_lifetime_dynamic = true;
     if (moved_reference(named)) {
@@ -3682,10 +3753,12 @@ static void check_func_body(Sema *s, ASTNode *func, Scope *parent) {
     /* A literal nested in another body is not visited by `collect_defs`, so its
        type is computed here. Without it the return type would default to
        `void` and every `return expr` would be an error. */
-    if (!func->type)
+    if (!func->type) {
+        expand_function_parameters(s, func, parent);
         func->type = func_type_from_params(s, func->as.func.params,
                                            func->as.func.ret_type,
                                            parent, true);
+    }
     Type *ft = func->type;
     Scope *scope = scope_new(s->arena, parent);
 
@@ -3728,6 +3801,11 @@ static void check_func_body(Sema *s, ASTNode *func, Scope *parent) {
                 p->sym->owns_array_slots = true;
             if (p->sym && pt->kind == TYPE_FUNC) p->sym->is_callback_parameter = true;
         }
+    }
+
+    if (func->sema.pack_name) {
+        Symbol *pack = define_value(s, scope, func->sema.pack_name, s->types.unknown, func->token);
+        if (pack) pack->value_pack = func->sema.pack_params;
     }
 
     /* A method's receiver is its first parameter when that parameter is the
@@ -4355,6 +4433,7 @@ static void normalize_signature_names(ASTNode *node, void *ctx) {
 }
 
 static bool same_generic_signature(Sema *s, Symbol *a, Symbol *b) {
+    if (a->decl->has_type_pack != b->decl->has_type_pack) return false;
     if (array_length(a->decl->as.func.type_params) != array_length(b->decl->as.func.type_params)) return false;
     Array *ap = a->decl->as.func.params, *bp = b->decl->as.func.params;
     if (array_length(ap) != array_length(bp)) return false;
@@ -4495,16 +4574,17 @@ static Type *instantiate_template(Sema *s, Type *tmpl, Array *args, Token at) {
 /* Resolve a written `<...>` list into types: the arity must match `want`, and
    every entry must name a type. Returns NULL (after reporting) on a problem. */
 static Array *resolve_type_arg_list(Sema *s, const char *what, Array *param_names,
-                                    size_t want, Array *written, Scope *scope, Token at) {
+                                    size_t want, bool has_pack, Array *written, Scope *scope, Token at) {
     size_t got = array_length(written);
-    if (want != got) {
-        sema_error(s, at, "'%s' expects %zu type argument%s, got %zu", what, want,
-                   want == 1 ? "" : "s", got);
-        return NULL;
-    }
     Array *resolved = arena_array_new(s->arena, sizeof(Type *));
     for (size_t i = 0; i < got; i++) {
         ASTNode *arg = *(ASTNode **)array_get(written, i);
+        if (arg->kind == AST_PACK_EXPANSION) {
+            Type *pack = resolve_pack(s, arg, scope);
+            if (!pack) return NULL;
+            for (size_t j = 0; j < pack->param_count; j++) array_push(resolved, &pack->params[j]);
+            continue;
+        }
         /* An argument written as a bare name must name a type: `Box<int>` is
            fine, `Box<n>` for a value is a mistake worth naming. */
         if (arg && arg->kind == AST_PATH && array_length(arg->as.path.parts) == 1) {
@@ -4527,6 +4607,18 @@ static Array *resolve_type_arg_list(Sema *s, const char *what, Array *param_name
         if (!at || at->kind == TYPE_UNKNOWN) return NULL;
         array_push(resolved, &at);
     }
+    got = array_length(resolved);
+    if (has_pack ? got + 1 < want : got != want) {
+        sema_error(s, at, "'%s' expects %s%zu type argument%s, got %zu", what,
+                   has_pack ? "at least " : "", has_pack ? want - 1 : want,
+                   want == 1 ? "" : "s", got);
+        return NULL;
+    }
+    if (has_pack) {
+        Type *pack = type_pack(&s->types, got > want - 1 ? (Type **)resolved->buffer + want - 1 : NULL, got - (want - 1));
+        while (array_length(resolved) > want - 1) array_pop(resolved, NULL);
+        array_push(resolved, &pack);
+    }
     return resolved;
 }
 
@@ -4542,11 +4634,7 @@ static Type *instantiate_alias(Sema *s, Symbol *sym, Array *args, Token at) {
     }
     Array *names = sym->type ? sym->type->type_params : NULL;
     Scope *subst = scope_new(s->arena, s->global);
-    for (size_t i = 0; i < array_length(args); i++) {
-        if (!names || i >= array_length(names)) break;
-        scope_define(s->arena, subst, *(char **)array_get(names, i),
-                     *(Type **)array_get(args, i), SYM_TYPE, false)->type_parameter = true;
-    }
+    bind_type_parameters(s, subst, names, args, alias->has_type_pack);
     s->inst_depth++;
     Type *t = resolve_type_node(s, alias->as.type_alias.type, subst);
     s->inst_depth--;
@@ -4569,7 +4657,7 @@ static Type *resolve_type_args(Sema *s, Symbol *sym, Array *args, Scope *scope, 
     if (sym->is_alias) {
         Array *names = sym->type ? sym->type->type_params : NULL;
         Array *resolved = resolve_type_arg_list(s, sym->name, names,
-                                                array_length(names), args, scope, at);
+                                                array_length(names), sym->decl->has_type_pack, args, scope, at);
         if (!resolved) return s->types.unknown;
         return instantiate_alias(s, sym, resolved, at);
     }
@@ -4582,7 +4670,7 @@ static Type *resolve_type_args(Sema *s, Symbol *sym, Array *args, Scope *scope, 
         return s->types.unknown;
     }
     Array *resolved = resolve_type_arg_list(s, sym->name, tmpl->type_params,
-                                            array_length(tmpl->type_params), args, scope, at);
+                                            array_length(tmpl->type_params), tmpl->has_type_pack, args, scope, at);
     if (!resolved) return s->types.unknown;
     return instantiate_template(s, tmpl, resolved, at);
 }
@@ -4618,6 +4706,55 @@ static int type_param_index(Array *names, const char *name) {
 /* Bind a generic function's type parameters by matching one declared parameter
    type against the type of the argument written for it. */
 static bool unify_param(Sema *s, Array *names, Type **binds, ASTNode *decl,
+                        Type *actual, Scope *scope, Token at);
+
+static bool unify_type_sequence(Sema *s, Array *names, Type **binds, Array *decls,
+                                 Type *const *actual, size_t count, Scope *scope, Token at) {
+    size_t n = array_length(decls), expansions = 0;
+    int pack_index = -1;
+    for (size_t i = 0; i < n; i++) {
+        ASTNode *decl = *(ASTNode **)array_get(decls, i);
+        if (decl->kind != AST_PACK_EXPANSION) continue;
+        while (decl->kind == AST_PACK_EXPANSION) decl = decl->as.unary.operand;
+        int index = decl->kind == AST_PATH && array_length(decl->as.path.parts) == 1
+            ? type_param_index(names, ((PathSegment *)array_get(decl->as.path.parts, 0))->name) : -1;
+        if (index < 0) {
+            sema_error(s, decl->token, "a type expansion requires a declared type parameter pack");
+            return false;
+        }
+        if (pack_index >= 0 && pack_index != index) {
+            sema_error(s, at, "cannot infer multiple independent type packs in one type list");
+            return false;
+        }
+        pack_index = index;
+        expansions++;
+    }
+    size_t fixed = n - expansions;
+    if (expansions ? count < fixed : count != n) {
+        sema_error(s, at, "expected %s%zu parameter%s, got %zu",
+                   expansions ? "at least " : "", fixed, fixed == 1 ? "" : "s", count);
+        return false;
+    }
+    if (expansions && (count - fixed) % expansions) {
+        sema_error(s, at, "argument count does not match the repeated type pack expansions");
+        return false;
+    }
+    size_t length = expansions ? (count - fixed) / expansions : 0, cursor = 0;
+    for (size_t i = 0; i < n; i++) {
+        ASTNode *decl = *(ASTNode **)array_get(decls, i);
+        if (decl->kind == AST_PACK_EXPANSION) {
+            Type *pack = type_pack(&s->types, length ? actual + cursor : NULL, length);
+            while (decl->kind == AST_PACK_EXPANSION) decl = decl->as.unary.operand;
+            if (!unify_param(s, names, binds, decl, pack, scope, at)) return false;
+            cursor += length;
+        } else {
+            if (!unify_param(s, names, binds, decl, actual[cursor++], scope, at)) return false;
+        }
+    }
+    return true;
+}
+
+static bool unify_param(Sema *s, Array *names, Type **binds, ASTNode *decl,
                         Type *actual, Scope *scope, Token at) {
     if (!decl || !actual) return true;
     if (decl->kind == AST_PATH) {
@@ -4645,7 +4782,36 @@ static bool unify_param(Sema *s, Array *names, Type **binds, ASTNode *decl,
            own arguments bind this function's parameters (`Box<T>` against
            `Box<int>`). */
         if (first->type_args) {
-            Symbol *gsym = scope_lookup(scope, first->name);
+            Symbol *gsym = resolve_path_symbol(decl->as.path.parts, array_length(decl->as.path.parts), scope);
+            if (gsym && gsym->is_alias && gsym->decl && gsym->decl->kind == AST_TYPE_ALIAS) {
+                if (s->inst_depth >= SEMA_MAX_INST_DEPTH) {
+                    sema_error(s, at, "alias '%s' is nested too deeply to infer", gsym->name);
+                    return false;
+                }
+                Array *alias_names = gsym->decl->as.type_alias.type_params;
+                size_t length = array_length(alias_names);
+                Type **alias_binds = arena_alloc(s->arena, (length ? length : 1) * sizeof *alias_binds);
+                memset(alias_binds, 0, length * sizeof *alias_binds);
+                s->inst_depth++;
+                bool ok = unify_param(s, alias_names, alias_binds, gsym->decl->as.type_alias.type, actual, scope, at);
+                s->inst_depth--;
+                if (!ok) return false;
+                Array *flat = arena_array_new(s->arena, sizeof(Type *));
+                for (size_t i = 0; i < length; i++) {
+                    Type *type = alias_binds[i];
+                    if (!type) {
+                        sema_error(s, at, "cannot infer type parameter '%s' for alias '%s'",
+                                   *(char **)array_get(alias_names, i), gsym->name);
+                        return false;
+                    }
+                    if (type->is_type_pack)
+                        for (size_t j = 0; j < type->param_count; j++) array_push(flat, &type->params[j]);
+                    else array_push(flat, &type);
+                }
+                PathSegment *last = array_back(decl->as.path.parts);
+                return unify_type_sequence(s, names, binds, last->type_args, flat->buffer,
+                                           array_length(flat), scope, at);
+            }
             Type *gtmpl = (gsym && gsym->kind == SYM_TYPE) ? gsym->type : NULL;
             if (gtmpl && gtmpl->is_template) {
                 if (!actual->origin || actual->origin != gtmpl) {
@@ -4654,14 +4820,14 @@ static bool unify_param(Sema *s, Array *names, Type **binds, ASTNode *decl,
                     sema_error(s, at, "expected '%s<...>', got '%s'", first->name, got);
                     return false;
                 }
-                Array *decl_args = first->type_args;
-                if (array_length(decl_args) != array_length(actual->type_args)) return false;
-                for (size_t i = 0; i < array_length(decl_args); i++) {
-                    ASTNode *da = *(ASTNode **)array_get(decl_args, i);
-                    Type *aa = *(Type **)array_get(actual->type_args, i);
-                    if (!unify_param(s, names, binds, da, aa, scope, at)) return false;
+                Array *flat = arena_array_new(s->arena, sizeof(Type *));
+                for (size_t i = 0; i < array_length(actual->type_args); i++) {
+                    Type *type = *(Type **)array_get(actual->type_args, i);
+                    if (type->is_type_pack)
+                        for (size_t j = 0; j < type->param_count; j++) array_push(flat, &type->params[j]);
+                    else array_push(flat, &type);
                 }
-                return true;
+                return unify_type_sequence(s, names, binds, first->type_args, flat->buffer, array_length(flat), scope, at);
             }
         }
         /* Any other type: the argument has to fit it. */
@@ -4696,16 +4862,8 @@ static bool unify_param(Sema *s, Array *names, Type **binds, ASTNode *decl,
             sema_error(s, at, "expected a function, got '%s'", got);
             return false;
         }
-        size_t n = array_length(decl->as.func_type.params);
-        if (actual->param_count != n) {
-            sema_error(s, at, "expected %zu parameter%s, got %zu", n, n == 1 ? "" : "s",
-                       actual->param_count);
-            return false;
-        }
-        for (size_t i = 0; i < n; i++) {
-            ASTNode *dp = *(ASTNode **)array_get(decl->as.func_type.params, i);
-            if (!unify_param(s, names, binds, dp, actual->params[i], scope, at)) return false;
-        }
+        if (!unify_type_sequence(s, names, binds, decl->as.func_type.params,
+                                 actual->params, actual->param_count, scope, at)) return false;
         if (decl->as.func_type.ret)
             return unify_param(s, names, binds, decl->as.func_type.ret, actual->ret, scope, at);
         return true;
@@ -4715,6 +4873,38 @@ static bool unify_param(Sema *s, Array *names, Type **binds, ASTNode *decl,
 
 /* The instantiation of the generic function `tmpl` for `args`: a clone of its
    body checked with the parameters bound, living in a global of its own. */
+static void expand_function_parameters(Sema *s, ASTNode *function, Scope *scope) {
+    Array *original = function->as.func.params;
+    Array *expanded = arena_array_new(s->arena, sizeof(ASTNode *));
+    for (size_t i = 0; i < array_length(original); i++) {
+        ASTNode *param = *(ASTNode **)array_get(original, i);
+        if (!param->as.param.type || param->as.param.type->kind != AST_PACK_EXPANSION) {
+            array_push(expanded, &param);
+            continue;
+        }
+        Type *types = resolve_pack(s, param->as.param.type, scope);
+        if (!types) continue;
+        function->sema.pack_name = param->as.param.name;
+        function->sema.pack_params = arena_array_new(s->arena, sizeof(ASTNode *));
+        for (size_t j = 0; j < types->param_count; j++) {
+            ASTNode *item = ast_clone(s->arena, param);
+            char name[64]; snprintf(name, sizeof name, "@pack_parameter_%zu", j);
+            item->as.param.name = arena_strndup(s->arena, name, strlen(name));
+            snprintf(name, sizeof name, "@pack_type_%zu", j);
+            char *type_name = arena_strndup(s->arena, name, strlen(name));
+            scope_define(s->arena, scope, type_name, types->params[j], SYM_TYPE, false);
+            ASTNode *type = ast_node_new(s->arena, AST_PATH, param->token);
+            type->as.path.parts = arena_array_new(s->arena, sizeof(PathSegment));
+            PathSegment part = {type_name, false, NULL, param->token};
+            array_push(type->as.path.parts, &part);
+            item->as.param.type = type;
+            array_push(expanded, &item);
+            array_push(function->sema.pack_params, &item);
+        }
+    }
+    function->as.func.params = expanded;
+}
+
 static Symbol *instantiate_func(Sema *s, Symbol *tmpl, Array *args, Type *owner_inst, Token at) {
     ASTNode *decl = tmpl->decl;
     if (!decl) return NULL;
@@ -4736,6 +4926,15 @@ static Symbol *instantiate_func(Sema *s, Symbol *tmpl, Array *args, Type *owner_
     }
 
     const char *name = instance_display_name(s, tmpl->name, args);
+    /* Display strings are bounded; distinct long packs must still get distinct
+       private callable identities. Exact instances were interned above. */
+    if (scope_lookup_local(s->global, name)) {
+        char suffix[48]; snprintf(suffix, sizeof suffix, "@%zu", array_length(decl->sema.insts));
+        size_t length = strlen(name) + strlen(suffix) + 1;
+        char *unique = arena_alloc(s->arena, length);
+        snprintf(unique, length, "%s%s", name, suffix);
+        name = unique;
+    }
     if (s->inst_depth >= SEMA_MAX_INST_DEPTH) {
         sema_error(s, at, "'%s' is nested too deeply to instantiate", name);
         return NULL;
@@ -4771,11 +4970,8 @@ static Symbol *instantiate_func(Sema *s, Symbol *tmpl, Array *args, Type *owner_
         }
     }
     Array *names = decl->as.func.type_params;
-    for (size_t i = 0; i < array_length(args); i++) {
-        const char *pn = *(char **)array_get(names, i);
-        Type *a = *(Type **)array_get(args, i);
-        scope_define(s->arena, subst, pn, a, SYM_TYPE, false)->type_parameter = true;
-    }
+    bind_type_parameters(s, subst, names, args, decl->has_type_pack);
+    expand_function_parameters(s, clone, subst);
 
     /* The instantiation belongs to the unit that declared the template: its
        signature and body are checked against that unit's view of the scope,
@@ -4852,12 +5048,14 @@ static Symbol *resolve_generic_call(Sema *s, Symbol *tmpl, Array *written_args,
     Array *dparams = tmpl->decl ? tmpl->decl->as.func.params : NULL;
     size_t nparams = array_length(dparams);
     if (!params_accept(dparams, argc + skip)) {
-        sema_error(s, at, "'%s' expects %zu argument%s, got %zu", tmpl->name,
-                   nparams - skip, nparams - skip == 1 ? "" : "s", argc);
+        bool pack = parameter_pack_index(dparams) < nparams;
+        size_t minimum = nparams - skip - (pack ? 1 : 0);
+        sema_error(s, at, "'%s' expects %s%zu argument%s, got %zu", tmpl->name,
+                   pack ? "at least " : "", minimum, minimum == 1 ? "" : "s", argc);
         return NULL;
     }
     if (written_args) {
-        targs = resolve_type_arg_list(s, tmpl->name, names, want, written_args, scope, at);
+        targs = resolve_type_arg_list(s, tmpl->name, names, want, tmpl->decl->has_type_pack, written_args, scope, at);
         if (!targs) return NULL;
     } else {
         /* A method's first declared parameter is its receiver. Declared types
@@ -4876,11 +5074,19 @@ static Symbol *resolve_generic_call(Sema *s, Symbol *tmpl, Array *written_args,
         }
         Type **binds = (Type **)arena_alloc(s->arena, sizeof(Type *) * (want ? want : 1));
         for (size_t i = 0; i < want; i++) binds[i] = NULL;
-        for (size_t i = skip; i < argc + skip; i++) {
-            ASTNode *p = *(ASTNode **)array_get(dparams, i);
-            if (!unify_param(s, names, binds, p ? p->as.param.type : NULL, arg_types[i - skip],
-                             decl_scope, p ? p->token : at))
-                return NULL;
+        if (parameter_pack_index(dparams) < nparams) {
+            Array *types = arena_array_new(s->arena, sizeof(ASTNode *));
+            for (size_t i = skip; i < nparams; i++) {
+                ASTNode *p = *(ASTNode **)array_get(dparams, i);
+                array_push(types, &p->as.param.type);
+            }
+            if (!unify_type_sequence(s, names, binds, types, arg_types, argc, decl_scope, at)) return NULL;
+        } else {
+            for (size_t i = skip; i < argc + skip; i++) {
+                ASTNode *p = *(ASTNode **)array_get(dparams, i);
+                if (!unify_param(s, names, binds, p ? p->as.param.type : NULL, arg_types[i - skip],
+                                 decl_scope, p ? p->token : at)) return NULL;
+            }
         }
         targs = arena_array_new(s->arena, sizeof(Type *));
         for (size_t i = 0; i < want; i++) {
@@ -5589,6 +5795,45 @@ static ASTNode *mark_projection_read(ASTNode *node, Scope *scope, bool alias) {
     return path;
 }
 
+static void expand_value_arguments(Sema *s, ASTNode *call, Scope *scope) {
+    Array *args = call->as.call.args;
+    bool expands = false;
+    for (size_t i = 0; i < array_length(args); i++)
+        if ((*(ASTNode **)array_get(args, i))->kind == AST_PACK_EXPANSION) expands = true;
+    if (!expands) return;
+    Array *flat = arena_array_new(s->arena, sizeof(ASTNode *));
+    for (size_t i = 0; i < array_length(args); i++) {
+        ASTNode *arg = *(ASTNode **)array_get(args, i);
+        if (arg->kind != AST_PACK_EXPANSION) { array_push(flat, &arg); continue; }
+        ASTNode *source = arg->as.unary.operand;
+        bool moving = source && source->kind == AST_UNARY_EXPR &&
+                      source->as.unary.op.length == 4 &&
+                      !memcmp(source->as.unary.op.start, "move", 4);
+        if (moving) source = source->as.unary.operand;
+        const char *name = simple_path_name(source);
+        Symbol *pack = name && !source->as.path.is_global ? lookup_value_name(s, scope, name) : NULL;
+        if (!pack || !pack->value_pack) {
+            sema_error(s, arg->token, "a value expansion requires a declared value parameter pack");
+            continue;
+        }
+        for (size_t j = 0; j < array_length(pack->value_pack); j++) {
+            ASTNode *param = *(ASTNode **)array_get(pack->value_pack, j);
+            ASTNode *value = ast_node_new(s->arena, AST_PATH, source->token);
+            value->as.path.parts = arena_array_new(s->arena, sizeof(PathSegment));
+            PathSegment part = {(char *)param->as.param.name, false, NULL, source->token};
+            array_push(value->as.path.parts, &part);
+            if (moving) {
+                ASTNode *move = ast_node_new(s->arena, AST_UNARY_EXPR, arg->as.unary.operand->token);
+                move->as.unary.op = arg->as.unary.operand->as.unary.op;
+                move->as.unary.operand = value;
+                value = move;
+            }
+            array_push(flat, &value);
+        }
+    }
+    call->as.call.args = flat;
+}
+
 static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
     if (node && node->sema.construction_receiver) return node->type;
     qualify_receiver_expr(s, node, scope);
@@ -5719,7 +5964,11 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
             return result;
         }
 
+        case AST_PACK_EXPANSION:
+            sema_error(s, node->token, "a value pack can only expand inside a call argument list");
+            return node->type = s->types.unknown;
         case AST_CALL: {
+            expand_value_arguments(s, node, scope);
             /* Reference argument checking can revisit an already resolved call.
                Its method receiver has already been inserted into the arguments. */
             if (node->type && node->as.call.callee->sym && node->as.call.callee->sym->is_method)

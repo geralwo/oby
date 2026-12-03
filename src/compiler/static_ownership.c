@@ -540,7 +540,7 @@ static bool statement(Ownership *o, ASTNode *node) {
 }
 
 static void check_function(Ownership *outer, ASTNode *function) {
-    if (!function || !function->type || function->as.func.type_params) {
+    if (!function || !function->type || (function->as.func.type_params && !function->sema.type_args)) {
         if (function) for (size_t i = 0; i < array_length(function->sema.insts); i++)
             check_function(outer, *(ASTNode **)array_get(function->sema.insts, i));
         return;

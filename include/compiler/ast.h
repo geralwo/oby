@@ -65,6 +65,7 @@ typedef enum {
     AST_EXTERN_BLOCK,
     AST_PARAM,
     AST_BLOCK,
+    AST_PACK_EXPANSION, /* postfix ...; operand in as.unary, compile-time only */
     /* Not a kind: the count. A new kind goes above this line; the checklist
        that keeps the AST coherent depends on it — `ast_clone` aborts on an
        unhandled kind and `tests/parser_test.c` clones one node of every kind
@@ -111,6 +112,8 @@ typedef struct {
     int func_id;
     Array *type_args;
     Array *insts;
+    const char *pack_name; /* specialized function: source value-pack name */
+    Array *pack_params;    /* specialized function: expanded AST_PARAM nodes */
     /* AST_EXTERN_DEF: the native the declaration binds to. */
     int native_id;
     /* AST_ARRAY_LITERAL: the folded repeat count. */
@@ -171,6 +174,7 @@ typedef struct ASTNode {
     SemaInfo sema;      /* SEMA: the rest of what checking learned */
     bool is_private;   /* SYNTAX: contextual private declaration modifier */
     bool is_override;  /* SYNTAX: replacement of an inherited method */
+    bool has_type_pack; /* SYNTAX: last generic parameter is a type pack */
     Token token;        /* the anchor token, for diagnostics and tooling */
 
     union {

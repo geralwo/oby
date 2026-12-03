@@ -10,6 +10,7 @@ syn keyword obyKeyword self super
 syn keyword obyType ref
 syn keyword obyBoolean true false null
 syn keyword obyOperator and or not
+syn match obyOperator "\.\.\."
 
 " 2. Built-in Types & Namespaces
 syn keyword obyType int uint int64 uint64 byte float double String object void

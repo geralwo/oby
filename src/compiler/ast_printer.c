@@ -63,6 +63,10 @@ static void type_ref_to_buf(ASTNode *node, char *buf, size_t cap) {
     buf[0] = '\0';
     if (!node) { strncat(buf, "?", cap - 1); return; }
     switch (node->kind) {
+        case AST_PACK_EXPANSION:
+            type_ref_to_buf(node->as.unary.operand, buf, cap);
+            strncat(buf, "...", cap - strlen(buf) - 1);
+            break;
         case AST_PATH:
             path_to_buf(node, buf, cap);
             break;
@@ -203,6 +207,7 @@ static void print_ast_p(ASTNode *node, int depth, const char *prefix) {
                 for (size_t i = 0; i < array_length(tps); i++) {
                     if (i) strncat(ps, ", ", sizeof(ps) - strlen(ps) - 1);
                     strncat(ps, *(char **)array_get(tps, i), sizeof(ps) - strlen(ps) - 1);
+                    if (node->has_type_pack && i + 1 == array_length(tps)) strncat(ps, "...", sizeof(ps) - strlen(ps) - 1);
                 }
                 snprintf(label, sizeof(label), "%s<%s>", buf, ps);
             } else {
@@ -280,6 +285,7 @@ static void print_ast_p(ASTNode *node, int depth, const char *prefix) {
                 for (size_t i = 0; i < array_length(tps); i++) {
                     if (i) strncat(ps, ", ", sizeof(ps) - strlen(ps) - 1);
                     strncat(ps, *(char **)array_get(tps, i), sizeof(ps) - strlen(ps) - 1);
+                    if (node->has_type_pack && i + 1 == array_length(tps)) strncat(ps, "...", sizeof(ps) - strlen(ps) - 1);
                 }
                 snprintf(label, sizeof(label), "%s<%s>", node->as.type_alias.name, ps);
             } else {
@@ -391,6 +397,10 @@ static void print_ast_p(ASTNode *node, int depth, const char *prefix) {
             print_ast_p(node->as.binary.right, depth + 1, prefix);
             return;
 
+        case AST_PACK_EXPANSION:
+            printf("PackExpansion\n");
+            print_ast_p(node->as.unary.operand, depth + 1, prefix);
+            return;
         case AST_UNARY_EXPR:
             printf("UnaryExpr: %.*s\n", (int)node->as.unary.op.length, node->as.unary.op.start);
             print_type_line(node, depth + 1);
@@ -525,8 +535,10 @@ static void print_ast_p(ASTNode *node, int depth, const char *prefix) {
             if (node->as.func.type_params) {
                 print_indent(depth + 1);
                 printf("TypeParams:");
-                for (size_t i = 0; i < array_length(node->as.func.type_params); i++)
+                for (size_t i = 0; i < array_length(node->as.func.type_params); i++) {
                     printf(" %s", *(char **)array_get(node->as.func.type_params, i));
+                    if (node->has_type_pack && i + 1 == array_length(node->as.func.type_params)) printf("...");
+                }
                 printf("\n");
             }
             if (node->as.func.params) {

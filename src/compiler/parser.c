@@ -357,11 +357,7 @@ static void parse_type_args(Parser *p, PathSegment *seg) {
     p->type_arg_depth++;
     advance(p);                      /* '<' */
     Array *args = arena_array_new(p->arena, sizeof(ASTNode *));
-    if (check(p, TOKEN_GT)) {
-        /* `Name<>`: an empty list is not a list (Decision 7); the report is
-           deferred and surfaces if the enclosing guess commits. */
-        parser_report(p, p->current, "expected a type argument");
-    } else if (!check(p, TOKEN_EOF)) {
+    if (!check(p, TOKEN_GT) && !check(p, TOKEN_EOF)) {
         for (;;) {
             ASTNode *arg = parse_type_ref(p);
             if (!arg) {
@@ -390,7 +386,7 @@ static void parse_type_args(Parser *p, PathSegment *seg) {
 }
 
 /* `<T, K, ...>` after `type`: the parameter names of a generic declaration. */
-static Array *parse_type_params(Parser *p) {
+static Array *parse_type_params(Parser *p, bool *has_pack) {
     Array *names = arena_array_new(p->arena, sizeof(char *));
     advance(p);                      /* '<' */
     for (;;) {
@@ -404,6 +400,12 @@ static Array *parse_type_params(Parser *p) {
         advance(p);
         char *name = arena_strndup(p->arena, n.start, n.length);
         array_push(names, &name);
+        if (match(p, TOKEN_ELLIPSIS)) {
+            *has_pack = true;
+            if (check(p, TOKEN_COMMA))
+                parser_report(p, p->current, "a type parameter pack must be last");
+            break;
+        }
         if (!match(p, TOKEN_COMMA)) break;
     }
     if (!match(p, TOKEN_GT)) {
@@ -412,6 +414,13 @@ static Array *parse_type_params(Parser *p) {
                       token_kind_name(p->current.kind));
     }
     return names;
+}
+
+static ASTNode *parse_pack_suffix(Parser *p, ASTNode *operand) {
+    if (!operand || !match(p, TOKEN_ELLIPSIS)) return operand;
+    ASTNode *node = ast_node_new(p->arena, AST_PACK_EXPANSION, p->previous);
+    node->as.unary.operand = operand;
+    return node;
 }
 
 bool contains_interpolation(Token t) {
@@ -853,7 +862,7 @@ static ASTNode *parse_postfix(Parser *p) {
             node->as.call.callee = left;
             node->as.call.args = arena_array_new(p->arena, sizeof(ASTNode *));
             while (!check(p, TOKEN_RIGHT_PAREN) && !check(p, TOKEN_EOF)) {
-                ASTNode *arg = parse_expr(p);
+                ASTNode *arg = parse_pack_suffix(p, parse_expr(p));
                 if (arg) array_push(node->as.call.args, &arg);
                 if (!match(p, TOKEN_COMMA)) break; /* trailing comma allowed */
             }
@@ -1531,7 +1540,8 @@ static ASTNode *parse_stmt_inner(Parser *p) {
         } else {
             Token name = p->current;
             advance(p);
-            Array *params = check(p, TOKEN_LT) ? parse_type_params(p) : NULL;
+            bool has_pack = false;
+            Array *params = check(p, TOKEN_LT) ? parse_type_params(p, &has_pack) : NULL;
             ASTNode *super_type = NULL;
             if (is_keyword(p->current, "extends")) {
                 advance(p);
@@ -1550,6 +1560,7 @@ static ASTNode *parse_stmt_inner(Parser *p) {
                 node->as.type_def.target = make_name_path(p, name);
                 node->as.type_def.body = body;
                 node->as.type_def.type_params = params;
+                node->has_type_pack = has_pack;
                 node->as.type_def.super_type = super_type;
                 return node;
             }
@@ -1599,6 +1610,7 @@ static ASTNode *parse_stmt_inner(Parser *p) {
             alias->as.type_alias.name = arena_strndup(p->arena, name.start, name.length);
             alias->as.type_alias.type = type;
             alias->as.type_alias.type_params = params;
+            alias->has_type_pack = has_pack;
             return alias;
         }
     }
@@ -1655,7 +1667,8 @@ static ASTNode *parse_stmt_inner(Parser *p) {
     if (declaration || match(p, TOKEN_EQUAL)) {
         /* `name = <T, ...>(params) -> ret { ... }` defines a generic function
            (`plans/done/generics.md` Phase 7). */
-        Array *fn_type_params = check(p, TOKEN_LT) ? parse_type_params(p) : NULL;
+        bool fn_has_pack = false;
+        Array *fn_type_params = check(p, TOKEN_LT) ? parse_type_params(p, &fn_has_pack) : NULL;
 
         /* `name = type { ... }` defines a nominal obj type; `name = type<T>` a
            generic one (parsed here, resolved in `plans/done/generics.md` Phase 3). */
@@ -1663,7 +1676,8 @@ static ASTNode *parse_stmt_inner(Parser *p) {
             if (!declaration) parser_report(p, expr->token, "use ':=' to declare a type");
             Token t = p->current;
             advance(p);
-            Array *type_params = check(p, TOKEN_LT) ? parse_type_params(p) : NULL;
+            bool type_has_pack = false;
+            Array *type_params = check(p, TOKEN_LT) ? parse_type_params(p, &type_has_pack) : NULL;
             ASTNode *super_type = NULL;
             if (is_keyword(p->current, "extends")) {
                 advance(p);
@@ -1680,6 +1694,7 @@ static ASTNode *parse_stmt_inner(Parser *p) {
             node->as.type_def.target = expr;
             node->as.type_def.body = body;
             node->as.type_def.type_params = type_params;
+            node->has_type_pack = type_has_pack;
             node->as.type_def.super_type = super_type;
             return node;
         }
@@ -1778,6 +1793,7 @@ static ASTNode *parse_stmt_inner(Parser *p) {
                 return NULL;
             }
             value->as.func.type_params = fn_type_params;
+            value->has_type_pack = fn_has_pack;
         }
 
         if (expr->kind == AST_PATH && array_length(expr->as.path.parts) > 1) {
@@ -1940,7 +1956,7 @@ static ASTNode *parse_type_ref(Parser *p) {
     bool ok = enter_nested(p);
     ASTNode *node = ok ? parse_type_ref_inner(p) : NULL;
     leave_nested(p);
-    return node;
+    return parse_pack_suffix(p, node);
 }
 
 static ASTNode *parse_type_ref_inner(Parser *p) {
@@ -2049,7 +2065,8 @@ static ASTNode *try_parse_type_alias(Parser *p) {
     Token name = p->current;
     advance(p);
     Array *params = NULL;
-    if (check(p, TOKEN_LT)) params = parse_type_params(p);
+    bool has_pack = false;
+    if (check(p, TOKEN_LT)) params = parse_type_params(p, &has_pack);
 
     ASTNode *typeref = NULL;
     bool ok = params == NULL || array_length(params) > 0;
@@ -2083,6 +2100,7 @@ static ASTNode *try_parse_type_alias(Parser *p) {
     alias->as.type_alias.name = arena_strndup(p->arena, name.start, name.length);
     alias->as.type_alias.type = typeref;
     alias->as.type_alias.type_params = params;
+    alias->has_type_pack = has_pack;
     parser_flush(p);
     return alias;
 }

@@ -17,7 +17,7 @@ static const char *const ast_kind_names[] = {
     "AST_CHAR_LITERAL", "AST_PATH", "AST_RETURN", "AST_BREAK",
     "AST_CONTINUE", "AST_IF", "AST_WHILE", "AST_FOR", "AST_SWITCH",
     "AST_CASE", "AST_NULL", "AST_USE", "AST_FUNC_LITERAL", "AST_EXTERN_DEF", "AST_EXTERN_BLOCK",
-    "AST_PARAM", "AST_BLOCK",
+    "AST_PARAM", "AST_BLOCK", "AST_PACK_EXPANSION",
 };
 _Static_assert(sizeof ast_kind_names / sizeof ast_kind_names[0] == AST_KIND_COUNT,
                "ast_kind_names must name every AST kind");
@@ -107,6 +107,7 @@ ASTNode *ast_clone(Arena *arena, ASTNode *node) {
     if (!c) return NULL;
     c->is_private = node->is_private;
     c->is_override = node->is_override;
+    c->has_type_pack = node->has_type_pack;
 
     switch (node->kind) {
         case AST_PROGRAM:
@@ -232,6 +233,7 @@ ASTNode *ast_clone(Arena *arena, ASTNode *node) {
             c->as.binary.right = ast_clone(arena, node->as.binary.right);
             break;
 
+        case AST_PACK_EXPANSION:
         case AST_UNARY_EXPR:
             c->as.unary.op = node->as.unary.op;
             c->as.unary.operand = ast_clone(arena, node->as.unary.operand);
@@ -418,7 +420,7 @@ static void v_names(AstCheck *v, const ASTNode *node, Array *names,
 /* A type reference: a path, an array type or a function type. */
 static bool is_type_ref(const ASTNode *n) {
     return n && (n->kind == AST_PATH || n->kind == AST_ARRAY_TYPE ||
-                 n->kind == AST_FUNC_TYPE);
+                 n->kind == AST_FUNC_TYPE || n->kind == AST_PACK_EXPANSION);
 }
 
 static void v_type(AstCheck *v, const ASTNode *node, const ASTNode *ref,
@@ -602,6 +604,7 @@ static void validate_node(AstCheck *v, const ASTNode *node) {
             v_req(v, node, node->as.binary.right, "right operand");
             break;
 
+        case AST_PACK_EXPANSION:
         case AST_UNARY_EXPR:
             v_req(v, node, node->as.unary.operand, "operand");
             break;
@@ -649,8 +652,6 @@ static void validate_node(AstCheck *v, const ASTNode *node) {
                 PathSegment *seg = (PathSegment *)array_get(node->as.path.parts, i);
                 if (!seg->name) v_report(v, node, "path part %zu has no name", i);
                 if (seg->type_args) {
-                    if (array_length(seg->type_args) == 0)
-                        v_report(v, node, "path part %zu has an empty type argument list", i);
                     v_list(v, node, seg->type_args, "type argument list");
                 }
             }
@@ -823,6 +824,7 @@ void ast_for_each_child(ASTNode *node, void *ctx, void (*visit)(ASTNode *, void 
             visit(node->as.binary.left, ctx);
             visit(node->as.binary.right, ctx);
             return;
+        case AST_PACK_EXPANSION:
         case AST_UNARY_EXPR:
             visit(node->as.unary.operand, ctx);
             return;

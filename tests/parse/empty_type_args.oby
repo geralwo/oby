@@ -1,2 +1,3 @@
-// error: expected a type argument
+// An empty type argument list is valid syntax for an empty type pack.
+// Nonvariadic types reject it during semantic analysis.
 Box<> b = null

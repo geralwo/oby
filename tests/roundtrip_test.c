@@ -144,6 +144,7 @@ static void run_case(const char *path) {
 }
 
 static const char *const sources[] = {
+    "tests/parameter_pack_test.oby",
     "tests/struct_initializer_test.oby",
     "tests/inheritance_test.oby",
     "tests/inheritance_generic_test.oby",
@@ -260,7 +261,7 @@ int main(void) {
                missing);
     }
 
-    if (failures) {
+    if (failures || missing) {
         printf("%d failure(s)\n", failures);
         return 1;
     }

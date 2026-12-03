@@ -225,7 +225,7 @@ static const char *const lexemes[] = {
     "_", "x_1",
     "/a/", "/\\d{2}/i", "/[/]/", "/=~/", "=~", "/(?:)/",
     /* punctuation and operators */
-    "(", ")", "{", "}", "[", "]", ",", ".", "..", "$", ":", "::", "->", "=",
+    "(", ")", "{", "}", "[", "]", ",", ".", "..", "...", "$", ":", "::", "->", "=",
     "==", "!=", "<", ">", "<=", ">=", "+", "-", "*", "/", "%", "+=", "-=",
     "*=", "/=", "%=", "&", "|", "^", "~", "<<", ">>", "&=", "|=", "^=",
     "<<=", ">>=", ";",
@@ -287,6 +287,7 @@ static const char *const seed_paths[] = {
     "tests/parse/tilde_continue.oby",
     "tests/parse/type_ref_missing_name.oby",
     /* Real programs: rich syntax for the trials to chew on. */
+    "tests/parameter_pack_test.oby",
     "tests/generic_containers_test.oby",
     "tests/recursive_types_test.oby",
     "tests/cmp_overload_test.oby",

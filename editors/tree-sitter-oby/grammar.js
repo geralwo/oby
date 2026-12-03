@@ -346,6 +346,7 @@ module.exports = grammar({
       $.member_expression,
       $.call_expression,
       $.index_expression,
+      $.pack_expansion,
     ),
 
     _primary: $ => choice(
@@ -424,6 +425,7 @@ module.exports = grammar({
     /* What may sit inside `<...>`: a type, not an arbitrary expression, so the
        closing `>` closes rather than compares. */
     _type_argument: $ => choice(
+      $.pack_expansion,
       $.identifier,
       $.member_expression,
       $.generic_expression,
@@ -436,6 +438,10 @@ module.exports = grammar({
       field('operator', choice('-', '~', 'not', 'move', 'ref')),
       cont($),
       field('operand', $._expression),
+    )),
+
+    pack_expansion: $ => prec.left(PREC.POSTFIX, seq(
+      field('argument', postfixReceiver($)), '...',
     )),
 
     binary_expression: $ => {
@@ -543,7 +549,7 @@ module.exports = grammar({
     /* `<T, K>`: the parameter names of a generic declaration. */
     type_parameters: $ => seq(
       '<',
-      optional(seq($.identifier, repeat(seq(',', cont($), $.identifier)))),
+      optional(seq(repeat(seq($.identifier, ',', cont($))), $.identifier, optional('...'))),
       '>',
     ),
 

@@ -1,11 +1,11 @@
 // Generic free functions (`plans/done/generics.md` Phase 7): one instantiation per
 // argument list, inferred from the call or named explicitly.
 
-identity := <T>(T x) -> T {
+identity := <T>(move T x) -> T {
 	return x
 }
 
-max_of := <T>(T a, T b) -> T {
+max_of := <T>(move T a, move T b) -> T {
 	if a < b {
 		return b
 	}
@@ -48,12 +48,12 @@ pick := <T>(int n) -> int {
 
 print("${identity(42)}\n")
 hi := "hi"
-print("${identity(hi)}\n")
+print("${identity(move hi)}\n")
 
 print("${max_of(3, 7)}\n")
 sa := "a"
 sb := "b"
-print("${max_of(sa, sb)}\n")
+print("${max_of(move sa, move sb)}\n")
 
 l := List<int>()
 l.push(5)

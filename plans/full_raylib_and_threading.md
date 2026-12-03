@@ -1,10 +1,10 @@
 # Complete raylib bindings, typed parameter packs, and general-purpose threading
 
-Status: planned; no implementation is included in this document.
+Status: implementation in progress; inventory and typed parameter packs are implemented.
 
-Implementation started after checkpoint commit `4e35a25`. The first inventory
-tool and its fixture tests now exist; the language/runtime phases below are
-still pending.
+Implementation started after checkpoint commit `4e35a25`. API inventory work is
+in `d7e7c91`; typed parameter packs are implemented as described below. Threading,
+additional C ABI support, and full raylib generation remain pending.
 
 ### Progress: baseline and API inventory
 
@@ -27,7 +27,40 @@ still pending.
   **354 passed, 0 failed**. No core language or runtime implementation changed.
 - Generated inventory output stays under `build/raylib/`; recreate it with the
   command in the raylib example README. ABI probes, game runtime baseline, full
-  binding generation, callbacks, packs, and threading remain outstanding.
+  binding generation, callbacks, and threading remain outstanding. Pack progress
+  is recorded in the next section.
+
+### Progress: typed parameter packs
+
+- Implemented the agreed `<R, Args...>`, `Args... inputs`, `(Args...) -> R`, and
+  `operation(inputs...)` forms, including named function-type aliases, empty
+  packs, explicit type arguments, mixed types, fixed leading/trailing parameters,
+  and owning `move` packs.
+- Expansions have explicit AST nodes and specialize into ordinary concrete
+  signatures/calls. Interned compile-time type sequences preserve all type
+  identities; long truncated display names cannot merge specializations.
+- Generic aliases, variadic nominal types, generic methods, bound method values,
+  nested closures, repeated expansions of one type pack, references, large inline
+  values, and void forwarding are covered. Inference of multiple independent
+  packs in one type list remains explicitly unsupported.
+- Fixed two pre-existing generic/callable defects exposed by these tests:
+  nested calls now capture their callable parameter, and static ownership checks
+  visit concrete generic instances rather than treating them as uninstantiated
+  templates. The latter fixes closure leaks and rejects invalid borrowed-to-owned
+  generic returns. Existing generic fixtures/tutorials now state the appropriate
+  move contracts; their program output is unchanged.
+- Added positive tests and 19 independently checked diagnostic cases. Parser
+  fuzzing now includes ellipses and a real pack program. AST clone/validation,
+  source emission/dumps, round trips, and editor traversal understand expansions.
+- Full suite: **357 passed, 0 failed**. Artifact integration: **11 checks** across
+  source, stable emitted source, raw bytecode, relocated bundles, and long packs.
+- ASan/UBSan with leak detection: positive pack execution and all diagnostic
+  cases pass. Separate frontend/VM archives build successfully.
+- Tree-sitter grammar regenerated; **20 corpus cases pass**. The committed Zed
+  wasm grammar was rebuilt, and Neovim/tree-sitter/Zed highlight queries updated.
+- Language guide: `docs/parameter-packs.md`. Reproduction logs/scripts stay under
+  `build/parameter-packs-*`. This phase adds no Thread/Shared APIs, C varargs,
+  callback support, or new bytecode opcodes/image format.
 
 This consolidates the December 2026 design discussion. Sections marked **agreed**
 record user decisions. **Implementation defaults** are concrete proposals for

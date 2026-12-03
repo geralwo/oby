@@ -224,6 +224,7 @@ static void scan(ASTNode *node, const char *source, size_t source_len,
             scan(node->as.binary.left, source, source_len, offset, hit);
             scan(node->as.binary.right, source, source_len, offset, hit);
             break;
+        case AST_PACK_EXPANSION:
         case AST_UNARY_EXPR: scan(node->as.unary.operand, source, source_len, offset, hit); break;
         case AST_CONDITIONAL_EXPR:
             scan(node->as.conditional.cond, source, source_len, offset, hit);

@@ -875,11 +875,11 @@ defined. Arrays and structs retain their intrinsic indexing rules.
 each call instantiates it for the argument types ([§4.7](#47-generic-types)):
 
 ```
-identity := <T>(T x) -> T {
+identity := <T>(move T x) -> T {
     return x
 }
 
-max_of := <T>(T a, T b) -> T {
+max_of := <T>(move T a, move T b) -> T {
     if a < b {
         return b
     }

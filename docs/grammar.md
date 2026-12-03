@@ -226,9 +226,16 @@ fields; partial field lists are rejected. This uses ordinary call syntax.
 
 `T[]` is a growable array, `T[N]` a fixed one. A parenthesised function type
 takes the suffixes any type does, so `((int) -> int)[]` is an array of
-functions. A `Name<>` (empty type-argument list) is an error, and so is a
-list with a missing argument (`Name<int, >`); a function type needs a result
+functions. `Name<>` may supply an empty type pack; fixed generic parameters
+still require their arguments. A list with a missing argument (`Name<int, >`)
+is an error; a function type needs a result
 (`(int) ->` alone is not a type).
+
+Typed packs use `<R, Args...>`, `Args... inputs`, and `inputs...` at a call.
+Type expansions are also allowed in function signatures and type-argument
+lists. A type pack must be last in its generic declaration; a value pack may
+precede fixed parameters. Packs are compile-time lists, not runtime values.
+See [parameter packs](parameter-packs.md) for inference and ownership rules.
 
 ### Expressions
 
