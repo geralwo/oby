@@ -108,9 +108,9 @@ lowered native helpers are rejected by runtime admission. Nested spawn/join and
 passing thread handles across worker boundaries remain unverified. Keep graphics
 and audio operations on their required threads.
 
-The initial target is Linux x86-64/WSL. Source execution, format **29** images,
+The initial target is Linux x86-64/WSL. Source execution, format **30** images,
 `oby-run` and bundles use the same runtime; rebuild older artifacts.
-Channels, atomics and cancellation tokens remain planned
+Channels and cancellation tokens remain planned
 extensions. See [concurrency analysis](concurrency-analysis.md)
 for source proofs and runtime ownership transactions.
 
@@ -194,3 +194,47 @@ leave the locks usable. A callback error preserves writes already performed;
 locking does not provide transaction rollback. Nested acquisitions inside the
 callback remain rejected: include all required handles in one `with_locks` call.
 See [the runnable account/ledger example](../tests/shared_multilock_test.oby).
+
+## Atomic integers
+
+`Atomic<T>(value)` creates shared integer storage. T must be an integer or byte
+scalar; floating-point, object, array and reference types are rejected. Operations
+use sequential consistency and expose no weaker memory-order settings.
+
+| Method | Result |
+| --- | --- |
+| `load()` | Current T. |
+| `store(value)` | void. |
+| `exchange(value)` | Previous T. |
+| `compare_exchange(expected, desired)` | Previous T; replaces it with desired only if it equals expected. |
+| `fetch_add(amount)`, `fetch_sub(amount)` | Previous T; arithmetic wraps to T's integer width. |
+| `clone()` | A distinct owning handle to the same storage. |
+
+Compare-exchange is strong: `previous == expected` means the replacement
+succeeded, with no spurious failure. Expected and desired are passed by value.
+All scalar values remain valid results; infrastructure errors use the VM error
+path. Value operations allocate no heap storage.
+
+```oby
+add_work := (Atomic<int> counter, int amount) {
+    for (i := 0; i < amount; i += 1) { counter.fetch_add(1) }
+}
+main := () {
+    counter := Atomic<int>(0)
+    worker := Thread::spawn(counter.clone(), 100, add_work)
+    worker.join()
+    previous := counter.compare_exchange(100, 101)
+    assert(previous == 100)
+    assert(counter.load() == 101)
+}
+main()
+```
+
+Plain assignment retains ordinary alias semantics. Clone before transferring a
+handle while the parent keeps using the value. Worker arguments, explicit moved
+closure captures and owned return values support Atomic handles. They may also
+be stored in admitted owned graphs or Shared storage; cloning one inside a
+protected callback returns an independent handle. Final wrapper release destroys
+the control and releases its artifact. Atomics protect individual scalar
+operations; use Shared locking for compound invariants involving other data.
+See [the runnable Atomic example](../tests/atomic_test.oby).

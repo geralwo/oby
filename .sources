@@ -47,6 +47,7 @@ src/vm/vm.c
 src/vm/worker.c
 src/vm/thread.c
 src/vm/shared.c
+src/vm/atomic.c
 src/compiler/frontend.c
 src/cli.c
 src/interface/native.c

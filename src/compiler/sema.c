@@ -1807,6 +1807,7 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
                 t->thread_handle = s->loading_prelude && !strcmp(name, "Thread");
                 t->thread_outcome = s->loading_prelude && !strcmp(name, "ThreadOutcome");
                 t->shared_handle = s->loading_prelude && !strcmp(name, "Shared");
+                t->atomic_handle = s->loading_prelude && !strcmp(name, "Atomic");
                 stmt->type = t;
                 t->decl_tok = target->token;
                 Symbol *sym = scope_define(s->arena, s->global, name, t, SYM_TYPE, false);
@@ -5976,6 +5977,7 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
             expand_value_arguments(s, node, scope);
             if (node->sema.builtin >= BUILTIN_THREAD_SPAWN && node->sema.builtin <= BUILTIN_THREAD_OUTCOME_VALUE) return node->type;
             if (node->sema.builtin >= BUILTIN_SHARED_NEW && node->sema.builtin <= BUILTIN_SHARED_WITH_LOCKS) return node->type;
+            if (node->sema.builtin >= BUILTIN_ATOMIC_NEW && node->sema.builtin <= BUILTIN_ATOMIC_FETCH_SUB) return node->type;
             ASTNode *thread_core = node->as.call.callee;
             Array *thread_parts = thread_core->kind == AST_PATH ? thread_core->as.path.parts : NULL;
             size_t thread_argc = array_length(node->as.call.args);
@@ -6060,6 +6062,37 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
             int shared_builtin = entry && !strcmp(entry, "__shared_new") ? BUILTIN_SHARED_NEW :
                 entry && !strcmp(entry, "__shared_clone") ? BUILTIN_SHARED_CLONE :
                 entry && !strcmp(entry, "__shared_with_lock") ? BUILTIN_SHARED_WITH_LOCK : 0;
+            int atomic_builtin = entry && !strcmp(entry, "__atomic_new") ? BUILTIN_ATOMIC_NEW :
+                entry && !strcmp(entry, "__atomic_clone") ? BUILTIN_ATOMIC_CLONE :
+                entry && !strcmp(entry, "__atomic_load") ? BUILTIN_ATOMIC_LOAD :
+                entry && !strcmp(entry, "__atomic_store") ? BUILTIN_ATOMIC_STORE :
+                entry && !strcmp(entry, "__atomic_exchange") ? BUILTIN_ATOMIC_EXCHANGE :
+                entry && !strcmp(entry, "__atomic_compare_exchange") ? BUILTIN_ATOMIC_COMPARE_EXCHANGE :
+                entry && !strcmp(entry, "__atomic_fetch_add") ? BUILTIN_ATOMIC_FETCH_ADD :
+                entry && !strcmp(entry, "__atomic_fetch_sub") ? BUILTIN_ATOMIC_FETCH_SUB : 0;
+            if (atomic_builtin) {
+                ProgramUnit *unit = unit_for_file(s, s->diag->file);
+                size_t count = atomic_builtin == BUILTIN_ATOMIC_COMPARE_EXCHANGE ? 3 :
+                    atomic_builtin >= BUILTIN_ATOMIC_STORE ? 2 : 1;
+                if (!unit || !unit->is_prelude || !type_is_atomic(s->cur_owner) || thread_argc != count) {
+                    sema_error(s, node->token, "Atomic entry primitive is private to its prelude type");
+                    return node->type = s->types.unknown;
+                }
+                Type *value = *(Type **)array_get(s->cur_owner->type_args, 0);
+                size_t width = type_size(value);
+                if (value->referent || value->kind != TYPE_PACKED || value->count || value->is_float ||
+                    (width != 1 && width != 2 && width != 4 && width != 8))
+                    sema_error(s, node->token, "Atomic<T> requires an integer or byte scalar type");
+                for (size_t i = 0; i < count; i++) {
+                    Type *expected = i == 0 && atomic_builtin != BUILTIN_ATOMIC_NEW ? s->cur_owner : value;
+                    Type *actual = check_expr_as(s, *(ASTNode **)array_get(node->as.call.args, i), scope, expected);
+                    if (actual != expected) sema_error(s, node->token, "Atomic primitive requires its exact concrete data/handle type");
+                }
+                node->sema.builtin = atomic_builtin;
+                node->sema.resource_entry = true;
+                return node->type = atomic_builtin == BUILTIN_ATOMIC_NEW || atomic_builtin == BUILTIN_ATOMIC_CLONE ? s->cur_owner :
+                    atomic_builtin == BUILTIN_ATOMIC_STORE ? s->types.void_type : value;
+            }
             if (shared_builtin) {
                 ProgramUnit *unit = unit_for_file(s, s->diag->file);
                 if (!unit || !unit->is_prelude || !type_is_shared(s->cur_owner) ||

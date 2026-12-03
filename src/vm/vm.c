@@ -6,6 +6,7 @@
 #include "vm/vm.h"
 #include "vm/worker_internal.h"
 #include "vm/shared.h"
+#include "vm/atomic.h"
 #include "vm/thread.h"
 #include "bytecode/program.h"
 #include "bytecode/opcode.h"
@@ -690,6 +691,55 @@ static int vm_execute(VM *vm, const ExecutionBoundary *boundary) {
         }
         Instruction ins = f->fn->code[f->ip++];
         switch (OP_GET(ins)) {
+            case OP_ATOMIC_NEW: {
+                size_t width = OP_C(ins), slot = OP_B(ins);
+                if ((width != 1 && width != 2 && width != 4 && width != 8) || slot > f->fn->frame_size ||
+                    width > f->fn->frame_size - slot || OP_A(ins) > f->fn->frame_size ||
+                    sizeof(Obj *) > f->fn->frame_size - OP_A(ins)) { vm_error(vm, "invalid Atomic initial layout"); return 1; }
+                uint64_t initial = 0;
+                memcpy(&initial, vm->stack + f->base + slot, width);
+                VMError error;
+                Obj *value = vm_atomic_create(f->fn, width, initial, &error);
+                if (!value) { vm_error(vm, "%s", error.message); return 1; }
+                SET_R(OP_A(ins), value);
+                break;
+            }
+            case OP_ATOMIC_CLONE: {
+                if (OP_A(ins) > f->fn->frame_size || sizeof(Obj *) > f->fn->frame_size - OP_A(ins) ||
+                    OP_B(ins) > f->fn->frame_size || sizeof(Obj *) > f->fn->frame_size - OP_B(ins)) {
+                    vm_error(vm, "invalid Atomic clone layout"); return 1;
+                }
+                VMError error;
+                Obj *value = vm_atomic_clone(R(OP_B(ins)), vm->storage, &error);
+                if (!value) { vm_error(vm, "%s", error.message); return 1; }
+                SET_R(OP_A(ins), value);
+                break;
+            }
+            case OP_ATOMIC_VALUE: {
+                size_t width = OP_C(ins), block = OP_B(ins), operation = OP_N(ins);
+                if ((width != 1 && width != 2 && width != 4 && width != 8) || operation > VM_ATOMIC_FETCH_SUB) {
+                    vm_error(vm, "invalid Atomic operation layout"); return 1;
+                }
+                size_t arguments = sizeof(Obj *) + (operation == VM_ATOMIC_LOAD ? 0 :
+                    operation == VM_ATOMIC_COMPARE_EXCHANGE ? width * 2 : width);
+                size_t output = operation == VM_ATOMIC_STORE ? 0 : width;
+                if (block > f->fn->frame_size || arguments > f->fn->frame_size - block ||
+                    OP_A(ins) > f->fn->frame_size || output > f->fn->frame_size - OP_A(ins)) {
+                    vm_error(vm, "invalid Atomic argument/result block"); return 1;
+                }
+                uint64_t operand = 0, expected = 0, observed = 0;
+                if (operation != VM_ATOMIC_LOAD) memcpy(&operand, vm->stack + f->base + block + sizeof(Obj *), width);
+                if (operation == VM_ATOMIC_COMPARE_EXCHANGE) {
+                    expected = operand;
+                    memcpy(&operand, vm->stack + f->base + block + sizeof(Obj *) + width, width);
+                }
+                VMError error;
+                if (vm_atomic_apply(R(block), vm->storage, width, (VMAtomicOperation)operation, operand, expected, &observed, NULL, &error)) {
+                    vm_error(vm, "%s", error.message); return 1;
+                }
+                if (output) memcpy(vm->stack + f->base + OP_A(ins), &observed, output);
+                break;
+            }
             case OP_SHARED_NEW: {
                 uint64_t layout;
                 memcpy(&layout, vm->stack + f->base + OP_C(ins), sizeof layout);

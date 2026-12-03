@@ -99,6 +99,11 @@ static bool expression_raw(Loans *loans, ASTNode *node) {
                 loans->effects |= CONCURRENCY_PARAMETER_RETAIN;
         return false;
     case AST_CALL: {
+        if (node->sema.builtin >= BUILTIN_ATOMIC_NEW && node->sema.builtin <= BUILTIN_ATOMIC_FETCH_SUB) {
+            for (size_t i = 0; i < array_length(node->as.call.args); i++)
+                expression(loans, *(ASTNode **)array_get(node->as.call.args, i));
+            return false; /* Inline result or a distinct owning handle; never a loan. */
+        }
         bool receiver = expression(loans, node->as.call.callee), result = false, supplied = receiver;
         ASTNode *target = concurrency_callable_implementation(loans->sema, node->as.call.callee);
         if (receiver && !target && node->sema.builtin == BUILTIN_NONE) loans->effects |= CONCURRENCY_PARAMETER_UNKNOWN;

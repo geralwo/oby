@@ -33,6 +33,7 @@ static void finish_spills(Codegen *cg) {
         case OP_ARRAY_POP: case OP_APPEND: case OP_CONV: case OP_DROP_IF: mask = 3; break;
         case OP_THREAD_SPAWN: case OP_THREAD_JOIN: mask = 3; break;
         case OP_SHARED_CLONE: case OP_SHARED_WITH_LOCK: case OP_SHARED_WITH_LOCKS: mask = 3; break;
+        case OP_ATOMIC_NEW: case OP_ATOMIC_CLONE: case OP_ATOMIC_VALUE: mask = 3; break;
         case OP_THREAD_OUTCOME_OK: case OP_THREAD_OUTCOME_ERROR:
         case OP_THREAD_OUTCOME_TRACE: case OP_THREAD_OUTCOME_VALUE: mask = 3; break;
         case OP_ADD_INT: case OP_SUB_INT: case OP_MUL_INT: case OP_DIV_INT: case OP_MOD_INT:
@@ -73,7 +74,7 @@ static uint32_t drop_type(Codegen *cg, Type *type) {
         DropMapping *mapping = array_get(cg->drop_types, i);
         if (mapping->type == type) return mapping->id;
     }
-    ObjKind kind = type_is_shared(type) ? OBJ_SHARED : type_is_thread_outcome(type) ? OBJ_THREAD_OUTCOME : type_is_thread(type) ? OBJ_THREAD :
+    ObjKind kind = type_is_atomic(type) ? OBJ_ATOMIC : type_is_shared(type) ? OBJ_SHARED : type_is_thread_outcome(type) ? OBJ_THREAD_OUTCOME : type_is_thread(type) ? OBJ_THREAD :
         type->kind == TYPE_ARRAY ? OBJ_ARRAY : type->kind == TYPE_STRING ? OBJ_STRING :
         type->kind == TYPE_FUNC ? OBJ_CLOSURE : OBJ_OBJECT;
     uint32_t id = drop_schema_add(cg->schema, kind);

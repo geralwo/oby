@@ -6,6 +6,7 @@
 #include "bytecode/program.h"
 #include "core/array.h"
 #include "vm/shared.h"
+#include "vm/atomic.h"
 
 enum { TASK_READY, TASK_RUNNING, TASK_SUCCEEDED, TASK_FAILED, TASK_TAKEN, TASK_CLOSED };
 struct VMWorkerResult {
@@ -61,6 +62,10 @@ static bool graph(Graph *g, Obj *value, uint32_t drop, unsigned depth) {
     if (!range(g, value, sizeof(Obj) + (size_t)value->size)) return false;
     if (value->kind == OBJ_SHARED) {
         if (vm_shared_valid(value, g->fn->storage)) return true;
+        goto invalid;
+    }
+    if (value->kind == OBJ_ATOMIC) {
+        if (vm_atomic_valid(value, g->fn->storage)) return true;
         goto invalid;
     }
     if (value->kind == OBJ_STRING) {

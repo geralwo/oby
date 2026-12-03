@@ -401,7 +401,10 @@ bool type_is_thread_resource(const Type *type) { return type_is_thread(type) || 
 bool type_is_shared(const Type *type) {
     return type && !type->referent && type->kind == TYPE_OBJ && type->origin && type->origin->shared_handle;
 }
-bool type_is_runtime_resource(const Type *type) { return type_is_thread_resource(type) || type_is_shared(type); }
+bool type_is_atomic(const Type *type) {
+    return type && !type->referent && type->kind == TYPE_OBJ && type->origin && type->origin->atomic_handle;
+}
+bool type_is_runtime_resource(const Type *type) { return type_is_thread_resource(type) || type_is_shared(type) || type_is_atomic(type); }
 
 /* ------------------------------------------------------------------ */
 /* Scopes                                                             */

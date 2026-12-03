@@ -262,8 +262,9 @@ static bool runtime_owned_result(Proof *proof, ASTNode *call) {
         return true; /* the public boundary is checked before this region proof */
     ASTNode *callee = call->as.call.callee;
     Symbol *target = callee->sym;
-    if (!target || !target->is_method || target->concurrency_mutated || target->address_taken ||
-        !type_is_thread_resource(target->declaring_type) || array_length(call->as.call.args) != 1) return false;
+    if (!target || !(target->is_method || target->is_static) || target->concurrency_mutated || target->address_taken ||
+        (!type_is_thread_resource(target->declaring_type) && !type_is_atomic(target->declaring_type)) ||
+        array_length(call->as.call.args) != 1) return false;
     ASTNode *function = target->init;
     if (!function || function->kind != AST_FUNC_LITERAL || !function->sema.concurrency_checked ||
         function->sema.concurrency_epoch != proof->sema->concurrency_epoch) return false;
@@ -273,7 +274,8 @@ static bool runtime_owned_result(Proof *proof, ASTNode *call) {
     ASTNode *value = statement->kind == AST_RETURN ? statement->as.ret.value : NULL;
     if (!value || value->kind != AST_CALL) return false;
     return value->sema.builtin == BUILTIN_THREAD_JOIN || value->sema.builtin == BUILTIN_THREAD_OUTCOME_VALUE ||
-        value->sema.builtin == BUILTIN_THREAD_OUTCOME_ERROR || value->sema.builtin == BUILTIN_THREAD_OUTCOME_TRACE;
+        value->sema.builtin == BUILTIN_THREAD_OUTCOME_ERROR || value->sema.builtin == BUILTIN_THREAD_OUTCOME_TRACE ||
+        value->sema.builtin == BUILTIN_ATOMIC_NEW || value->sema.builtin == BUILTIN_ATOMIC_CLONE;
 }
 static void expression_child(ASTNode *node, void *context) {
     Proof *proof = context;

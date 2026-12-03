@@ -288,7 +288,7 @@ allocation/recursion failures. Scoped callbacks reject retaining/returning the
 loan, consuming it, structural graph mutation and unrelated reference operations.
 Result type shapes also reject embedded references or unverified callable graphs.
 
-Format 29 stores scoped summaries and each explicit reference parameter's
+Format 30 stores scoped summaries and each explicit reference parameter's
 referent size, transfer shape, destructor and direct/indirect representation.
 The loader checks these records before use. `vm_call_scoped` is private to the
 resource implementation: it validates the callback and exact protected layout,
@@ -314,3 +314,19 @@ arguments in their original order. Shared multi-lock entry retains, sorts and
 deduplicates control blocks before locking, then releases acquired locks in
 reverse order on every exit. The same control can supply several callback
 arguments; ownership publication still requires distinct owning wrappers.
+
+Atomic handles are owned graph leaves, like Shared wrappers. Their immutable
+prelude method implementations have reviewed inline/handle result contracts;
+source mutation/address exposure cannot change a checked method. Integer value
+operations do not retain argument storage or expose the control block. Clone and
+constructor results establish owner roots, while ordinary factories and bound
+result aliases remain conservative. Scoped parameter analysis follows Atomic
+methods without mistaking their scalar results or cloned handles for escaped
+loans. This permits Atomic handles inside protected owned graphs without allowing
+unprotected object references across worker boundaries.
+
+Format 30 adds Atomic resource kinds and operations. Image validation rejects
+unknown operations and invalid widths; runtime entry checks artifact, handle kind,
+width and argument/result bounds. Cloned controls pin the artifact independently
+of frontend, image wrappers and worker lifetimes. Sequential consistency applies
+to all scalar operations; reference counts use their separate lifetime ordering.

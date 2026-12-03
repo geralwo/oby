@@ -4,11 +4,44 @@ Status: implementation in progress; inventory, typed parameter packs, and the
 runtime-context/callable-entry foundation, compiler concurrency summaries, and
 scoped helper/capture proofs, isolated host entry, owned tasks and initial
 language Thread spawn/join, recoverable outcomes and the initial checked Shared
-adoption/clone/scoped-callback profile and sorted multi-lock entry are implemented.
+adoption/clone/scoped-callback profile, sorted multi-lock entry and integer atomics
+are implemented.
 
 Implementation started after checkpoint commit `4e35a25`. API inventory work is
 in `d7e7c91`; typed parameter packs are implemented as described below. Further threading,
 additional C ABI support, and full raylib generation remain pending.
+
+### Progress: sequentially consistent integer atomics
+
+- Added `Atomic<T>(value)`, `clone`, `load`, `store`, `exchange`, `fetch_add`,
+  `fetch_sub` and strong `compare_exchange`. T is an integer/byte scalar; every
+  operation uses sequential consistency. Arithmetic wraps to the stored width.
+  Value operations allocate no heap memory.
+- Agreed compare-exchange result with the user: return previous T; equality with
+  expected means success. Expected/desired are values, with no hidden reference
+  mutation, spurious failures or result sentinels. Exchange and arithmetic RMW
+  operations also return previous T; store returns void.
+- Distinct owning wrappers share an atomic control block and pin their artifact.
+  Source and runtime graph proofs admit these handles as protected leaves.
+  Worker parameters, moved closure captures, owned results/outcomes and Shared
+  storage work without blanket object reference counting or native exceptions.
+  Immutable prelude methods have checked lifetime/effect contracts; unrelated
+  factories, mutable methods and ordinary borrowed graphs stay conservative.
+- Image format **30** adds the Atomic resource/opcodes. The loader rejects invalid
+  operation/width encodings, and runtime checks handle/artifact/layout and block
+  bounds. Source, saved images, standalone runner, bundles and source-emission
+  round trips agree. Frontend and VM archives build independently.
+- Full suite: **384 passed, 0 failed**. ASan/UBSan with leak detection and TSan pass
+  atomic and prior concurrency/runtime regressions. Tests cover six-way unique
+  RMW/CAS tickets, cross-thread memory publication, byte/64-bit wraparound, failed
+  and successful CAS, allocation failures, handle/artifact retention and language
+  worker/owned-capture/result/protected-storage integration.
+- Remaining step 5 work includes synchronization APIs, channels, cancellation
+  and cancellation-aware teardown. Cancellation remains the planned explicit
+  source/token model; no separate thread-specific token API has been adopted.
+  Structural graph mutation and managed scoped callback captures remain open.
+  Later C ABI, callback/varargs, audio and final raylib/FactionWars gates remain
+  pending.
 
 ### Progress: sorted Shared multi-lock callbacks
 

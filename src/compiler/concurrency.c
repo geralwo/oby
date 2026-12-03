@@ -71,7 +71,7 @@ static ASTNode *implementation(ASTNode *node, unsigned depth) {
     if (node->sema.bound_method) return NULL;
     Symbol *symbol = node->sym;
     if (!symbol || symbol->native_id >= 0 || symbol->concurrency_mutated || symbol->address_taken ||
-        (symbol->is_method && !symbol->is_global) || symbol->virtual_slot) return NULL;
+        (symbol->is_method && !symbol->is_global && !type_is_atomic(symbol->declaring_type)) || symbol->virtual_slot) return NULL;
     return implementation(initializer(symbol), depth + 1);
 }
 static bool stable_callable(Symbol *symbol) {
@@ -159,7 +159,7 @@ static void scan(ASTNode *node, void *context) {
     if (node->kind == AST_CASE && node->sym) effect(analysis, CONCURRENCY_INDIRECT_CALL, node);
     if (node->kind == AST_CALL) {
         ASTNode *callee = node->as.call.callee;
-        if (node->sema.resource_entry ||
+        if ((node->sema.resource_entry && !(node->sema.builtin >= BUILTIN_ATOMIC_NEW && node->sema.builtin <= BUILTIN_ATOMIC_FETCH_SUB)) ||
             (node->sema.builtin >= BUILTIN_THREAD_SPAWN && node->sema.builtin <= BUILTIN_THREAD_OUTCOME_VALUE))
             effect(analysis, CONCURRENCY_UNKNOWN, node);
         else if (node->sema.builtin == BUILTIN_SHARED_WITH_LOCK || node->sema.builtin == BUILTIN_SHARED_WITH_LOCKS)
@@ -313,7 +313,7 @@ bool concurrency_require_callable(Sema *sema, ASTNode *callable, uint32_t forbid
 }
 
 static uint32_t transfer(const Type *type, const Type **path, size_t depth) {
-    if (type_is_shared(type)) return CONCURRENCY_TRANSFER_OWNED;
+    if (type_is_shared(type) || type_is_atomic(type)) return CONCURRENCY_TRANSFER_OWNED;
     if (type_is_thread_resource(type)) return CONCURRENCY_TRANSFER_UNKNOWN;
     if (!type || type->kind == TYPE_UNKNOWN || type->is_template || depth >= 128) return CONCURRENCY_TRANSFER_UNKNOWN;
     if (type->referent || type->kind == TYPE_REFERENCE) return CONCURRENCY_TRANSFER_BORROWED;
@@ -355,6 +355,11 @@ typedef struct { Sema *sema; Array *boundaries; bool failed; } ThreadProof;
 static void thread_boundaries(ASTNode *node, void *context) {
     ThreadProof *proof = context;
     if (!node || node->kind == AST_FUNC_LITERAL) return;
+    if (node->kind == AST_CALL && node->as.call.callee->sym && type_is_atomic(node->as.call.callee->sym->declaring_type) &&
+        (node->as.call.callee->sym->concurrency_mutated || node->as.call.callee->sym->address_taken)) {
+        diag_error(proof->sema->diag, node->token, "Atomic operations require a stable checked method");
+        proof->sema->had_error = true;
+    }
     if (node->kind == AST_CALL && node->sema.builtin == BUILTIN_THREAD_SPAWN) {
         for (size_t i = 0; i < array_length(node->as.call.args); i++) {
             ConcurrencyTransfer value = {*(ASTNode **)array_get(node->as.call.args, i), node->as.call.callee->type->params[i]};
@@ -397,6 +402,7 @@ static void thread_regions(ASTNode *node, void *context) {
     if ((node->kind == AST_TABLE_LITERAL || node->sema.manual_alloc) && type_is_runtime_resource(node->type) && node != node->type->inst_body) {
         diag_error(sema->diag, node->token, type_is_shared(node->type) ?
             "Shared handles can only be created by their checked constructor or clone" :
+            type_is_atomic(node->type) ? "Atomic handles can only be created by their checked constructor or clone" :
             "Thread handles/outcomes can only be created by Thread::spawn or join_result"); sema->had_error = true;
     }
     if ((node->kind == AST_PATH || node->kind == AST_MEMBER_ACCESS) && node->sym &&
@@ -427,6 +433,7 @@ bool concurrency_check_threads(Sema *sema) {
         if (type_is_runtime_resource(type->super_type)) {
             diag_error(sema->diag, type->use_tok.length ? type->use_tok : type->decl_tok,
                 type_is_shared(type->super_type) ? "cannot inherit the opaque Shared handle type" :
+                type_is_atomic(type->super_type) ? "cannot inherit the opaque Atomic handle type" :
                 "cannot inherit the opaque Thread handle/outcome type"); sema->had_error = true;
         }
         if (!type->is_template) thread_regions(type->inst_body, sema);

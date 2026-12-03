@@ -4,6 +4,7 @@
 #include "backend/bytecode.h"
 #include "compiler/static_ownership.h"
 #include "compiler/concurrency.h"
+#include "interface/atomic.h"
 #include "bytecode/opcode.h"
 #include "core/string.h"
 #include "util.h"
@@ -1186,6 +1187,30 @@ static void gen_index_borrow(Codegen *cg, ASTNode *value, size_t dest, size_t ar
 }
 
 static void gen_call_to(Codegen *cg, ASTNode *node, size_t dest, CallResultContents contents) {
+    if (node->sema.builtin >= BUILTIN_ATOMIC_NEW && node->sema.builtin <= BUILTIN_ATOMIC_FETCH_SUB) {
+        Array *args = node->as.call.args;
+        size_t saved = cg->next_off;
+        ASTNode *first = *(ASTNode **)array_get(args, 0);
+        bool create = node->sema.builtin == BUILTIN_ATOMIC_NEW;
+        Type *owner = create ? node->type : first->type;
+        Type *element = *(Type **)array_get(owner->type_args, 0);
+        size_t width = type_size(element), block = reg_alloc(cg, create ? width : VSLOT + (array_length(args) - 1) * width);
+        gen_expr_as_owned(cg, first, block, create ? element : owner, true);
+        for (size_t i = 1; i < array_length(args); i++)
+            gen_expr_as_owned(cg, *(ASTNode **)array_get(args, i), block + VSLOT + (i - 1) * width, element, true);
+        if (create) emit_abc(cg, OP_ATOMIC_NEW, dest, block, width);
+        else if (node->sema.builtin == BUILTIN_ATOMIC_CLONE) emit_abc(cg, OP_ATOMIC_CLONE, dest, block, 0);
+        else {
+            VMAtomicOperation operation = node->sema.builtin == BUILTIN_ATOMIC_LOAD ? VM_ATOMIC_LOAD :
+                node->sema.builtin == BUILTIN_ATOMIC_STORE ? VM_ATOMIC_STORE :
+                node->sema.builtin == BUILTIN_ATOMIC_EXCHANGE ? VM_ATOMIC_EXCHANGE :
+                node->sema.builtin == BUILTIN_ATOMIC_COMPARE_EXCHANGE ? VM_ATOMIC_COMPARE_EXCHANGE :
+                node->sema.builtin == BUILTIN_ATOMIC_FETCH_ADD ? VM_ATOMIC_FETCH_ADD : VM_ATOMIC_FETCH_SUB;
+            emit_n(cg, OP_ATOMIC_VALUE, dest, block, width, operation);
+        }
+        release_regs(cg, saved, cg->next_off); cg->next_off = saved;
+        return;
+    }
     if (node->sema.builtin == BUILTIN_SHARED_WITH_LOCKS) {
         Array *args = node->as.call.args;
         size_t count = array_length(args) - 1, saved = cg->next_off;

@@ -179,6 +179,9 @@ typedef enum {
     OP_SHARED_CLONE, /* A new owning wrapper, B handle */
     OP_SHARED_WITH_LOCK, /* A result, B handle/callback block, C result bytes */
     OP_SHARED_WITH_LOCKS, /* A result, B callback/handles block, C handle count */
+    OP_ATOMIC_NEW, /* A handle, B initial value slot, C width */
+    OP_ATOMIC_CLONE, /* A new owning wrapper, B handle */
+    OP_ATOMIC_VALUE, /* A result, B handle/operand block, C width, N operation */
     OP_COUNT
 } OpCode;
 

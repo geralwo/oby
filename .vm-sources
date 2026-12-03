@@ -14,5 +14,6 @@ src/vm/vm.c
 src/vm/worker.c
 src/vm/thread.c
 src/vm/shared.c
+src/vm/atomic.c
 src/vm/image_run.c
 src/bytecode/validate.c
