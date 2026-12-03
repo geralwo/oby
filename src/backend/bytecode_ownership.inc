@@ -36,6 +36,9 @@ static void finish_spills(Codegen *cg) {
         case OP_ATOMIC_NEW: case OP_ATOMIC_CLONE: case OP_ATOMIC_VALUE: mask = 3; break;
         case OP_CANCELLATION_CLONE: case OP_CANCELLATION_TOKEN: case OP_CANCELLATION_QUERY: mask = 3; break;
         case OP_CANCELLATION_REQUEST: mask = 2; break;
+        case OP_CHANNEL_NEW: case OP_CHANNEL_CLONE: case OP_CHANNEL_SEND:
+        case OP_CHANNEL_RECEIVE: case OP_CHANNEL_STATUS: case OP_CHANNEL_TAKE: mask = 3; break;
+        case OP_CHANNEL_CLOSE: mask = 2; break;
         case OP_THREAD_OUTCOME_OK: case OP_THREAD_OUTCOME_ERROR:
         case OP_THREAD_OUTCOME_TRACE: case OP_THREAD_OUTCOME_VALUE: mask = 3; break;
         case OP_ADD_INT: case OP_SUB_INT: case OP_MUL_INT: case OP_DIV_INT: case OP_MOD_INT:
@@ -76,7 +79,9 @@ static uint32_t drop_type(Codegen *cg, Type *type) {
         DropMapping *mapping = array_get(cg->drop_types, i);
         if (mapping->type == type) return mapping->id;
     }
-    ObjKind kind = type_is_cancellation_source(type) ? OBJ_CANCELLATION_SOURCE : type_is_cancellation_token(type) ? OBJ_CANCELLATION_TOKEN :
+    ObjKind kind = type_is_channel(type) ? OBJ_CHANNEL : type_is_channel_send_result(type) ? OBJ_CHANNEL_SEND_RESULT :
+        type_is_channel_receive_result(type) ? OBJ_CHANNEL_RECEIVE_RESULT :
+        type_is_cancellation_source(type) ? OBJ_CANCELLATION_SOURCE : type_is_cancellation_token(type) ? OBJ_CANCELLATION_TOKEN :
         type_is_atomic(type) ? OBJ_ATOMIC : type_is_shared(type) ? OBJ_SHARED : type_is_thread_outcome(type) ? OBJ_THREAD_OUTCOME : type_is_thread(type) ? OBJ_THREAD :
         type->kind == TYPE_ARRAY ? OBJ_ARRAY : type->kind == TYPE_STRING ? OBJ_STRING :
         type->kind == TYPE_FUNC ? OBJ_CLOSURE : OBJ_OBJECT;
@@ -94,6 +99,11 @@ static uint32_t drop_type(Codegen *cg, Type *type) {
         uint32_t element = drop_type(cg, type->base);
         cg->schema->types[id].stride = type_size(type->base);
         cg->schema->types[id].element = element;
+    } else if (kind == OBJ_CHANNEL || kind == OBJ_CHANNEL_SEND_RESULT || kind == OBJ_CHANNEL_RECEIVE_RESULT) {
+        Type *element = *(Type **)array_get(type->type_args, 0);
+        uint32_t child = drop_type(cg, element);
+        cg->schema->types[id].stride = type_size(element);
+        cg->schema->types[id].element = child;
     } else if (kind == OBJ_OBJECT && type->members) {
         Array *fields = array_new(sizeof(DropField));
         for (size_t i = 0; i < array_length(type->members->symbols); i++) {

@@ -77,7 +77,12 @@ int main(void) {
     check(array, "move int[] values", "accept(move values)", "unproven construction");
     check(array, "int condition", "values := [1]\nif condition { alias := values }\naccept(move values)", "unproven construction");
     check(array, "int condition", "values := [1]\nif condition { accept(move values) }", "control-flow transfer");
-    check(array, "", "for (i := 0; i < 1; i += 1) { values := [1]; accept(move values) }", "control-flow transfer");
+    check(array, "", "for (i := 0; i < 1; i += 1) { values := [1]; accept(move values) }", NULL);
+    check(array, "int condition", "if condition { values := [1]; accept(move values) }", NULL);
+    check("accept := (int[] values) {}", "", "values := [1]\nfor (i := 0; i < 1; i += 1) { accept(values) }", "control-flow transfer");
+    check("accept := (int[] values) {}", "", "for (values := [1]; values.length > 0; values = [2]) { accept(values) }", "control-flow transfer");
+    check("accept := (int[] values) {}", "int condition", "values := [1]\nif condition { values = [2]; accept(values) }", "control-flow transfer");
+    check(array, "", "for (i := 0; i < 1; i += 1) { values := [1]; alias := values; accept(move values) }", "live scoped alias");
     check("read := (int[] values) -> int { return values.length }\naccept := (move int[] values) {}", "",
         "values := [1]\nsize := read(values)\naccept(move values)", NULL);
     check(array, "", "values := [1]\nreader := () -> int { return values.length }\naccept(move values)", "unproven construction");

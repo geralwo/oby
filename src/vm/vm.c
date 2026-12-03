@@ -8,6 +8,7 @@
 #include "vm/shared.h"
 #include "vm/atomic.h"
 #include "vm/cancellation.h"
+#include "vm/channel.h"
 #include "vm/thread.h"
 #include "bytecode/program.h"
 #include "bytecode/opcode.h"
@@ -692,6 +693,63 @@ static int vm_execute(VM *vm, const ExecutionBoundary *boundary) {
         }
         Instruction ins = f->fn->code[f->ip++];
         switch (OP_GET(ins)) {
+            case OP_CHANNEL_NEW: {
+                if (OP_B(ins) > f->fn->frame_size || sizeof(int32_t) > f->fn->frame_size - OP_B(ins) ||
+                    OP_A(ins) > f->fn->frame_size || sizeof(Obj *) > f->fn->frame_size - OP_A(ins) ||
+                    !f->fn->schema || f->fn->result_drop >= f->fn->schema->count) return 1;
+                const DropType *type = &f->fn->schema->types[f->fn->result_drop];
+                if (type->kind != OBJ_CHANNEL) { vm_error(vm, "invalid Channel constructor layout"); return 1; }
+                int32_t capacity;
+                memcpy(&capacity, vm->stack + f->base + OP_B(ins), sizeof capacity);
+                VMError error;
+                Obj *value = vm_channel_create(f->fn, capacity, type->stride,
+                    type->element == DROP_NONE ? CONCURRENCY_TRANSFER_INLINE : CONCURRENCY_TRANSFER_OWNED, type->element, &error);
+                if (!value) { vm_error(vm, "%s", error.message); return 1; }
+                SET_R(OP_A(ins), value);
+                break;
+            }
+            case OP_CHANNEL_SEND: case OP_CHANNEL_RECEIVE: {
+                size_t block = OP_B(ins);
+                if (block > f->fn->frame_size || sizeof(Obj *) > f->fn->frame_size - block ||
+                    OP_A(ins) > f->fn->frame_size || sizeof(Obj *) > f->fn->frame_size - OP_A(ins) || OP_C(ins) > 1) return 1;
+                bool send = OP_GET(ins) == OP_CHANNEL_SEND;
+                size_t size;
+                VMError error;
+                if (vm_channel_layout(R(block), vm->storage, &size, NULL, &error)) { vm_error(vm, "%s", error.message); return 1; }
+                size_t bytes = 2 * sizeof(Obj *) + (send ? size : 0);
+                if (bytes > f->fn->frame_size - block) { vm_error(vm, "invalid Channel argument block"); return 1; }
+                Obj *token;
+                memcpy(&token, vm->stack + f->base + block + sizeof(Obj *) + (send ? size : 0), sizeof token);
+                Obj *result = send ? vm_channel_send(R(block), vm->storage, vm->stack + f->base + block + sizeof(Obj *), token, OP_C(ins) != 0, &error) :
+                    vm_channel_receive(R(block), vm->storage, token, OP_C(ins) != 0, &error);
+                if (!result) { vm_error(vm, "%s", error.message); return 1; }
+                SET_R(OP_A(ins), result);
+                break;
+            }
+            case OP_CHANNEL_CLONE: case OP_CHANNEL_CLOSE: case OP_CHANNEL_STATUS: case OP_CHANNEL_TAKE: {
+                size_t output = OP_GET(ins) == OP_CHANNEL_CLOSE ? 0 : OP_GET(ins) == OP_CHANNEL_STATUS ? sizeof(int32_t) :
+                    OP_GET(ins) == OP_CHANNEL_TAKE ? OP_C(ins) : sizeof(Obj *);
+                if (OP_B(ins) > f->fn->frame_size || sizeof(Obj *) > f->fn->frame_size - OP_B(ins) ||
+                    OP_A(ins) > f->fn->frame_size || output > f->fn->frame_size - OP_A(ins)) return 1;
+                VMError error;
+                if (OP_GET(ins) == OP_CHANNEL_CLOSE) {
+                    if (vm_channel_close(R(OP_B(ins)), vm->storage, &error)) { vm_error(vm, "%s", error.message); return 1; }
+                } else if (OP_GET(ins) == OP_CHANNEL_STATUS) {
+                    VMChannelStatus status;
+                    if (vm_channel_result_status(R(OP_B(ins)), vm->storage, &status, &error)) { vm_error(vm, "%s", error.message); return 1; }
+                    int32_t answer = (int32_t)status;
+                    memcpy(vm->stack + f->base + OP_A(ins), &answer, sizeof answer);
+                } else if (OP_GET(ins) == OP_CHANNEL_TAKE) {
+                    if (OP_N(ins) > 1) { vm_error(vm, "invalid Channel extraction mode"); return 1; }
+                    if (vm_channel_result_take(R(OP_B(ins)), vm->storage, OP_N(ins) != 0,
+                        vm->stack + f->base + OP_A(ins), output, f->fn->result_drop, &error)) { vm_error(vm, "%s", error.message); return 1; }
+                } else {
+                    Obj *value = vm_channel_clone(R(OP_B(ins)), vm->storage, &error);
+                    if (!value) { vm_error(vm, "%s", error.message); return 1; }
+                    SET_R(OP_A(ins), value);
+                }
+                break;
+            }
             case OP_CANCELLATION_SOURCE: {
                 if (OP_A(ins) > f->fn->frame_size || sizeof(Obj *) > f->fn->frame_size - OP_A(ins)) return 1;
                 VMError error;

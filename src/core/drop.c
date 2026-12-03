@@ -45,7 +45,8 @@ uint32_t drop_schema_add(DropSchema *schema, ObjKind kind) {
 void ob_destroy(const DropSchema *schema, uint32_t index, Obj *value) {
     if (!value || (value->flags & (OBJ_F_CONST | OBJ_F_READONLY | OBJ_F_SCRATCH))) return;
     if (value->kind == OBJ_THREAD || value->kind == OBJ_THREAD_OUTCOME || value->kind == OBJ_SHARED ||
-        value->kind == OBJ_ATOMIC || value->kind == OBJ_CANCELLATION_SOURCE || value->kind == OBJ_CANCELLATION_TOKEN) {
+        value->kind == OBJ_ATOMIC || value->kind == OBJ_CANCELLATION_SOURCE || value->kind == OBJ_CANCELLATION_TOKEN ||
+        value->kind == OBJ_CHANNEL || value->kind == OBJ_CHANNEL_SEND_RESULT || value->kind == OBJ_CHANNEL_RECEIVE_RESULT) {
         ((ObjResource *)value)->destroy(value); return;
     }
     if (schema && index < schema->count) {

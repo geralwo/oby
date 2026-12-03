@@ -187,6 +187,13 @@ typedef enum {
     OP_CANCELLATION_TOKEN,
     OP_CANCELLATION_REQUEST,
     OP_CANCELLATION_QUERY,
+    OP_CHANNEL_NEW,
+    OP_CHANNEL_CLONE,
+    OP_CHANNEL_CLOSE,
+    OP_CHANNEL_SEND, /* A result, B receiver/payload/token block, C try-only */
+    OP_CHANNEL_RECEIVE, /* A result, B receiver/token block, C try-only */
+    OP_CHANNEL_STATUS,
+    OP_CHANNEL_TAKE, /* A value, B result, C value bytes, N unsent */
     OP_COUNT
 } OpCode;
 

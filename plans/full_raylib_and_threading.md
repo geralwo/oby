@@ -5,11 +5,45 @@ runtime-context/callable-entry foundation, compiler concurrency summaries, and
 scoped helper/capture proofs, isolated host entry, owned tasks and initial
 language Thread spawn/join, recoverable outcomes and the initial checked Shared
 adoption/clone/scoped-callback profile, sorted multi-lock entry, integer atomics
-and the explicit cancellation flag profile are implemented.
+and bounded ownership-transferring channels with cancellation-aware waits are
+implemented.
 
 Implementation started after checkpoint commit `4e35a25`. API inventory work is
 in `d7e7c91`; typed parameter packs are implemented as described below. Further threading,
 additional C ABI support, and full raylib generation remain pending.
+
+### Progress: bounded channels and cancellation-aware waits (step 5, partial gate)
+
+- Added `Channel<T>(capacity)` with owning `clone`, idempotent `close`, blocking
+  `send`/`receive` and nonblocking `try_send`/`try_receive`. Structured results
+  distinguish successful null payloads from closed/cancelled/full/empty. Receive
+  `value()` and failed-send `unsent()` transfer their payload exactly once.
+- Successful sends publish owned graphs into a bounded FIFO. Unsuccessful
+  closed/cancelled/full sends place the unsent graph in the result for recovery
+  or cleanup. Infrastructure failures preserve the source owner. Closure wakes
+  waiters and drains queued values; final control release destroys leftovers.
+- General cancellation registrations and internal persistent wake events avoid
+  lost notifications and serialize cancellation with waiter removal. Channel
+  blocking operations accept ordinary explicit tokens; cancellation wakes both
+  blocked producers and consumers. No Thread-specific token API was added.
+- General ownership proofs now permit a fresh local created and transferred in
+  the same branch/loop body. Facts expire on control-region exit; outer owners,
+  reassigned outer bindings, for-initializer owners and outstanding aliases stay
+  rejected. Chained resolved method calls check their receiver once, matching
+  bytecode evaluation rather than erroneously consuming a moved argument twice.
+- Image format **32** adds Channel kinds/opcodes. Full suite: **392 passed,
+  0 failed**. Source, saved images, standalone runner, bundles and emitted source
+  agree; separate frontend and VM archives build. Tests include producer/consumer
+  backpressure, FIFO/draining, cancellation/close wakeups, null and owned messages,
+  recovery/retransfer, one-shot extraction, frontend/artifact disposal and
+  allocation, mutex/condition initialization and wait failures.
+  ASan/UBSan with leak detection and TSan pass the new Channel/cancellation-wait
+  tests and the prior concurrency/runtime regression set.
+- Step 5 remains incomplete: general Mutex/ConditionVariable, managed scoped
+  callback captures, broader graph mutation/native contracts and automatic
+  Thread-owner cancellation/teardown still need implementation. Thread cleanup
+  currently joins. Full C ABI, callbacks/variadics, audio and raylib generation
+  remain subsequent gates; channels do not mark raylib coverage complete.
 
 ### Progress: explicit cooperative cancellation flags
 

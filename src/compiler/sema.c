@@ -1808,6 +1808,9 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
                 t->thread_outcome = s->loading_prelude && !strcmp(name, "ThreadOutcome");
                 t->shared_handle = s->loading_prelude && !strcmp(name, "Shared");
                 t->atomic_handle = s->loading_prelude && !strcmp(name, "Atomic");
+                t->channel_handle = s->loading_prelude && !strcmp(name, "Channel");
+                t->channel_send_result = s->loading_prelude && !strcmp(name, "ChannelSendResult");
+                t->channel_receive_result = s->loading_prelude && !strcmp(name, "ChannelReceiveResult");
                 stmt->type = t;
                 t->decl_tok = target->token;
                 Symbol *sym = scope_define(s->arena, s->global, name, t, SYM_TYPE, false);
@@ -5981,6 +5984,7 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
             if (node->sema.builtin >= BUILTIN_SHARED_NEW && node->sema.builtin <= BUILTIN_SHARED_WITH_LOCKS) return node->type;
             if (node->sema.builtin >= BUILTIN_ATOMIC_NEW && node->sema.builtin <= BUILTIN_ATOMIC_FETCH_SUB) return node->type;
             if (node->sema.builtin >= BUILTIN_CANCELLATION_SOURCE && node->sema.builtin <= BUILTIN_CANCELLATION_QUERY) return node->type;
+            if (node->sema.builtin >= BUILTIN_CHANNEL_NEW && node->sema.builtin <= BUILTIN_CHANNEL_UNSENT) return node->type;
             ASTNode *thread_core = node->as.call.callee;
             Array *thread_parts = thread_core->kind == AST_PATH ? thread_core->as.path.parts : NULL;
             size_t thread_argc = array_length(node->as.call.args);
@@ -6078,6 +6082,61 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
                 entry && !strcmp(entry, "__cancellation_token") ? BUILTIN_CANCELLATION_TOKEN :
                 entry && !strcmp(entry, "__cancellation_request") ? BUILTIN_CANCELLATION_REQUEST :
                 entry && !strcmp(entry, "__cancellation_query") ? BUILTIN_CANCELLATION_QUERY : 0;
+            int channel_builtin = entry && !strcmp(entry, "__channel_new") ? BUILTIN_CHANNEL_NEW :
+                entry && !strcmp(entry, "__channel_clone") ? BUILTIN_CHANNEL_CLONE :
+                entry && !strcmp(entry, "__channel_close") ? BUILTIN_CHANNEL_CLOSE :
+                entry && !strcmp(entry, "__channel_send") ? BUILTIN_CHANNEL_SEND :
+                entry && !strcmp(entry, "__channel_try_send") ? BUILTIN_CHANNEL_TRY_SEND :
+                entry && !strcmp(entry, "__channel_receive") ? BUILTIN_CHANNEL_RECEIVE :
+                entry && !strcmp(entry, "__channel_try_receive") ? BUILTIN_CHANNEL_TRY_RECEIVE :
+                entry && !strcmp(entry, "__channel_status") ? BUILTIN_CHANNEL_STATUS :
+                entry && !strcmp(entry, "__channel_value") ? BUILTIN_CHANNEL_VALUE :
+                entry && !strcmp(entry, "__channel_unsent") ? BUILTIN_CHANNEL_UNSENT : 0;
+            if (channel_builtin) {
+                ProgramUnit *unit = unit_for_file(s, s->diag->file);
+                bool result = channel_builtin >= BUILTIN_CHANNEL_STATUS;
+                bool send = channel_builtin == BUILTIN_CHANNEL_SEND || channel_builtin == BUILTIN_CHANNEL_TRY_SEND;
+                bool receive = channel_builtin == BUILTIN_CHANNEL_RECEIVE || channel_builtin == BUILTIN_CHANNEL_TRY_RECEIVE;
+                size_t count = send ? 3 : receive ? 2 : 1;
+                if (!unit || !unit->is_prelude || (result ? !type_is_channel_result(s->cur_owner) : !type_is_channel(s->cur_owner)) ||
+                    thread_argc != count || (channel_builtin == BUILTIN_CHANNEL_VALUE && !type_is_channel_receive_result(s->cur_owner)) ||
+                    (channel_builtin == BUILTIN_CHANNEL_UNSENT && !type_is_channel_send_result(s->cur_owner))) {
+                    sema_error(s, node->token, "Channel primitive is private to its prelude type");
+                    return node->type = s->types.unknown;
+                }
+                Type *element = *(Type **)array_get(s->cur_owner->type_args, 0);
+                if (channel_builtin == BUILTIN_CHANNEL_NEW) {
+                    uint32_t shape = concurrency_transfer_requirements(element);
+                    if (!type_size(element) || (shape != CONCURRENCY_TRANSFER_INLINE && shape != CONCURRENCY_TRANSFER_OWNED) ||
+                        (shape && !type_is_tagged(element)))
+                        sema_error(s, node->token, "Channel<T> requires a concrete inline or owned-pointer element without borrowed references");
+                }
+                for (size_t i = 0; i < count; i++) {
+                    Type *expected = i == 0 ? (channel_builtin == BUILTIN_CHANNEL_NEW ? s->types.int_type : s->cur_owner) :
+                        send && i == 1 ? element : NULL;
+                    if (!expected) {
+                        Symbol *token = scope_lookup_local(s->global, "CancellationToken");
+                        expected = token ? token->type : s->types.unknown;
+                    }
+                    Type *actual = check_expr_as(s, *(ASTNode **)array_get(node->as.call.args, i), scope, expected);
+                    if (actual != expected && actual->kind != TYPE_NULL)
+                        sema_error(s, node->token, "Channel primitive requires its exact concrete argument types");
+                }
+                node->sema.builtin = channel_builtin;
+                node->sema.resource_entry = true;
+                node->type = s->cur_owner;
+                if (send || receive) {
+                    Symbol *outcome = scope_lookup_local(s->global, send ? "ChannelSendResult" : "ChannelReceiveResult");
+                    Array *arguments = arena_array_new(s->arena, sizeof(Type *));
+                    if (!outcome || !arguments || array_push(arguments, &element) != 0) {
+                        sema_error(s, node->token, "cannot specialize Channel result"); return node->type = s->types.unknown;
+                    }
+                    node->type = instantiate_template(s, outcome->type, arguments, node->token);
+                } else if (channel_builtin == BUILTIN_CHANNEL_CLOSE) node->type = s->types.void_type;
+                else if (channel_builtin == BUILTIN_CHANNEL_STATUS) node->type = s->types.int_type;
+                else if (channel_builtin == BUILTIN_CHANNEL_VALUE || channel_builtin == BUILTIN_CHANNEL_UNSENT) node->type = element;
+                return node->type;
+            }
             if (cancellation_builtin) {
                 ProgramUnit *unit = unit_for_file(s, s->diag->file);
                 bool needs_source = cancellation_builtin == BUILTIN_CANCELLATION_SOURCE ||
@@ -6426,13 +6485,15 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
                 if (called && !called->is_method && !called->is_static)
                     check_access(s, called, node->as.call.callee->token);
                 node->type = callee->ret;
-                if (target && type_is_shared(target->declaring_type) && target->init &&
+                if (target && (type_is_shared(target->declaring_type) || type_is_channel(target->declaring_type)) && target->init &&
                     target->init->kind == AST_FUNC_LITERAL) {
                     ASTNode *body = target->init->as.func.body;
                     ASTNode *ret = body && body->kind == AST_BLOCK && array_length(body->as.block.stmts) == 1 ?
                         *(ASTNode **)array_get(body->as.block.stmts, 0) : NULL;
                     ASTNode *primitive = ret && ret->kind == AST_RETURN ? ret->as.ret.value : NULL;
-                    if (primitive && primitive->kind == AST_CALL && primitive->sema.resource_entry) {
+                    if (primitive && primitive->kind == AST_CALL && primitive->sema.resource_entry &&
+                        (type_is_shared(target->declaring_type) || primitive->sema.builtin == BUILTIN_CHANNEL_SEND ||
+                         primitive->sema.builtin == BUILTIN_CHANNEL_TRY_SEND)) {
                         node->sema.builtin = primitive->sema.builtin;
                         node->as.call.callee->sema.resource_call_target = true;
                     }

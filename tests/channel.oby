@@ -1,0 +1,63 @@
+produce := (Channel<int[]> queue) -> int {
+    for (i := 0; i < 10; i += 1) {
+        values := [i]
+        sent := queue.send(move values)
+        if not sent.ok() { queue.close(); return -1 }
+    }
+    queue.close()
+    return 10
+}
+consume := (Channel<int[]> queue) -> int {
+    total := 0
+    done := 0
+    while not done {
+        item := queue.receive()
+        if item.closed() { done = 1 }
+        else if item.ok() { values := item.value(); total += values[0] }
+        else { return -1 }
+    }
+    return total
+}
+run := () {
+    queue := Channel<int[]>(2)
+    a := Thread::spawn(queue.clone(), produce)
+    b := Thread::spawn(queue.clone(), consume)
+    assert(a.join() == 10)
+    assert(b.join() == 45)
+    bounded := Channel<int[]>(1)
+    assert(bounded.try_receive().empty())
+    first := [42]
+    assert(bounded.try_send(move first).ok())
+    second := [99]
+    full := bounded.try_send(move second)
+    assert(full.full())
+    recovered := full.unsent()
+    assert(recovered[0] == 99)
+    bounded.close()
+    received := bounded.receive().value()
+    assert(received[0] == 42)
+    assert(bounded.receive().closed())
+    closed := bounded.send(move recovered)
+    assert(closed.closed())
+    again := closed.unsent()
+    destination := Channel<int[]>(1)
+    assert(destination.send(move again).ok())
+    transferred := destination.receive().value()
+    assert(transferred[0] == 99)
+    source := CancellationSource()
+    source.cancel()
+    cancelled := destination.try_receive(source.token())
+    assert(cancelled.cancelled())
+    payload := [7]
+    stopped := destination.send(move payload, source.token())
+    assert(stopped.cancelled())
+    unsent := stopped.unsent()
+    assert(unsent[0] == 7)
+    nullable := Channel<int[]>(1)
+    assert(nullable.send(null).ok())
+    result := nullable.receive()
+    assert(result.ok())
+    assert(result.value() == null)
+}
+run()
+print("channel ownership and statuses ok\n")

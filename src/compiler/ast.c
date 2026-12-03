@@ -39,6 +39,15 @@ ASTNode *ast_node_new(Arena *arena, NodeType kind, Token token) {
     return node;
 }
 
+bool ast_call_shares_receiver(const ASTNode *call) {
+    if (!call || call->kind != AST_CALL || !array_length(call->as.call.args)) return false;
+    ASTNode *callee = call->as.call.callee;
+    Symbol *target = callee ? callee->sym : NULL;
+    return target && target->kind == SYM_MEMBER && !target->is_static && !target->is_global &&
+        callee->kind == AST_MEMBER_ACCESS && !callee->as.member_access.is_static &&
+        *(ASTNode **)array_get(call->as.call.args, 0) == callee->as.member_access.object;
+}
+
 /* ------------------------------------------------------------------ */
 /* Cloning: how a generic type body is instantiated (`plans/done/generics.md`) */
 /* ------------------------------------------------------------------ */

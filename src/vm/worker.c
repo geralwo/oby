@@ -8,6 +8,7 @@
 #include "vm/shared.h"
 #include "vm/atomic.h"
 #include "vm/cancellation.h"
+#include "vm/channel.h"
 
 enum { TASK_READY, TASK_RUNNING, TASK_SUCCEEDED, TASK_FAILED, TASK_TAKEN, TASK_CLOSED };
 struct VMWorkerResult {
@@ -71,6 +72,10 @@ static bool graph(Graph *g, Obj *value, uint32_t drop, unsigned depth) {
     }
     if (value->kind == OBJ_CANCELLATION_SOURCE || value->kind == OBJ_CANCELLATION_TOKEN) {
         if (vm_cancellation_valid(value, g->fn->storage)) return true;
+        goto invalid;
+    }
+    if (value->kind == OBJ_CHANNEL) {
+        if (vm_channel_valid(value, g->fn->storage)) return true;
         goto invalid;
     }
     if (value->kind == OBJ_STRING) {

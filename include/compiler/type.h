@@ -181,6 +181,7 @@ struct Type {
     bool shared_handle; /* trusted prelude Shared template */
     bool atomic_handle; /* trusted prelude Atomic template */
     bool cancellation_source, cancellation_token; /* trusted non-generic prelude types */
+    bool channel_handle, channel_send_result, channel_receive_result;
     bool has_type_pack; /* template's last type parameter binds a pack */
     bool is_type_pack; /* compile-time-only ordered types in params/param_count */
     Token decl_tok;     /* the declaration's name token, for tooling; zeroed = unknown */
@@ -272,6 +273,10 @@ bool type_is_atomic(const Type *type);
 bool type_is_cancellation_source(const Type *type);
 bool type_is_cancellation_token(const Type *type);
 bool type_is_cancellation(const Type *type);
+bool type_is_channel(const Type *type);
+bool type_is_channel_send_result(const Type *type);
+bool type_is_channel_receive_result(const Type *type);
+bool type_is_channel_result(const Type *type);
 bool type_is_runtime_resource(const Type *type);
 bool type_is_thread_resource(const Type *type);
 

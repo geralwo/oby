@@ -25,8 +25,9 @@ The task owns it through execution and releases it afterwards. The parent cannot
 use the transferred graph. Inline values are copied. Source checks reject live
 aliases and borrowed references; completed lexical borrows are allowed. Inputs
 are evaluated in order, followed by the worker expression. Fresh allocations and
-proven local owners are supported; arbitrary factory results, heap transfers in
-dynamic branches/loops and unproved caller-owned parameters remain conservative.
+proven local owners are supported, including fresh locals created and transferred
+within a branch or loop body. Owners from outside that control region, arbitrary
+factory results and unproved caller-owned parameters remain conservative.
 
 Named workers and closures with explicitly moved captures are supported:
 
@@ -108,10 +109,10 @@ lowered native helpers are rejected by runtime admission. Nested spawn/join and
 passing thread handles across worker boundaries remain unverified. Keep graphics
 and audio operations on their required threads.
 
-The initial target is Linux x86-64/WSL. Source execution, format **31** images,
+The initial target is Linux x86-64/WSL. Source execution, format **32** images,
 `oby-run` and bundles use the same runtime; rebuild older artifacts.
-Channels, cancellation-aware blocking waits and automatic cancellation at Thread cleanup remain planned
-extensions. See [concurrency analysis](concurrency-analysis.md)
+Automatic cancellation at Thread cleanup and general Mutex/ConditionVariable
+APIs remain planned extensions. See [concurrency analysis](concurrency-analysis.md)
 for source proofs and runtime ownership transactions.
 
 ## Protected shared data
@@ -271,7 +272,60 @@ handles. Dropping a handle releases its ownership; request the stop explicitly
 before joining workers that depend on it. Source/Token factories and methods are
 opaque checked resource operations, and tokens cannot call `cancel()`.
 
-This profile covers explicit CPU-work cancellation. Connecting cancellation to
-blocking thread APIs and automatic Thread-owner cleanup remains pending; a token
-alone does not interrupt an unrelated blocking native call.
+Channel waits accept these tokens and wake when cancellation is requested.
+Automatic Thread-owner cancellation remains pending; a token alone does not
+interrupt an unrelated blocking native call.
 See [the runnable example](../tests/cancellation_test.oby).
+
+## Bounded channels
+
+`Channel<T>(capacity)` transfers messages between threads in FIFO order.
+Capacity must be positive. Clone the handle when another worker needs its own
+owner. `send(move value)` waits for space; `receive()` waits for a message.
+`try_send` and `try_receive` return immediately. All four accept an optional
+`CancellationToken` as their last argument.
+
+```oby
+produce := (Channel<int[]> queue) {
+    values := [10, 20, 12]
+    sent := queue.send(move values)
+    queue.close()
+}
+main := () {
+    queue := Channel<int[]>(1)
+    worker := Thread::spawn(queue.clone(), produce)
+    received := queue.receive()
+    if received.ok() {
+        values := received.value()
+        print("${values[0]}\n")
+    }
+    worker.join()
+}
+main()
+```
+
+Send results expose `ok()`, `closed()`, `cancelled()` and `full()`; receive
+results expose `ok()`, `closed()`, `cancelled()` and `empty()`. These queries
+return int 0/1. `full()` and `empty()` describe unsuccessful try operations.
+A successful receive transfers its payload through `value()` exactly once.
+A successful null payload still reports success.
+
+Every completed send takes ownership of its argument. If it reports closed,
+cancelled or full, its result owns the unsent message: `unsent()` recovers that
+message exactly once. Dropping the result discards it. Allocation, invalid-layout
+and OS wait failures raise VM errors and preserve the original message owner
+until normal error cleanup. Result status remains available after extraction.
+
+`close()` is idempotent and wakes blocked senders and receivers. New sends fail;
+receivers drain already queued messages before reporting closed. Cancellation
+wakes blocked operations and reports cancelled without changing the queue.
+When already requested, cancellation takes precedence over queue availability
+and closure. Racing requests may follow a completed transfer; cancellation does
+not undo it. Final queue cleanup destroys every remaining message once.
+
+Element types must be concrete inline values or admitted exclusively owned
+graphs. Borrowed references and function payloads are currently rejected. Managed
+send payloads require a direct checked send call so the compiler can prove the
+handoff; bound send function values are rejected. Extract a payload before moving
+it elsewhere; channel result objects themselves are not transferable yet.
+See [the runnable producer/consumer and recovery example](../tests/channel.oby).

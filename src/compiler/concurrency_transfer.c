@@ -2,14 +2,15 @@
 #include "compiler/concurrency.h"
 
 enum { CAP_BORROW, CAP_OWNER, CAP_MOVED };
-typedef struct { ASTNode *creation; bool proven, immortal, escaped, crossed; } Root;
-typedef struct { Symbol *symbol; size_t root; unsigned capability; } TransferBinding;
+typedef struct { ASTNode *creation; bool proven, immortal, escaped, crossed; size_t region; } Root;
+typedef struct { Symbol *symbol; size_t root; unsigned capability; size_t region; } TransferBinding;
 typedef struct { ASTNode *node; const Type *storage_type; bool seen; } Handoff;
 typedef struct { size_t environment, value; } CaptureEdge;
 typedef struct {
     Sema *sema;
     Array *roots, *bindings, *handoffs, *captures;
     unsigned control_depth;
+    size_t region, next_region;
     ASTNode *failure;
     const char *reason;
 } Proof;
@@ -31,7 +32,7 @@ static TransferBinding *binding(Proof *proof, Symbol *symbol) {
 }
 static Root *root(Proof *proof, size_t id) { return id ? array_get(proof->roots, id - 1) : NULL; }
 static size_t new_root(Proof *proof, ASTNode *node, bool proven, bool immortal) {
-    Root value = {node, proven && !proof->control_depth, immortal, false, false};
+    Root value = {.creation = node, .proven = proven, .immortal = immortal, .region = proof->region};
     return push(proof, proof->roots, &value) ? proof->roots->length : 0;
 }
 static bool word(Token token, const char *value) {
@@ -233,8 +234,13 @@ static void handoff(Proof *proof, ASTNode *node, size_t id) {
     }
     if (!value) { fail(proof, node, "transfer source is not a proven local owner"); return; }
     if (value->immortal) return; /* immutable program constants retain artifact lifetime */
-    if (proof->control_depth) { fail(proof, node, "control-flow transfer requires a path-sensitive proof"); return; }
+    if (proof->control_depth && value->region != proof->region) {
+        fail(proof, node, "control-flow transfer requires a path-sensitive proof"); return;
+    }
     TransferBinding *owner = direct_binding(proof, node);
+    if (proof->control_depth && owner && owner->region != proof->region) {
+        fail(proof, node, "control-flow transfer requires a path-sensitive proof"); return;
+    }
     if ((source(node)->kind == AST_PATH && !owner) ||
         (owner && (owner->capability != CAP_OWNER || owner->symbol->is_global))) {
         fail(proof, node, "transfer source is not an exclusively owned local binding"); return;
@@ -260,13 +266,14 @@ static size_t stored_root(Proof *proof, ASTNode *node, const Type *storage_type)
 static bool runtime_owned_result(Proof *proof, ASTNode *call) {
     if (!call->sema.resource_entry && call->sema.builtin >= BUILTIN_SHARED_NEW && call->sema.builtin <= BUILTIN_SHARED_WITH_LOCKS)
         return true; /* the public boundary is checked before this region proof */
+    if (!call->sema.resource_entry && (call->sema.builtin == BUILTIN_CHANNEL_SEND || call->sema.builtin == BUILTIN_CHANNEL_TRY_SEND)) return true;
     ASTNode *callee = call->as.call.callee;
     Symbol *target = callee->sym;
     if (!target || !(target->is_method || target->is_static) || target->concurrency_mutated || target->address_taken ||
         (!type_is_thread_resource(target->declaring_type) && !type_is_atomic(target->declaring_type) &&
-         !type_is_cancellation(target->declaring_type)) ||
-        array_length(call->as.call.args) > 1 ||
-        (!type_is_cancellation(target->declaring_type) && array_length(call->as.call.args) != 1)) return false;
+         !type_is_cancellation(target->declaring_type) && !type_is_channel(target->declaring_type) && !type_is_channel_result(target->declaring_type)) ||
+        ((!type_is_channel(target->declaring_type) && !type_is_channel_result(target->declaring_type)) &&
+            (array_length(call->as.call.args) > 1 || (!type_is_cancellation(target->declaring_type) && array_length(call->as.call.args) != 1)))) return false;
     ASTNode *function = target->init;
     if (!function || function->kind != AST_FUNC_LITERAL || !function->sema.concurrency_checked ||
         function->sema.concurrency_epoch != proof->sema->concurrency_epoch) return false;
@@ -279,7 +286,10 @@ static bool runtime_owned_result(Proof *proof, ASTNode *call) {
         value->sema.builtin == BUILTIN_THREAD_OUTCOME_ERROR || value->sema.builtin == BUILTIN_THREAD_OUTCOME_TRACE ||
         value->sema.builtin == BUILTIN_ATOMIC_NEW || value->sema.builtin == BUILTIN_ATOMIC_CLONE ||
         value->sema.builtin == BUILTIN_CANCELLATION_SOURCE || value->sema.builtin == BUILTIN_CANCELLATION_CLONE ||
-        value->sema.builtin == BUILTIN_CANCELLATION_TOKEN;
+        value->sema.builtin == BUILTIN_CANCELLATION_TOKEN || value->sema.builtin == BUILTIN_CHANNEL_NEW ||
+        value->sema.builtin == BUILTIN_CHANNEL_CLONE || value->sema.builtin == BUILTIN_CHANNEL_RECEIVE ||
+        value->sema.builtin == BUILTIN_CHANNEL_TRY_RECEIVE || value->sema.builtin == BUILTIN_CHANNEL_VALUE ||
+        value->sema.builtin == BUILTIN_CHANNEL_UNSENT;
 }
 static void expression_child(ASTNode *node, void *context) {
     Proof *proof = context;
@@ -318,7 +328,7 @@ static size_t expression(Proof *proof, ASTNode *node) {
         if (type_owns_value(node->type)) result = new_root(proof, node, false, false);
         break;
     case AST_CALL: {
-        size_t receiver = expression(proof, node->as.call.callee);
+        size_t receiver = ast_call_shares_receiver(node) ? 0 : expression(proof, node->as.call.callee);
         ASTNode *target = concurrency_callable_implementation(proof->sema, node->as.call.callee);
         if (node->sema.builtin == BUILTIN_NONE && (!target || array_length(target->sema.upvalues))) escape(proof, receiver);
         bool array_operation = node->sema.builtin >= BUILTIN_ARRAY_PUSH && node->sema.builtin <= BUILTIN_ARRAY_SWAP;
@@ -381,7 +391,18 @@ static size_t expression(Proof *proof, ASTNode *node) {
     return result;
 }
 static void statement(Proof *, ASTNode *);
-static void statement_child(ASTNode *node, void *context) { statement(context, node); }
+static void control_child(ASTNode *node, void *context) {
+    Proof *proof = context;
+    if (!node || proof->reason) return;
+    if (proof->next_region == SIZE_MAX) { fail(proof, node, "control region limit exceeded"); return; }
+    size_t previous = proof->region, roots = proof->roots->length;
+    proof->region = ++proof->next_region;
+    statement(proof, node);
+    /* A fresh local may move within this branch/iteration, but no fact from
+       it may approve a sibling branch, loop backedge or outer continuation. */
+    for (size_t i = roots; i < proof->roots->length; i++) ((Root *)array_get(proof->roots, i))->proven = false;
+    proof->region = previous;
+}
 static void statement(Proof *proof, ASTNode *node) {
     if (!node || proof->reason) return;
     if (node->kind == AST_BLOCK || node->kind == AST_PROGRAM) {
@@ -423,8 +444,8 @@ static void statement(Proof *proof, ASTNode *node) {
             !(shape & CONCURRENCY_TRANSFER_BORROWED);
         if (previous && value->sema.transfers) previous->capability = CAP_MOVED;
         if (node->sym->is_global) escape(proof, id);
-        TransferBinding fresh = {node->sym, id, owns ? CAP_OWNER : CAP_BORROW};
         TransferBinding *entry = declaration ? NULL : binding(proof, node->sym);
+        TransferBinding fresh = {node->sym, id, owns ? CAP_OWNER : CAP_BORROW, entry ? entry->region : proof->region};
         if (entry) *entry = fresh;
         else push(proof, proof->bindings, &fresh);
         return;
@@ -448,7 +469,7 @@ static void statement(Proof *proof, ASTNode *node) {
         node->kind == AST_SWITCH || node->kind == AST_CONDITIONAL_EXPR) {
         for (size_t i = 0; i < proof->roots->length; i++) ((Root *)array_get(proof->roots, i))->proven = false;
         proof->control_depth++;
-        ast_for_each_child(node, proof, statement_child);
+        ast_for_each_child(node, proof, control_child);
         proof->control_depth--;
         return;
     }
@@ -500,7 +521,7 @@ bool concurrency_require_transfers(Sema *sema, ASTNode *region, const Concurrenc
         for (size_t i = 0; i < array_length(region->as.func.params) && !proof.reason; i++) {
             ASTNode *parameter = *(ASTNode **)array_get(region->as.func.params, i);
             size_t id = concurrency_transfer_requirements(parameter->type) ? new_root(&proof, parameter, false, false) : 0;
-            TransferBinding entry = {parameter->sym, id, type_param_moves(region->type, i) ? CAP_OWNER : CAP_BORROW};
+            TransferBinding entry = {parameter->sym, id, type_param_moves(region->type, i) ? CAP_OWNER : CAP_BORROW, 0};
             push(&proof, proof.bindings, &entry);
         }
         statement(&proof, region->as.func.body);

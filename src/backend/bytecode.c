@@ -1187,6 +1187,43 @@ static void gen_index_borrow(Codegen *cg, ASTNode *value, size_t dest, size_t ar
 }
 
 static void gen_call_to(Codegen *cg, ASTNode *node, size_t dest, CallResultContents contents) {
+    if (node->sema.builtin >= BUILTIN_CHANNEL_NEW && node->sema.builtin <= BUILTIN_CHANNEL_UNSENT) {
+        Array *args = node->as.call.args;
+        size_t saved = cg->next_off;
+        ASTNode *first = *(ASTNode **)array_get(args, 0);
+        bool send = node->sema.builtin == BUILTIN_CHANNEL_SEND || node->sema.builtin == BUILTIN_CHANNEL_TRY_SEND;
+        bool receive = node->sema.builtin == BUILTIN_CHANNEL_RECEIVE || node->sema.builtin == BUILTIN_CHANNEL_TRY_RECEIVE;
+        if (send || receive) {
+            Type *element = *(Type **)array_get(first->type->type_args, 0);
+            size_t block = reg_alloc(cg, 2 * VSLOT + (send ? type_size(element) : 0));
+            gen_expr_as_owned(cg, first, block, first->type, true);
+            size_t payload = block + VSLOT;
+            if (send) {
+                ASTNode *value = *(ASTNode **)array_get(args, 1);
+                gen_expr_as_owned(cg, value, payload, element, false);
+                handoff(cg, value, payload); track_owner(cg, payload, element);
+            }
+            ASTNode *token = *(ASTNode **)array_get(args, send ? 2 : 1);
+            gen_expr_as_owned(cg, token, payload + (send ? type_size(element) : 0), token->type, true);
+            emit_abc(cg, send ? OP_CHANNEL_SEND : OP_CHANNEL_RECEIVE, dest, block,
+                node->sema.builtin == BUILTIN_CHANNEL_TRY_SEND || node->sema.builtin == BUILTIN_CHANNEL_TRY_RECEIVE);
+            if (send) disarm_owner(cg, owner_at(cg, payload));
+        } else {
+            size_t receiver = reg_alloc(cg, node_size(first));
+            gen_expr_as_owned(cg, first, receiver, first->type, true);
+            switch (node->sema.builtin) {
+            case BUILTIN_CHANNEL_NEW: emit_abc(cg, OP_CHANNEL_NEW, dest, receiver, 0); break;
+            case BUILTIN_CHANNEL_CLONE: emit_abc(cg, OP_CHANNEL_CLONE, dest, receiver, 0); break;
+            case BUILTIN_CHANNEL_CLOSE: emit_abc(cg, OP_CHANNEL_CLOSE, dest, receiver, 0); break;
+            case BUILTIN_CHANNEL_STATUS: emit_abc(cg, OP_CHANNEL_STATUS, dest, receiver, 0); break;
+            case BUILTIN_CHANNEL_VALUE: case BUILTIN_CHANNEL_UNSENT:
+                emit_n(cg, OP_CHANNEL_TAKE, dest, receiver, type_size(node->type), node->sema.builtin == BUILTIN_CHANNEL_UNSENT); break;
+            default: break;
+            }
+        }
+        release_regs(cg, saved, cg->next_off); cg->next_off = saved;
+        return;
+    }
     if (node->sema.builtin >= BUILTIN_CANCELLATION_SOURCE && node->sema.builtin <= BUILTIN_CANCELLATION_QUERY) {
         if (node->sema.builtin == BUILTIN_CANCELLATION_SOURCE) emit_abc(cg, OP_CANCELLATION_SOURCE, dest, 0, 0);
         else {

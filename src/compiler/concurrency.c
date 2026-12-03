@@ -71,8 +71,7 @@ static ASTNode *implementation(ASTNode *node, unsigned depth) {
     if (node->sema.bound_method) return NULL;
     Symbol *symbol = node->sym;
     if (!symbol || symbol->native_id >= 0 || symbol->concurrency_mutated || symbol->address_taken ||
-        (symbol->is_method && !symbol->is_global && !type_is_atomic(symbol->declaring_type) &&
-         !type_is_cancellation(symbol->declaring_type)) || symbol->virtual_slot) return NULL;
+        (symbol->is_method && !symbol->is_global && !type_is_runtime_resource(symbol->declaring_type)) || symbol->virtual_slot) return NULL;
     return implementation(initializer(symbol), depth + 1);
 }
 static bool stable_callable(Symbol *symbol) {
@@ -160,10 +159,13 @@ static void scan(ASTNode *node, void *context) {
     if (node->kind == AST_CASE && node->sym) effect(analysis, CONCURRENCY_INDIRECT_CALL, node);
     if (node->kind == AST_CALL) {
         ASTNode *callee = node->as.call.callee;
-        if ((node->sema.resource_entry && !(node->sema.builtin >= BUILTIN_ATOMIC_NEW && node->sema.builtin <= BUILTIN_CANCELLATION_QUERY)) ||
+        bool channel_operation = node->sema.builtin >= BUILTIN_CHANNEL_SEND && node->sema.builtin <= BUILTIN_CHANNEL_TRY_RECEIVE;
+        bool reviewed_resource = (node->sema.builtin >= BUILTIN_ATOMIC_NEW && node->sema.builtin <= BUILTIN_CHANNEL_CLOSE) ||
+            (node->sema.builtin >= BUILTIN_CHANNEL_RECEIVE && node->sema.builtin <= BUILTIN_CHANNEL_UNSENT);
+        if ((node->sema.resource_entry && !reviewed_resource) ||
             (node->sema.builtin >= BUILTIN_THREAD_SPAWN && node->sema.builtin <= BUILTIN_THREAD_OUTCOME_VALUE))
             effect(analysis, CONCURRENCY_UNKNOWN, node);
-        else if (node->sema.builtin == BUILTIN_SHARED_WITH_LOCK || node->sema.builtin == BUILTIN_SHARED_WITH_LOCKS)
+        else if (node->sema.builtin == BUILTIN_SHARED_WITH_LOCK || node->sema.builtin == BUILTIN_SHARED_WITH_LOCKS || channel_operation)
             effect(analysis, CONCURRENCY_BLOCKING, node);
         else if (node->sema.builtin == BUILTIN_REFERENCE || node->sema.builtin == BUILTIN_FREE ||
             node->sema.builtin == BUILTIN_MALLOC_STRING) effect(analysis, CONCURRENCY_REFERENCE_MEMORY, node);
@@ -314,7 +316,8 @@ bool concurrency_require_callable(Sema *sema, ASTNode *callable, uint32_t forbid
 }
 
 static uint32_t transfer(const Type *type, const Type **path, size_t depth) {
-    if (type_is_shared(type) || type_is_atomic(type) || type_is_cancellation(type)) return CONCURRENCY_TRANSFER_OWNED;
+    if (type_is_shared(type) || type_is_atomic(type) || type_is_cancellation(type) || type_is_channel(type)) return CONCURRENCY_TRANSFER_OWNED;
+    if (type_is_channel_result(type)) return CONCURRENCY_TRANSFER_UNKNOWN;
     if (type_is_thread_resource(type)) return CONCURRENCY_TRANSFER_UNKNOWN;
     if (!type || type->kind == TYPE_UNKNOWN || type->is_template || depth >= 128) return CONCURRENCY_TRANSFER_UNKNOWN;
     if (type->referent || type->kind == TYPE_REFERENCE) return CONCURRENCY_TRANSFER_BORROWED;
@@ -366,6 +369,17 @@ static void thread_boundaries(ASTNode *node, void *context) {
         diag_error(proof->sema->diag, node->token, "cancellation operations require a stable checked method");
         proof->sema->had_error = true;
     }
+    if (node->kind == AST_CALL && node->as.call.callee->sym &&
+        (type_is_channel(node->as.call.callee->sym->declaring_type) || type_is_channel_result(node->as.call.callee->sym->declaring_type)) &&
+        (node->as.call.callee->sym->concurrency_mutated || node->as.call.callee->sym->address_taken)) {
+        diag_error(proof->sema->diag, node->token, "Channel operations require a stable checked method");
+        proof->sema->had_error = true;
+    }
+    if (node->kind == AST_CALL && !node->sema.resource_entry &&
+        (node->sema.builtin == BUILTIN_CHANNEL_SEND || node->sema.builtin == BUILTIN_CHANNEL_TRY_SEND)) {
+        ConcurrencyTransfer value = {*(ASTNode **)array_get(node->as.call.args, 1), node->as.call.callee->type->params[1]};
+        if (array_push(proof->boundaries, &value) != 0) proof->failed = true;
+    }
     if (node->kind == AST_CALL && node->sema.builtin == BUILTIN_THREAD_SPAWN) {
         for (size_t i = 0; i < array_length(node->as.call.args); i++) {
             ConcurrencyTransfer value = {*(ASTNode **)array_get(node->as.call.args, i), node->as.call.callee->type->params[i]};
@@ -399,7 +413,10 @@ static void thread_boundaries(ASTNode *node, void *context) {
             }
         }
     }
-    ast_for_each_child(node, context, thread_boundaries);
+    if (ast_call_shares_receiver(node)) {
+        for (size_t i = 0; i < array_length(node->as.call.args); i++)
+            thread_boundaries(*(ASTNode **)array_get(node->as.call.args, i), context);
+    } else ast_for_each_child(node, context, thread_boundaries);
 }
 static void thread_regions(ASTNode *node, void *context) {
     Sema *sema = context;
@@ -413,12 +430,21 @@ static void thread_regions(ASTNode *node, void *context) {
             "Shared handles can only be created by their checked constructor or clone" :
             type_is_atomic(node->type) ? "Atomic handles can only be created by their checked constructor or clone" :
             type_is_cancellation(node->type) ? "cancellation handles can only be created by their checked source/token factories" :
+            type_is_channel(node->type) || type_is_channel_result(node->type) ? "Channel handles/results can only be created by checked Channel operations" :
             "Thread handles/outcomes can only be created by Thread::spawn or join_result"); sema->had_error = true;
     }
     if ((node->kind == AST_PATH || node->kind == AST_MEMBER_ACCESS) && node->sym &&
         type_is_shared(node->sym->declaring_type) && !strcmp(node->sym->name, "new") &&
         !node->sema.resource_call_target) {
         diag_error(sema->diag, node->token, "Shared ownership adoption requires a direct checked constructor call");
+        sema->had_error = true;
+    }
+    if ((node->kind == AST_PATH || node->kind == AST_MEMBER_ACCESS) && node->sym &&
+        type_is_channel(node->sym->declaring_type) &&
+        (!strcmp(node->sym->name, "send") || !strcmp(node->sym->name, "try_send")) && !node->sema.resource_call_target &&
+        !(node->sym->decl && node->sym->decl->kind == AST_ASSIGN && node->sym->decl->as.assign.is_declaration &&
+            node->sym->decl->as.assign.target == node)) {
+        diag_error(sema->diag, node->token, "Channel ownership transfer requires a direct checked send call");
         sema->had_error = true;
     }
     if (node->kind == AST_PROGRAM || (node->kind == AST_FUNC_LITERAL && node->sema.concurrency_checked)) {
@@ -445,6 +471,7 @@ bool concurrency_check_threads(Sema *sema) {
                 type_is_shared(type->super_type) ? "cannot inherit the opaque Shared handle type" :
                 type_is_atomic(type->super_type) ? "cannot inherit the opaque Atomic handle type" :
                 type_is_cancellation(type->super_type) ? "cannot inherit an opaque cancellation type" :
+                type_is_channel(type->super_type) || type_is_channel_result(type->super_type) ? "cannot inherit an opaque Channel type" :
                 "cannot inherit the opaque Thread handle/outcome type"); sema->had_error = true;
         }
         if (!type->is_template) thread_regions(type->inst_body, sema);

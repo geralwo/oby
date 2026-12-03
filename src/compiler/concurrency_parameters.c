@@ -99,12 +99,21 @@ static bool expression_raw(Loans *loans, ASTNode *node) {
                 loans->effects |= CONCURRENCY_PARAMETER_RETAIN;
         return false;
     case AST_CALL: {
-        if (node->sema.builtin >= BUILTIN_ATOMIC_NEW && node->sema.builtin <= BUILTIN_CANCELLATION_QUERY) {
+        if ((node->sema.builtin >= BUILTIN_ATOMIC_NEW && node->sema.builtin <= BUILTIN_CHANNEL_CLOSE) ||
+            (node->sema.builtin >= BUILTIN_CHANNEL_STATUS && node->sema.builtin <= BUILTIN_CHANNEL_UNSENT)) {
             for (size_t i = 0; i < array_length(node->as.call.args); i++)
                 expression(loans, *(ASTNode **)array_get(node->as.call.args, i));
             return false; /* Inline result or a distinct owning handle; never a loan. */
         }
-        bool receiver = expression(loans, node->as.call.callee), result = false, supplied = receiver;
+        if (node->sema.builtin >= BUILTIN_CHANNEL_SEND && node->sema.builtin <= BUILTIN_CHANNEL_TRY_RECEIVE) {
+            bool send = node->sema.builtin == BUILTIN_CHANNEL_SEND || node->sema.builtin == BUILTIN_CHANNEL_TRY_SEND;
+            for (size_t i = 0; i < array_length(node->as.call.args); i++)
+                if (expression(loans, *(ASTNode **)array_get(node->as.call.args, i)) && send && i == 1)
+                    loans->effects |= CONCURRENCY_PARAMETER_CONSUME;
+            return false;
+        }
+        bool receiver = !ast_call_shares_receiver(node) && expression(loans, node->as.call.callee);
+        bool result = false, supplied = receiver;
         ASTNode *target = concurrency_callable_implementation(loans->sema, node->as.call.callee);
         if (receiver && !target && node->sema.builtin == BUILTIN_NONE) loans->effects |= CONCURRENCY_PARAMETER_UNKNOWN;
         bool array_operation = node->sema.builtin >= BUILTIN_ARRAY_PUSH && node->sema.builtin <= BUILTIN_ARRAY_SWAP;

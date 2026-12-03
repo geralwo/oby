@@ -228,7 +228,7 @@ static unsigned expression(Ownership *o, ASTNode *node) {
                     i + 1 == array_length(args) && array && type_owns_value(array->base)) consume_as(o, argument, value, array->base);
             }
         } else {
-            expression(o, node->as.call.callee);
+            if (!ast_call_shares_receiver(node)) expression(o, node->as.call.callee);
             Type *signature = node->as.call.callee->type;
             for (size_t i = 0; i < array_length(args); i++) {
                 ASTNode *argument = *(ASTNode **)array_get(args, i);

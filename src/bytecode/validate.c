@@ -16,6 +16,8 @@ bool bytecode_validate(const Instruction *code, size_t words) {
             if ((bytes != 1 && bytes != 2 && bytes != 4 && bytes != 8) ||
                 (op == OP_ATOMIC_NEW ? OP_N(ins) != 0 : OP_N(ins) > VM_ATOMIC_FETCH_SUB)) { valid = false; break; }
         } else if (op == OP_ATOMIC_CLONE && (OP_C(ins) || OP_N(ins))) { valid = false; break; }
+        if ((op == OP_CHANNEL_SEND || op == OP_CHANNEL_RECEIVE) && (OP_C(ins) > 1 || OP_N(ins))) { valid = false; break; }
+        if (op == OP_CHANNEL_TAKE && (!OP_C(ins) || OP_N(ins) > 1)) { valid = false; break; }
         starts[pc] = 1;
         if (width == 2) {
             Instruction payload = code[pc + 1];

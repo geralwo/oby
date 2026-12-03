@@ -109,6 +109,16 @@ typedef enum {
     BUILTIN_CANCELLATION_TOKEN,
     BUILTIN_CANCELLATION_REQUEST,
     BUILTIN_CANCELLATION_QUERY,
+    BUILTIN_CHANNEL_NEW,
+    BUILTIN_CHANNEL_CLONE,
+    BUILTIN_CHANNEL_CLOSE,
+    BUILTIN_CHANNEL_SEND,
+    BUILTIN_CHANNEL_TRY_SEND,
+    BUILTIN_CHANNEL_RECEIVE,
+    BUILTIN_CHANNEL_TRY_RECEIVE,
+    BUILTIN_CHANNEL_STATUS,
+    BUILTIN_CHANNEL_VALUE,
+    BUILTIN_CHANNEL_UNSENT,
 } BuiltinId;
 
 /* What sema learned about a node, kept apart from the syntax: a freshly
@@ -396,6 +406,9 @@ size_t ast_validate_quiet(const ASTNode *node);
 void ast_for_each_child(ASTNode *node, void *ctx, void (*visit)(ASTNode *, void *));
 ASTNode *ast_table_field_value(ASTNode *table, const Symbol *field);
 bool ast_table_fields_independent(ASTNode *table);
+/* Resolved method sugar reuses its receiver as argument zero. Evaluating
+   analyses must visit that expression once, through the argument list. */
+bool ast_call_shares_receiver(const ASTNode *call);
 
 /* A deep copy of `node` (children included) in `arena`. Sema's annotations are
    not carried over — `type`/`sym`, a path's `syms`, a function literal's

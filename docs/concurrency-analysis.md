@@ -341,3 +341,26 @@ checks as generic handles. Format 31 adds their resource kinds and operations.
 Worker parameters, moved captures, outcomes and protected owned graphs can carry
 these explicit values. No thread-local cancellation accessor or automatic
 worker-signature change is introduced.
+
+Format 32 adds bounded Channel handles and structured send/receive results.
+Direct public send calls are ownership boundaries: the compiler proves the
+message graph and rejects outstanding aliases, borrowed/callable payloads and
+indirect adoption. Result extraction has a checked independent-owner contract;
+the result wrapper itself remains non-transferable. Scoped summaries distinguish
+the borrowed queue/token from the consumed message. Blocking operations cannot
+run while a Shared callback holds a protected borrow.
+
+Transfer proofs allow a fresh owner created and handed off inside the same
+dynamic branch or loop body. Each control child has a distinct region, and its
+facts expire on exit. An outer owner, for-loop initializer owner, or outer binding
+reassigned inside a branch still needs a path-sensitive proof and is rejected.
+Resolved method receivers reused as argument zero are evaluated once by the
+ownership, loan and boundary checks, matching bytecode evaluation.
+
+Cancellation registration retains the shared state and serializes notification
+with removal. Internal wake events preserve signals received before waiting.
+Channel operations register while holding the queue mutex, release it to wait,
+then reacquire and recheck queue/cancellation predicates. Notifications never
+acquire that application mutex, avoiding reversed lock acquisition. Wait failure
+removes both registrations before destroying stack-owned event storage; no
+message changes owner until the queue operation commits.
