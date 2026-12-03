@@ -49,7 +49,7 @@ def generate(args):
     for c in tu.cursor.get_children():
         if c.kind == ci.CursorKind.TYPEDEF_DECL:
             t=c.underlying_typedef_type.get_canonical()
-            if t.kind == ci.TypeKind.RECORD: records[t.get_declaration().get_usr()]=c.spelling
+            if t.kind == ci.TypeKind.RECORD: records.setdefault(t.get_declaration().get_usr(),c.spelling)
     layouts={}; declarations=[]; visiting=set(); arrays={}
     reserved={'ref','struct','move','use','extern','return','if','else','for','while','switch','case','self','break','continue','null','true','false','void','bool','int','int8','uint16','uint','int64','uint64','byte','float','double','String'}
     def ident(name):
@@ -159,6 +159,19 @@ def generate(args):
                 alias=ident(hint.get('alias',args.native_prefix+symbol))
                 if alias!=symbol: aliases.append(alias+' := '+symbol)
             except Unsupported as exc: raise Unsupported(f'{f.spelling}: {exc}') from exc
+        # A record may have several public typedef names (e.g. Vector4 and
+        # Quaternion). Preserve one layout and expose the other names as true
+        # type aliases, keeping assignment compatibility and C ABI identity.
+        for declaration in own:
+            if declaration.kind != ci.CursorKind.TYPEDEF_DECL: continue
+            canonical=declaration.underlying_typedef_type.get_canonical()
+            if canonical.kind != ci.TypeKind.RECORD: continue
+            primary=records.get(canonical.get_declaration().get_usr())
+            if primary not in layouts or declaration.spelling == primary: continue
+            alias=ident(declaration.spelling)
+            if alias in layouts or alias in names:
+                raise Unsupported(f'typedef {alias!r} collides with an emitted declaration')
+            declarations.append(f'type {alias} = {primary}')
         library=Path(args.library).resolve()
         if not library.is_file(): raise Unsupported('compiled library does not exist')
         if library.suffix.lower() in {'.a','.lib'}: raise Unsupported('libffi bindings require a shared library, not a static archive')

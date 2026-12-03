@@ -26,6 +26,21 @@ images/bundles, and the actual pinned raylib TextSplit delimiter. Character
 literals keep their existing byte type: use int8(',') for a signed delimiter.
 Image format 36 records the additional signed-byte kind.
 
+### Progress: shared C struct typedef names
+
+The generator preserves the first public typedef name for each reachable C struct
+and emits additional public names as ordinary Oby type aliases. This fixes the
+Vector4/Quaternion name replacement without duplicating C storage or inventing
+a distinct type. Regression coverage passes aliases across generated C calls,
+inline arrays, images, emitted source and relocated bundles.
+
+The refreshed pinned inventory and generation check cover 607 of 619 function
+declarations; the remaining 12 involve function pointers (10) or C variadics (2).
+This is declaration coverage, not the finished binding: constants, opaque identity,
+foreign-buffer views, callback/varargs semantics, audio and game integration still
+need their acceptance gates. Int8 passed the regression suite, C-oracle tests and
+ASan/UBSan and ThreadSanitizer concurrency checks, including actual TextSplit.
+
 ### Scope correction: keep the general-purpose Thread API
 
 The user explicitly narrowed concurrency work to `Thread::spawn`, typed joining

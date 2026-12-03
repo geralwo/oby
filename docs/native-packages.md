@@ -61,7 +61,8 @@ callbacks, varargs, unions, bitfields and packed/explicit alignment remain outsi
 this initial subset. Fixed C array fields use existing inline packed storage,
 including nested arrays, arrays of inline structs and plain char byte storage;
 see [inline C arrays](c-inline-arrays.md). Pointer-element and flexible/variable
-arrays remain explicitly unsupported.
+arrays remain explicitly unsupported. Multiple public typedef names for a reachable
+struct are emitted as ordinary Oby type aliases sharing one layout and ABI identity.
 
 ## Explicit Strings, buffers and resources
 

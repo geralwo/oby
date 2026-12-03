@@ -14,10 +14,12 @@ with tempfile.TemporaryDirectory(prefix='inline-arrays-', dir=root / 'build') as
     header = work / 'fixture.h'
     header.write_text('''#include <stdbool.h>
 typedef struct { float x; float y; float z; } ArrayProbeVector;
+typedef ArrayProbeVector ArrayProbeAlias;
 typedef struct { float values[4]; } ArrayProbeFloat4;
 typedef struct { unsigned char tag; float coefficients[4]; unsigned short indices[3]; bool flags[5]; char name[8]; ArrayProbeVector vectors[2]; float grid[2][3]; } ArrayProbeRecord;
 ArrayProbeRecord make_record(void);
 ArrayProbeRecord change_record(ArrayProbeRecord record);
+ArrayProbeAlias echo_vector(ArrayProbeAlias value);
 ArrayProbeFloat4 make_four(void);
 ArrayProbeFloat4 change_four(ArrayProbeFloat4 value);
 void change_pointer(ArrayProbeRecord *record);
@@ -34,6 +36,7 @@ ArrayProbeRecord change_record(ArrayProbeRecord r) {
     r.coefficients[2] += 1; r.indices[1] = 32768; r.flags[0] = true;
     r.name[0] = 'A'; r.vectors[0].z = 17; r.grid[0][1] = 7; return r;
 }
+ArrayProbeAlias echo_vector(ArrayProbeAlias value) { return value; }
 ArrayProbeFloat4 make_four(void) { ArrayProbeFloat4 r = {{1,2,3,4}}; return r; }
 ArrayProbeFloat4 change_four(ArrayProbeFloat4 r) { r.values[1] += r.values[2]; return r; }
 void change_pointer(ArrayProbeRecord *r) { r->indices[0] = 65535; r->grid[1][1] = 11; }
@@ -58,10 +61,16 @@ void change_pointer(ArrayProbeRecord *r) { r->indices[0] = 65535; r->grid[1][1] 
     generate(header, library, package, 'Arrays')
     assert first == (package / 'bindings.oby').read_bytes()
     assert b'struct byte[8]' in first and b'struct float[4]' in first
+    assert b'type ArrayProbeAlias = ArrayProbeVector' in first
+    assert first.count(b'ArrayProbeVector := struct') == 1
     assert not list(package.rglob('*.json'))
     entry = work / 'main.oby'
     entry.write_text('''use "package/bindings.oby"
 run := () {
+    Arrays::ArrayProbeVector vector = [1, 2, 3]
+    Arrays::ArrayProbeAlias alias = vector
+    echoed := Arrays::echo_vector(alias)
+    assert(echoed.x == 1 and echoed.y == 2 and echoed.z == 3)
     original := Arrays::make_record()
     assert(original.tag == 219 and original.coefficients[2] == 2.5)
     assert(original.indices[2] == 65535 and original.flags[4])
