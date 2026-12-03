@@ -4,6 +4,7 @@ Author dependency: pip install libclang==18.1.1 (or a compatible clang.cindex).
 """
 import argparse
 import ctypes
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -49,7 +50,7 @@ def generate(args):
         if c.kind == ci.CursorKind.TYPEDEF_DECL:
             t=c.underlying_typedef_type.get_canonical()
             if t.kind == ci.TypeKind.RECORD: records[t.get_declaration().get_usr()]=c.spelling
-    layouts={}; declarations=[]; visiting=set()
+    layouts={}; declarations=[]; visiting=set(); arrays={}
     reserved={'ref','struct','move','use','extern','return','if','else','for','while','switch','case','self','break','continue','null','true','false','void','bool','int','uint16','uint','int64','uint64','byte','float','double','String'}
     def ident(name):
         if not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*',name) or name in reserved:
@@ -71,6 +72,28 @@ def generate(args):
         if k in {ci.TypeKind.UINT,ci.TypeKind.ULONG,ci.TypeKind.ULONGLONG} and size in (4,8): return 'uint' if size == 4 else 'uint64'
         if k == ci.TypeKind.FLOAT and size == 4: return 'float'
         if k == ci.TypeKind.DOUBLE and size == 8: return 'double'
+        if k == ci.TypeKind.CONSTANTARRAY:
+            count=t.element_count; element=t.element_type.get_canonical()
+            if count <= 0 or count > 16384 or size <= 0:
+                raise Unsupported('inline array length exceeds the supported storage budget')
+            if element.kind == ci.TypeKind.POINTER:
+                raise Unsupported('inline arrays of pointers require reference-array storage support')
+            # Plain char arrays are byte storage (names, text, file buffers),
+            # independent of the target's signed interpretation of scalar char.
+            name='byte' if element.kind in {ci.TypeKind.CHAR_S,ci.TypeKind.CHAR_U} and element.get_size()==1 else type_name(element)
+            if size != count*element.get_size() or t.get_align()!=element.get_align():
+                raise Unsupported('non-natural inline array layout')
+            identity=(t.spelling, size, t.get_align())
+            if identity in arrays: return arrays[identity]
+            suffix=hashlib.sha256(repr(identity).encode()).hexdigest()[:16]
+            alias='CArray_'+suffix
+            if alias in layouts or alias in {c.spelling for c in own}:
+                raise Unsupported('generated inline array name collides with a C declaration')
+            arrays[identity]=alias
+            layouts[alias]={'size':size,'alignment':t.get_align(),
+                'fields':[{'type':name,'offset':i*element.get_size()} for i in range(count)]}
+            declarations.append(f'{alias} := struct {name}[{count}]')
+            return alias
         if k == ci.TypeKind.POINTER:
             inner=t.get_pointee().get_canonical()
             if inner.kind in {ci.TypeKind.FUNCTIONPROTO,ci.TypeKind.FUNCTIONNOPROTO}: raise Unsupported('callbacks/function pointers require an adapter')

@@ -58,7 +58,10 @@ Oby syntax; no second layout description is required. Strings, managed arrays,
 objects and functions are not C values. C bool parameters, results and fields
 use the native [bool](bool.md) type with canonical 0/1 storage. Enums, unsupported integer widths,
 callbacks, varargs, unions, bitfields and packed/explicit alignment remain outside
-this initial subset. The header generator also rejects fixed-array C fields.
+this initial subset. Fixed C array fields use existing inline packed storage,
+including nested arrays, arrays of inline structs and plain char byte storage;
+see [inline C arrays](c-inline-arrays.md). Pointer-element and flexible/variable
+arrays remain explicitly unsupported.
 
 ## Explicit Strings, buffers and resources
 

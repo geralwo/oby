@@ -130,8 +130,17 @@ def inventory(header, library, binding=None, target=TARGET, clang_args=(), clang
             if inner.kind == ci.TypeKind.RECORD and inner.get_size() < 0:
                 return set()
             return requirements(inner, seen=seen)
-        if kind in {ci.TypeKind.CONSTANTARRAY, ci.TypeKind.INCOMPLETEARRAY,
-                    ci.TypeKind.VARIABLEARRAY, ci.TypeKind.DEPENDENTSIZEDARRAY}:
+        if kind == ci.TypeKind.CONSTANTARRAY:
+            element = type_.element_type.get_canonical()
+            if type_.element_count <= 0 or type_.element_count > 16384:
+                return {"inline_array"}
+            if element.kind == ci.TypeKind.POINTER:
+                return {"inline_array_pointer"} | requirements(element, seen=seen)
+            if element.kind in {ci.TypeKind.CHAR_S, ci.TypeKind.CHAR_U} and element.get_size() == 1:
+                return set()
+            return requirements(element, seen=seen)
+        if kind in {ci.TypeKind.INCOMPLETEARRAY, ci.TypeKind.VARIABLEARRAY,
+                    ci.TypeKind.DEPENDENTSIZEDARRAY}:
             return {"inline_array"} | requirements(type_.element_type, seen=seen)
         if kind == ci.TypeKind.RECORD:
             declaration = type_.get_declaration()

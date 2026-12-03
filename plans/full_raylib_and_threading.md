@@ -5,6 +5,7 @@ runtime-context/callable-entry foundation, compiler concurrency summaries, and
 scoped helper/capture proofs, isolated host entry, owned tasks and initial
 language Thread spawn/join and recoverable outcomes are implemented.
 Native bool, uint16 and their C ABI/bindgen mappings are implemented below.
+Bindgen also supports inline C array fields through existing packed storage.
 
 Implementation started after checkpoint commit `4e35a25`. API inventory work is
 in `d7e7c91`; typed parameter packs are implemented as described below. Further
@@ -38,6 +39,32 @@ Raylib creates its own audio thread. Completing the binding requires safe C
 callback entry and lifetime management on that thread; it does not require an
 Oby cancellation or synchronization library. Any new public language/API design
 must be discussed with the user before implementation.
+
+### Progress: inline C arrays through existing packed storage
+
+- Bindgen now generates deterministic, reused inline helper types with the
+  existing `struct Element[count]` syntax. Nested arrays and arrays of inline
+  structs remain inside their parent record. Plain `char[N]` is byte storage,
+  preserving bytes including 255 independently of scalar-char signedness.
+- Existing source C descriptors and libffi layouts represent those helpers as
+  nested structs. No compiler feature, new public array API, adapter library or
+  image-version change was needed. Pointer-element, flexible and variable-length
+  arrays and metadata-budget violations fail explicitly. Packed indexing keeps
+  its current compile-time-index rule; dynamic foreign views remain pending.
+- C fixtures verify large/nested records, unsigned-short and boolean arrays,
+  character buffers, pointer mutation, namespace generation, deterministic output,
+  and small float arrays passed/returned in SSE registers. Actual pinned raylib
+  probes verify VrDeviceInfo, VrStereoConfig and BoneInfo layouts and values.
+- Full workspace suite: **384 passed, 0 failed**. Array integration also passes
+  under ASan/UBSan with leak detection, including relocated saved images/bundles
+  and emitted-source round trips. Guide: `docs/c-inline-arrays.md`.
+- Refreshed inventory has 606 of 619 functions without a known type blocker;
+  all 606 ordinary declarations were generated and compiler-checked in a
+  temporary Raylib namespace package, leaving the user's FactionWars binding
+  untouched. Remaining function categories: 10 callbacks, 2 variadics, and the
+  scalar char delimiter of TextSplit. The int8/char mapping decision is pending
+  user input. Public aliases/constants and final coverage/package work remain;
+  this does not establish a complete or shipped raylib binding.
 
 ### Progress: uint16 and unsigned-short interoperability
 
