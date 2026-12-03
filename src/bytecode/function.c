@@ -38,6 +38,7 @@ void function_init(Function *f, const char *name) {
     f->cleanups = NULL;
     f->cleanup_count = 0;
     f->storage = NULL;
+    memset(&f->concurrency, 0, sizeof f->concurrency);
 }
 
 /* Function names and constant strings are owned by the artifact, including
@@ -53,6 +54,10 @@ void function_free(Function *f) {
     free(f->up_off);
     free(f->up_size);
     free(f->cleanups);
+    free(f->concurrency.parameters);
+    free(f->concurrency.captures);
+    free(f->concurrency.globals);
+    memset(&f->concurrency, 0, sizeof f->concurrency);
     f->cleanups = NULL;
     f->cleanup_count = 0;
     f->code = NULL;
@@ -73,6 +78,35 @@ void function_emit(Function *f, Instruction ins) {
         f->code_cap = cap;
     }
     f->code[f->code_len++] = ins;
+}
+
+bool function_concurrency_valid(const Function *f, size_t global_size) {
+    const FunctionConcurrency *c = &f->concurrency;
+    if (!c->checked) return !c->calls_native && !c->effects && !c->body_effects &&
+        !c->capture_effects && !c->result_transfer && !c->parameters && !c->captures && !c->global_count && !c->globals;
+    if ((c->effects & ~CONCURRENCY_ALL_EFFECTS) ||
+        c->effects != (c->body_effects | c->capture_effects) ||
+        (c->result_transfer & ~CONCURRENCY_ALL_TRANSFER_REQUIREMENTS) || f->param_count < 0 ||
+        (f->param_count && !c->parameters) || (f->up_count && !c->captures) ||
+        (c->global_count && !c->globals)) return false;
+    size_t offset = 0;
+    for (int i = 0; i < f->param_count; i++) {
+        FunctionParameter p = c->parameters[i];
+        if (p.offset != offset || offset > f->parameter_bytes || p.size > f->parameter_bytes - offset ||
+            (p.transfer & ~CONCURRENCY_ALL_TRANSFER_REQUIREMENTS) ||
+            (p.loans & ~CONCURRENCY_ALL_PARAMETER_EFFECTS)) return false;
+        offset += p.size;
+    }
+    if (offset != f->parameter_bytes) return false;
+    for (size_t i = 0; i < f->up_count; i++)
+        if (c->captures[i].transfer & ~CONCURRENCY_ALL_TRANSFER_REQUIREMENTS) return false;
+    for (size_t i = 0; i < c->global_count; i++) {
+        FunctionDependency d = c->globals[i];
+        if (!d.function || d.offset > UINT32_MAX || d.offset > global_size || sizeof(void *) > global_size - d.offset) return false;
+        for (size_t j = 0; j < i; j++)
+            if (c->globals[j].offset == d.offset) return false;
+    }
+    return true;
 }
 
 int function_add_const(Function *f, Const c) {

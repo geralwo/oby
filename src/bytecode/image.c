@@ -1,4 +1,5 @@
 #include <stdlib.h>
+#include <limits.h>
 #include <string.h>
 #include "core/alloc_stats.h"
 #include "core/array.h"
@@ -36,6 +37,10 @@
  *    4  capture_drop
  *    4  cleanup_count, then 6 u32 words per cleanup (offset, flag, begin,
  *       end, type, parameter marker)
+ *    6 u32: concurrency checked/native flags, total/body/capture effects,
+ *       result transfer shape, immutable global dependency count
+ *    when checked: param_count * 5 u32 (offset, size, shape, loans, moves),
+ *       up_count * 2 u32 (shape, moves), dependency_count * 2 u32 (slot, function)
  * Shared destruction schema: named type records, field layouts, global drop table.
  * Native imports: count, name, nullable ABI signature, declaration flags.
  *
@@ -44,7 +49,7 @@
  */
 
 #define IMAGE_MAGIC "OBYIMAGE"
-#define IMAGE_VERSION 23u
+#define IMAGE_VERSION 24u
 #define IMAGE_HEADER_SIZE 36
 
 _Static_assert(sizeof(IMAGE_MAGIC) - 1 == 8, "image magic must be 8 bytes");
@@ -78,7 +83,7 @@ static bool const_size(const Const *c, size_t *size) {
 
 static bool function_size(const Function *fn, size_t *size) {
     size_t name_len = fn->name ? strlen(fn->name) : 0;
-    if (name_len > 0xffffffffu || fn->code_len > 0xffffffffu ||
+    if (fn->param_count < 0 || name_len > 0xffffffffu || fn->code_len > 0xffffffffu ||
         fn->const_count > 0xffffffffu || fn->up_count > 0xffffffffu ||
         fn->frame_size > 0xffffffffu || fn->parameter_bytes > fn->frame_size ||
         fn->result_bytes > fn->frame_size || fn->up_total > 0xffffffffu)
@@ -92,6 +97,11 @@ static bool function_size(const Function *fn, size_t *size) {
     }
     total += 4 * 8 + fn->up_count * 4 * 2;
     total += 8 + fn->cleanup_count * 24;
+    /* Flags, effect masks, result shape, dependency count, then concrete
+       parameter/capture records and immutable global function references. */
+    total += 24;
+    if (fn->concurrency.checked)
+        total += (size_t)fn->param_count * 20 + fn->up_count * 8 + fn->concurrency.global_count * 8;
     *size = total;
     return true;
 }
@@ -192,7 +202,9 @@ unsigned char *image_write(Function *const *functions, size_t count,
     size_t *sizes = (size_t *)malloc(count * sizeof *sizes);
     if (!sizes) return NULL;
     for (size_t i = 0; i < count; i++) {
-        if (!function_size(functions[i], &sizes[i])) {
+        if (!function_concurrency_valid(functions[i], global_size) ||
+            functions[i]->concurrency.global_count > UINT32_MAX ||
+            !function_size(functions[i], &sizes[i])) {
             free(sizes);
             return NULL;
         }
@@ -313,6 +325,35 @@ unsigned char *image_write(Function *const *functions, size_t count,
             put_u32(buf + off, entry.type); off += 4;
             put_u32(buf + off, entry.parameter); off += 4;
         }
+        const FunctionConcurrency *c = &fn->concurrency;
+        put_u32(buf + off, (c->checked ? 1u : 0u) | (c->calls_native ? 2u : 0u)); off += 4;
+        put_u32(buf + off, c->effects); off += 4;
+        put_u32(buf + off, c->body_effects); off += 4;
+        put_u32(buf + off, c->capture_effects); off += 4;
+        put_u32(buf + off, c->result_transfer); off += 4;
+        put_u32(buf + off, (uint32_t)c->global_count); off += 4;
+        if (c->checked) {
+            for (int k = 0; k < fn->param_count; k++) {
+                FunctionParameter p = c->parameters[k];
+                put_u32(buf + off, p.offset); off += 4;
+                put_u32(buf + off, p.size); off += 4;
+                put_u32(buf + off, p.transfer); off += 4;
+                put_u32(buf + off, p.loans); off += 4;
+                put_u32(buf + off, p.moves); off += 4;
+            }
+            for (size_t k = 0; k < fn->up_count; k++) {
+                put_u32(buf + off, c->captures[k].transfer); off += 4;
+                put_u32(buf + off, c->captures[k].moves); off += 4;
+            }
+            for (size_t k = 0; k < c->global_count; k++) {
+                uint32_t target;
+                if (!function_index(functions, count, c->globals[k].function, &target)) {
+                    free(buf); free(sizes); return NULL;
+                }
+                put_u32(buf + off, (uint32_t)c->globals[k].offset); off += 4;
+                put_u32(buf + off, target); off += 4;
+            }
+        }
     }
 
     write_schema(buf, &off, schema);
@@ -414,6 +455,7 @@ typedef struct {
     uint32_t function;
     uint32_t const_index;
     uint32_t target;
+    bool dependency;
 } FuncFixup;
 
 /* Free a function the loader allocated: its constant strings, its name copy,
@@ -481,7 +523,7 @@ static bool load_function(Reader *r, Function *fn, uint32_t function_index,
             if (!rd_u32(r, &target) || target >= count) return false;
             int index = function_add_const(fn, const_func(NULL));
             if (index < 0) return false;
-            FuncFixup fix = { function_index, (uint32_t)index, target };
+            FuncFixup fix = { function_index, (uint32_t)index, target, false };
             size_t before = array_length(fixups);
             array_push(fixups, &fix);
             if (array_length(fixups) != before + 1) return false;
@@ -499,7 +541,7 @@ static bool load_function(Reader *r, Function *fn, uint32_t function_index,
         !rd_u32(r, &align_frame) || align_frame > 1 || !rd_u32(r, &frame_size) ||
         !rd_u32(r, &up_count) || !rd_u32(r, &up_total))
         return false;
-    if (parameter_bytes > frame_size || result_bytes > frame_size) return false;
+    if (param_count > INT_MAX || parameter_bytes > frame_size || result_bytes > frame_size) return false;
     fn->parameter_bytes = parameter_bytes;
     fn->result_bytes = result_bytes;
     fn->align_frame = align_frame != 0;
@@ -538,6 +580,42 @@ static bool load_function(Reader *r, Function *fn, uint32_t function_index,
             fn->cleanups[i] = (CleanupEntry){offset, flag == UINT32_MAX ? SIZE_MAX : flag,
                 begin, end == UINT32_MAX ? SIZE_MAX : end, type, parameter != 0};
         }
+    }
+    FunctionConcurrency *c = &fn->concurrency;
+    uint32_t flags, globals;
+    if (!rd_u32(r, &flags) || flags > 3 || !rd_u32(r, &c->effects) ||
+        !rd_u32(r, &c->body_effects) || !rd_u32(r, &c->capture_effects) ||
+        !rd_u32(r, &c->result_transfer) || !rd_u32(r, &globals)) return false;
+    c->checked = (flags & 1) != 0; c->calls_native = (flags & 2) != 0;
+    if (!c->checked) return !flags && !c->effects && !c->body_effects && !c->capture_effects && !c->result_transfer && !globals;
+    if ((size_t)param_count > (r->len - r->off) / 20) return false;
+    c->parameters = param_count ? calloc(param_count, sizeof *c->parameters) : NULL;
+    if (param_count && !c->parameters) return false;
+    for (size_t i = 0; i < param_count; i++) {
+        FunctionParameter *p = &c->parameters[i];
+        uint32_t moves;
+        if (!rd_u32(r, &p->offset) || !rd_u32(r, &p->size) || !rd_u32(r, &p->transfer) ||
+            !rd_u32(r, &p->loans) || !rd_u32(r, &moves) || moves > 1) return false;
+        p->moves = moves != 0;
+    }
+    if ((size_t)up_count > (r->len - r->off) / 8) return false;
+    c->captures = up_count ? calloc(up_count, sizeof *c->captures) : NULL;
+    if (up_count && !c->captures) return false;
+    for (size_t i = 0; i < up_count; i++) {
+        uint32_t moves;
+        if (!rd_u32(r, &c->captures[i].transfer) || !rd_u32(r, &moves) || moves > 1) return false;
+        c->captures[i].moves = moves != 0;
+    }
+    if ((size_t)globals > (r->len - r->off) / 8) return false;
+    c->globals = globals ? calloc(globals, sizeof *c->globals) : NULL;
+    if (globals && !c->globals) return false;
+    c->global_count = globals;
+    for (size_t i = 0; i < globals; i++) {
+        uint32_t offset, target;
+        if (!rd_u32(r, &offset) || !rd_u32(r, &target) || target >= count) return false;
+        c->globals[i].offset = offset;
+        FuncFixup fix = {function_index, (uint32_t)i, target, true};
+        if (array_push(fixups, &fix) != 0) return false;
     }
     return true;
 }
@@ -643,9 +721,12 @@ static bool load_image(const unsigned char *data, size_t len, Image *image) {
     if (ok) {
         for (size_t i = 0; i < array_length(fixups); i++) {
             FuncFixup *fix = (FuncFixup *)array_get(fixups, i);
-            functions[fix->function]->consts[fix->const_index] =
-                const_func(functions[fix->target]);
+            if (fix->dependency)
+                functions[fix->function]->concurrency.globals[fix->const_index].function = functions[fix->target];
+            else functions[fix->function]->consts[fix->const_index] = const_func(functions[fix->target]);
         }
+        for (size_t i = 0; i < count; i++)
+            if (!function_concurrency_valid(functions[i], (size_t)global_size)) ok = false;
     }
     array_destroy(fixups);
 

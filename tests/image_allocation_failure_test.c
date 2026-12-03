@@ -16,6 +16,20 @@ int main(void) {
     function_emit(entry, INSTR_ABC(OP_HALT, 0, 0, 0));
     function_add_const(entry, const_string(string_new("constant")));
     function_add_const(entry, const_func(entry));
+    entry->param_count = 1; entry->parameter_bytes = 4; entry->frame_size = 4;
+    entry->up_count = 1; entry->up_total = 4;
+    entry->up_off = calloc(1, sizeof *entry->up_off);
+    entry->up_size = malloc(sizeof *entry->up_size);
+    entry->concurrency.checked = true;
+    entry->concurrency.parameters = calloc(1, sizeof(FunctionParameter));
+    entry->concurrency.captures = calloc(1, sizeof(FunctionCapture));
+    entry->concurrency.globals = malloc(sizeof(FunctionDependency));
+    if (!entry->up_off || !entry->up_size || !entry->concurrency.parameters ||
+        !entry->concurrency.captures || !entry->concurrency.globals) return 1;
+    entry->up_size[0] = 4;
+    entry->concurrency.parameters[0].size = 4;
+    entry->concurrency.globals[0] = (FunctionDependency){0, entry};
+    entry->concurrency.global_count = 1;
     NativeDecl declaration = {"independent", "(String) -> void", true, false, 0};
     NativeCatalog catalog = {&declaration, 1};
     entry->imports = native_imports_copy(&catalog);
@@ -32,7 +46,7 @@ int main(void) {
     entry->schema->types[type].fields[0] = (DropField){0, type};
     entry->schema->types[type].field_count = 1;
     size_t size;
-    unsigned char *bytes = image_write(&entry, 1, 0, 0, &size);
+    unsigned char *bytes = image_write(&entry, 1, 0, 8, &size);
     if (!bytes) return 1;
     native_imports_free(entry->imports);
     drop_schema_release(entry->schema);
@@ -45,6 +59,9 @@ int main(void) {
         fail_at = SIZE_MAX;
         if (!loaded) { refused++; continue; }
         bool valid = image.entry->consts[1].as.fn == image.entry &&
+            image.entry->concurrency.checked && image.entry->concurrency.parameters[0].size == 4 &&
+            image.entry->concurrency.captures[0].transfer == 0 && image.entry->concurrency.global_count == 1 &&
+            image.entry->concurrency.globals[0].function == image.entry &&
             !strcmp(string_data(image.entry->consts[0].as.str), "constant") &&
             drop_schema_find(image.schema, "Root") == 0 && image.imports->count == 1 &&
             !strcmp(image.imports->items[0].signature, "(String) -> void") &&

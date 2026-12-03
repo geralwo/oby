@@ -100,7 +100,7 @@ Raw `oby-run` preserves process arguments, including its executable/artifact
 path. Bundled applications preserve their own argv and ignore compiler options.
 The current executable bundling implementation remains Linux/ELF-specific.
 
-## Image format 19
+## Image format 24
 
 Bytecode image definitions and implementation live in `bytecode/`, shared by
 producers and consumers. The header carries magic, version, an import-table
@@ -108,6 +108,13 @@ integrity hash, global storage size, function count and entry index. Function
 records contain instructions, constants, captures and error cleanup intervals.
 They also carry incoming parameter byte counts and an addressable-frame alignment
 flag, allowing stable, aligned inline references without changing value-only frames.
+Format 24 also stores checked concurrency effects, native-call reachability,
+concrete parameter/capture transfer shapes, parameter loan summaries and immutable
+global function dependencies. These records own their tables and function
+references within the retained artifact; frontend pointers and live ownership
+proofs are never serialized. Malformed flags, layouts and dependency references
+are rejected. This metadata is a compiler contract, not a verifier or security
+sandbox for arbitrary bytecode.
 Named destruction schemas/global cleanup tables and native import declarations
 follow. Native records carry a name, nullable ABI signature, borrowing/owning
 result flags and a structural call-ABI fingerprint. Names and schemas are owned data, not frontend addresses.

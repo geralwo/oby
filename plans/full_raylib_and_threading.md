@@ -2,7 +2,7 @@
 
 Status: implementation in progress; inventory, typed parameter packs, and the
 runtime-context/callable-entry foundation, compiler concurrency summaries, and
-initial scoped transfer proofs are implemented.
+scoped helper/capture proofs and initial isolated host worker entry are implemented.
 
 Implementation started after checkpoint commit `4e35a25`. API inventory work is
 in `d7e7c91`; typed parameter packs are implemented as described below. Threading,
@@ -206,6 +206,32 @@ additional C ABI support, and full raylib generation remain pending.
   and TSan pass helper, closure, allocation-failure and runtime foundation tests.
   Frontend and VM archives build independently. Allocation injection covers
   capture edges and lazy helper summaries without leaving cached approval.
+
+### Progress: artifact contracts and isolated worker entry
+
+- Image format **24** owns concrete function, parameter and capture summaries,
+  native-call reachability and stable global function dependencies. Tables and
+  referenced code outlive frontend/image wrappers through artifact retention.
+  Loading rejects malformed masks, layouts, dependency references and old images.
+- Added `vm_prepare_worker`/`vm_call_worker` for capture-free workers with inline
+  inputs/results. Admission validates dependency graphs, initializes immutable
+  function slots (including aliases and recursive calls), and never runs
+  top-level code or resolves unrelated native imports. Worker VMs reject ordinary
+  root/callback entry. Normal VM admission/error/unwind rules still apply.
+- Runtime checks reject unverified effects, native calls even after a zero-effect
+  review, mutable/undeclared globals and foreign dependencies. Admission failure
+  leaves VM program/globals untouched and permits retry. Contracts trust compiled
+  artifacts and do not provide a sandbox for arbitrary bytecode.
+- Managed arguments/results, all published closure environments, native lifetime
+  contracts, Thread/Shared and the language spawn/join API remain pending. Next:
+  connect source transfer proofs to an explicit runtime publication transaction,
+  rollback/cleanup and result ownership, then add pthread-backed language handles.
+- Validation: **371 passed, 0 failed**. Focused ASan/UBSan with leak detection
+  and TSan pass the new worker/admission/allocation tests and runtime foundation
+  tests. Frontend and VM archives build independently. Image regressions cover
+  malformed flags/layouts/dependencies, partial loader allocation failures,
+  moved capture records, frontend/wrapper disposal, recursive dependencies,
+  rejected ordinary worker-VM entry and calls from separate host pthreads.
 
 ### Progress: baseline and API inventory
 

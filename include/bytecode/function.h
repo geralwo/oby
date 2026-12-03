@@ -8,6 +8,7 @@
 #include "bytecode/opcode.h"
 #include "core/drop.h"
 #include "interface/native.h"
+#include "interface/concurrency.h"
 
 typedef struct {
     size_t offset;
@@ -20,6 +21,23 @@ typedef struct {
 
 typedef struct Function Function;
 typedef struct BytecodeStorage BytecodeStorage;
+
+typedef struct {
+    uint32_t offset, size, transfer, loans;
+    bool moves;
+} FunctionParameter;
+typedef struct { uint32_t transfer; bool moves; } FunctionCapture;
+typedef struct { size_t offset; Function *function; } FunctionDependency;
+/* Artifact-owned compiler facts. These describe behavior and layouts, never a
+   live value's ownership or a native implementation's lifetime contract. */
+typedef struct {
+    bool checked, calls_native;
+    uint32_t effects, body_effects, capture_effects, result_transfer;
+    FunctionParameter *parameters;
+    FunctionCapture *captures;
+    FunctionDependency *globals;
+    size_t global_count;
+} FunctionConcurrency;
 
 /*
  * A constant in a function's pool. `kind` says which payload member is live;
@@ -76,12 +94,14 @@ struct Function {
     CleanupEntry *cleanups;
     size_t       cleanup_count;
     BytecodeStorage *storage; /* borrowed immutable artifact owner, if managed */
+    FunctionConcurrency concurrency;
 };
 
 /* A fresh function: the header, then `function_init`. */
 Function *function_new(const char *name);
 void function_init(Function *f, const char *name);
 void function_free(Function *f);
+bool function_concurrency_valid(const Function *f, size_t global_size);
 void function_emit(Function *f, Instruction ins);
 int  function_add_const(Function *f, Const c);
 

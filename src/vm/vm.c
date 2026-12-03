@@ -338,6 +338,7 @@ bool vm_close(VM *vm) {
     bytecode_storage_release(vm->storage);
     vm->storage = NULL;
     vm->program = NULL;
+    vm->worker = NULL;
     vm->root_ran = false;
     runtime_context_dispose(&vm->runtime); /* release any storage debug poison */
     runtime_context_exchange(previous);
@@ -1679,7 +1680,7 @@ static int vm_execute(VM *vm, const ExecutionBoundary *boundary) {
 #undef R
 }
 
-static int prepare_program(VM *vm, Function *program) {
+static int prepare_program(VM *vm, Function *program, bool isolated) {
     if (!program || program->base.kind != OBJ_FUNC || !program->code_len ||
         program->frame_size > 65536 || !vm->globals) {
         vm_error(vm, "invalid program or unallocated VM globals"); return 1;
@@ -1692,7 +1693,7 @@ static int prepare_program(VM *vm, Function *program) {
     BytecodeStorage *storage = bytecode_storage_retain(program->storage);
     NativeImports *imports = program->imports;
     NativeBinding *bindings = NULL;
-    if (imports && imports->count) {
+    if (!isolated && imports && imports->count) {
         if (!vm->host.resolve) {
             vm_error(vm, "native host is required"); goto fail;
         }
@@ -1707,7 +1708,7 @@ static int prepare_program(VM *vm, Function *program) {
         }
     }
     vm->bindings = bindings;
-    vm->binding_count = imports ? imports->count : 0;
+    vm->binding_count = !isolated && imports ? imports->count : 0;
     vm->schema = drop_schema_retain(program->schema);
     vm->storage = storage;
     vm->program = program;
@@ -1726,13 +1727,108 @@ static int entry_rejected(VMError *error, const char *message) {
     return 1;
 }
 
+static bool worker_function(Array *functions, Function *fn) {
+    for (size_t i = 0; i < array_length(functions); i++)
+        if (*(Function **)array_get(functions, i) == fn) return true;
+    return array_push(functions, &fn) == 0;
+}
+
+/* Collect and validate before changing any VM state. No top-level instruction
+   or native resolver runs. Constants are included conservatively, even if a
+   nested function is constructed without being called on a particular path. */
+static const char *worker_plan(Function *program, Function *worker, Array *functions, Array *globals) {
+    if (!program || !program->storage || !worker || worker == program ||
+        !bytecode_storage_contains(program->storage, worker)) return "worker requires a retained matching artifact";
+    if (worker->up_count || worker->concurrency.result_transfer || worker->result_drop != DROP_NONE)
+        return "worker captures/results need a runtime ownership handoff";
+    if (!worker->concurrency.checked || !function_concurrency_valid(worker, bytecode_storage_global_size(program->storage)))
+        return "worker has invalid concurrency metadata";
+    for (int i = 0; i < worker->param_count; i++)
+        if (worker->concurrency.parameters[i].transfer || worker->concurrency.parameters[i].moves)
+            return "worker inputs need a runtime ownership handoff";
+    if (!worker_function(functions, worker)) return "out of memory validating worker contracts";
+    for (size_t i = 0; i < array_length(functions); i++) {
+        Function *fn = *(Function **)array_get(functions, i);
+        if (!bytecode_storage_contains(program->storage, fn) || !fn->code_len ||
+            !function_concurrency_valid(fn, bytecode_storage_global_size(program->storage)) ||
+            !fn->concurrency.checked || fn->concurrency.effects || fn->concurrency.calls_native)
+            return "worker reaches unverified concurrency or native contracts";
+        if (!bytecode_validate(fn->code, fn->code_len)) return "worker bytecode validation failed (invalid code or out of memory)";
+        for (size_t j = 0; j < fn->concurrency.global_count; j++) {
+            FunctionDependency d = fn->concurrency.globals[j];
+            if (!bytecode_storage_contains(program->storage, d.function) || d.function->up_count)
+                return "worker global dependency is not immutable function code";
+            bool present = false;
+            for (size_t k = 0; k < array_length(globals); k++) {
+                FunctionDependency previous = *(FunctionDependency *)array_get(globals, k);
+                if (d.offset == previous.offset && d.function == previous.function) present = true;
+                else if (d.offset < previous.offset + sizeof(void *) && previous.offset < d.offset + sizeof(void *))
+                    return "worker has conflicting global dependencies";
+            }
+            if ((!present && array_push(globals, &d) != 0) || !worker_function(functions, d.function))
+                return "out of memory validating worker contracts";
+        }
+        for (size_t j = 0; j < fn->const_count; j++)
+            if (fn->consts[j].kind == CONST_FUNC && !worker_function(functions, fn->consts[j].as.fn))
+                return "out of memory validating worker contracts";
+        for (size_t pc = 0; pc < fn->code_len; pc += opcode_words(OP_GET(fn->code[pc]))) {
+            Instruction ins = fn->code[pc];
+            OpCode op = opcode_base(OP_GET(ins));
+            if (op == OP_GETGLOBAL) {
+                size_t size = opcode_is_wide(OP_GET(ins)) ? WIDE_SIZE(fn->code[pc + 1]) : OP_N(ins);
+                bool declared = false;
+                for (size_t j = 0; j < fn->concurrency.global_count; j++)
+                    if (fn->concurrency.globals[j].offset == OP_BX(ins)) declared = true;
+                if (!declared || size != sizeof(void *)) return "worker reads an undeclared global dependency";
+            } else if (op == OP_SETGLOBAL || op == OP_SETGLOBAL_TAGGED || op == OP_MOVE_GLOBAL || op == OP_ADDRGLOBAL)
+                return "worker accesses mutable program globals";
+            else if (op == OP_CALLNATIVE) return "worker needs reviewed native runtime contracts";
+        }
+    }
+    return NULL;
+}
+
+int vm_prepare_worker(VM *vm, Function *program, Function *worker, VMError *error) {
+    if (!enter_vm(vm, false)) return entry_rejected(error, "VM is busy on an active invocation");
+    vm->entry_depth++;
+    memset(&vm->error, 0, sizeof vm->error);
+    vm->active_error = &vm->error;
+    RuntimeContext *previous = runtime_context_exchange(&vm->runtime);
+    Array *functions = array_new(sizeof(Function *)), *globals = array_new(sizeof(FunctionDependency));
+    const char *reason = vm->program ? "worker preparation requires an unused VM" :
+        !functions || !globals ? "out of memory validating worker contracts" :
+        worker_plan(program, worker, functions, globals);
+    int status = 1;
+    if (reason) vm_error(vm, "%s", reason);
+    else {
+        status = prepare_program(vm, program, true);
+        if (!status) {
+            memset(vm->globals, 0, vm->global_size);
+            for (size_t i = 0; i < array_length(globals); i++) {
+                FunctionDependency d = *(FunctionDependency *)array_get(globals, i);
+                memcpy(vm->globals + d.offset, &d.function, sizeof d.function);
+            }
+            vm->worker = worker;
+        }
+    }
+    array_destroy(functions); array_destroy(globals);
+    runtime_context_exchange(previous);
+    vm->active_error = NULL;
+    if (error) *error = vm->error;
+    vm->entry_depth--;
+    leave_vm(vm);
+    return status;
+}
+
 int vm_prepare(VM *vm, Function *program, VMError *error) {
     if (!enter_vm(vm, false)) return entry_rejected(error, "VM is busy on an active invocation");
     vm->entry_depth++;
     memset(&vm->error, 0, sizeof vm->error);
     vm->active_error = &vm->error;
     RuntimeContext *previous = runtime_context_exchange(&vm->runtime);
-    int status = prepare_program(vm, program);
+    int status;
+    if (vm->worker) { vm_error(vm, "worker VM requires checked worker entry"); status = 1; }
+    else status = prepare_program(vm, program, false);
     runtime_context_exchange(previous);
     vm->active_error = NULL;
     if (error) *error = vm->error;
@@ -1750,7 +1846,9 @@ int vm_run(VM *vm, Function *program) {
     vm->active_error = &vm->error;
     RuntimeContext *previous = runtime_context_exchange(&vm->runtime);
     ob_set_arena(NULL);
-    int status = prepare_program(vm, program);
+    int status;
+    if (vm->worker) { vm_error(vm, "worker VM cannot execute program entry"); status = 1; }
+    else status = prepare_program(vm, program, false);
     if (!status && !stack_ensure(vm, program->frame_size + sizeof(void *))) {
         vm_error(vm, "out of memory reserving VM stack"); status = 1;
     }
@@ -1776,8 +1874,8 @@ int vm_run(VM *vm, Function *program) {
     return status;
 }
 
-int vm_call(VM *vm, Obj *callable, const void *arguments, size_t argument_bytes,
-             void *result, size_t result_capacity, VMError *error) {
+static int call_vm(VM *vm, Obj *callable, const void *arguments, size_t argument_bytes,
+                   void *result, size_t result_capacity, VMError *error, bool worker_entry) {
     if (!enter_vm(vm, true)) return entry_rejected(error, "VM is busy on another thread");
     unsigned previous_depth = vm->entry_depth++;
     VMError failure = {0}, *previous_error = vm->active_error;
@@ -1786,8 +1884,12 @@ int vm_call(VM *vm, Obj *callable, const void *arguments, size_t argument_bytes,
     runtime_context_init(&context);
     RuntimeContext *previous_context = runtime_context_exchange(&context);
     int stop = vm->frame_count, status = 1;
+    if (worker_entry) callable = (Obj *)vm->worker;
     Closure *closure = callable && callable->kind == OBJ_CLOSURE ? (Closure *)callable : NULL;
     Function *fn = closure ? closure->fn : callable && callable->kind == OBJ_FUNC ? (Function *)callable : NULL;
+    if (worker_entry != (vm->worker != NULL)) {
+        vm_error(vm, "worker VM requires checked worker entry"); goto done;
+    }
     if (!vm->program) { vm_error(vm, "VM must be prepared before invoking a callable"); goto done; }
     if (!fn || !fn->code_len) { vm_error(vm, "expected a non-null Function or Closure"); goto done; }
     if (fn == vm->program) { vm_error(vm, "program entry is not a callback; use vm_run"); goto done; }
@@ -1836,3 +1938,12 @@ done:
 }
 
 const VMError *vm_last_error(const VM *vm) { return &vm->error; }
+
+int vm_call(VM *vm, Obj *callable, const void *arguments, size_t argument_bytes,
+             void *result, size_t result_capacity, VMError *error) {
+    return call_vm(vm, callable, arguments, argument_bytes, result, result_capacity, error, false);
+}
+int vm_call_worker(VM *vm, const void *arguments, size_t argument_bytes,
+                   void *result, size_t result_capacity, VMError *error) {
+    return call_vm(vm, NULL, arguments, argument_bytes, result, result_capacity, error, true);
+}

@@ -42,6 +42,7 @@ typedef struct {
     _Atomic uintptr_t owner;
     unsigned entry_depth;
     Function *program;
+    Function *worker; /* non-null: isolated checked entry, no top-level execution */
     bool root_ran;
     BytecodeStorage *storage;
     VMError error;
@@ -57,6 +58,13 @@ bool vm_close(VM *vm);
    alive until vm_close even if the Image/BytecodeProgram wrapper is freed.
    NativeHost resources remain host-owned and must outlive the VM. */
 int vm_prepare(VM *vm, Function *program, VMError *error);
+/* Prepare an unused VM for one capture-free worker with inline arguments and
+   results. Validates artifact-owned contracts and initializes only immutable
+   function dependencies, without running program entry. Managed inputs,
+   captures and native contracts require later ownership/publication support. */
+int vm_prepare_worker(VM *vm, Function *program, Function *worker, VMError *error);
+int vm_call_worker(VM *vm, const void *arguments, size_t argument_bytes,
+                   void *result, size_t result_capacity, VMError *error);
 /* Invoke a borrowed Function or Closure using its concrete Oby parameter-byte
    layout (not a C struct layout). Input size must match exactly; result capacity
    must accommodate result_bytes. Outputs are written only after success.

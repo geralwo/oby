@@ -48,12 +48,12 @@ or malformed contract remains unreviewed. A reviewed call can still carry a
 main-thread restriction or other effects. ABI layout and argument borrowing alone
 do not establish thread safety, retention behavior, or device affinity.
 
-These reviews are compiler metadata only at this stage. They are not written
-into bytecode images or matched against native implementations at runtime.
-Before language worker/callback entry is exposed, the backend and runtime must
-carry and validate the corresponding contracts and initialize any admitted
-immutable program dependencies in the worker VM. A pure behavior summary alone
-does not make the current `vm_call` API a checked cross-thread boundary.
+Native review declarations are compiler metadata only at this stage. They are
+not matched against native implementations at worker entry. Format 24 preserves
+native-call reachability independently of the effect mask, so even a zero-effect
+review cannot admit a native call to the initial worker API. Language workers
+with native calls still need exact implementation/lifetime/affinity contracts
+validated by the runtime. Ordinary `vm_call` remains a general host callback API.
 
 ## Value transfer requirements
 
@@ -161,6 +161,37 @@ contracts and runtime validation, even after a zero-effect host review. Borrowed
 unknown and callable results require additional return proofs. Ordinary owning
 return rules still apply to managed results.
 
-No image version or serialized layout changes in this milestone. The summaries
-belong to the frontend arena and disappear when it is freed; later integration
-must copy reviewed metadata into owned artifact storage.
+## Artifact contracts and isolated worker entry
+
+Image format **24** owns copies of concrete function effects, separate body and
+capture requirements, native-call reachability, parameter offsets/sizes, move
+modes, transfer shapes and inferred loan summaries. Capture records preserve
+their transfer shapes and move modes. Stable, capture-free global function
+dependencies carry slot offsets and artifact function references. Loading
+validates flag masks, concrete parameter layouts and dependency references;
+older images require recompilation. Native reviews, live values and successful
+source ownership handoffs are not serialized as permission to transfer data.
+
+`vm_prepare_worker(vm, program, worker, error)` prepares an unused VM for one
+capture-free function with inline arguments/results. It validates checked
+contracts over the dependency graph, includes function constants conservatively,
+rejects native calls and mutable/undeclared global access, and seeds only
+immutable function dependencies. Recursive function graphs and stable aliases
+work without running top-level code. It does not resolve unrelated native imports.
+Failed admission releases temporary state and leaves VM program/globals unchanged;
+successful preparation retains the artifact independently of frontend/image
+wrappers. Host resources still obey ordinary host lifecycle rules.
+
+`vm_call_worker` invokes that selected worker using the concrete Oby byte layout.
+It shares ordinary VM admission, errors, stack reservation and unwind behavior.
+Worker VMs reject `vm_run`, ordinary `vm_prepare` and ordinary `vm_call`; a normal
+VM cannot enter through `vm_call_worker`. Separate prepared worker VMs can run on
+different host pthreads, and an idle worker VM may migrate with host coordination.
+The immutable artifact and its contract tables may be read concurrently.
+
+This is a restricted host entry API, not language `Thread::spawn`. Managed inputs,
+all published closure environments, owned results and native calls remain
+rejected until runtime ownership handoff, publication and native contract
+validation are connected. Internal worker code may allocate private values under
+ordinary cleanup rules. Contract validation trusts compiler-produced artifacts;
+it does not make arbitrary bytecode memory accesses safe.

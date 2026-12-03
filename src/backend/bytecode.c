@@ -3,6 +3,7 @@
 #include <string.h>
 #include "backend/bytecode.h"
 #include "compiler/static_ownership.h"
+#include "compiler/concurrency.h"
 #include "bytecode/opcode.h"
 #include "core/string.h"
 #include "util.h"
@@ -484,6 +485,29 @@ static void gen_symbol_to(Codegen *cg, Symbol *sym, size_t dest) {
         return;
     }
     if (sym->is_global) {
+        /* Workers initialize only immutable, concrete function dependencies.
+           Every other global load remains unproved at runtime admission. */
+        ASTNode path = {.kind = AST_PATH, .sym = sym};
+        ASTNode *target = concurrency_callable_implementation(cg->sema, &path);
+        if (cg->fn->concurrency.checked && target && !array_length(target->sema.upvalues)) {
+            Function *owner = cg->fn;
+            Function *dependency = gen_function(cg, target, sym->name);
+            size_t count = owner->concurrency.global_count;
+            bool present = false;
+            for (size_t i = 0; i < count; i++)
+                if (owner->concurrency.globals[i].offset == (size_t)sym->slot) present = true;
+            if (!present) {
+                FunctionDependency *globals = realloc(owner->concurrency.globals, (count + 1) * sizeof *globals);
+                if (!globals) {
+                    diag_error(cg->diag, (Token){0}, "out of memory retaining worker dependencies");
+                    cg->sema->had_error = true;
+                } else {
+                    owner->concurrency.globals = globals;
+                    globals[count] = (FunctionDependency){sym->slot, dependency};
+                    owner->concurrency.global_count++;
+                }
+            }
+        }
         emit_bxn(cg, OP_GETGLOBAL, dest, sym->slot, type_size(sym->type));
     } else {
         size_t r = local_get(cg, sym);
@@ -2094,6 +2118,41 @@ static Function *gen_function(Codegen *cg, ASTNode *func, const char *name) {
     array_push(cg->functions, &fn);
     FnCacheEntry entry = { func, fn };
     array_push(cg->fn_cache, &entry);   /* before the body: a self-constructing body finds this entry */
+    FunctionConcurrency *contract = &fn->concurrency;
+    contract->checked = concurrency_callable_implementation(cg->sema, func) != NULL;
+    if (contract->checked) {
+        contract->effects = func->sema.concurrency_effects;
+        contract->body_effects = func->sema.concurrency_body_effects;
+        contract->capture_effects = func->sema.concurrency_capture_effects;
+        contract->calls_native = func->sema.concurrency_calls_native;
+        contract->result_transfer = concurrency_transfer_requirements(func->type->ret);
+        size_t count = func->type->param_count;
+        contract->parameters = count ? calloc(count, sizeof *contract->parameters) : NULL;
+        size_t captures = array_length(func->sema.upvalues);
+        contract->captures = captures ? calloc(captures, sizeof *contract->captures) : NULL;
+        if ((count && !contract->parameters) || (captures && !contract->captures)) {
+            diag_error(cg->diag, func->token, "out of memory retaining concurrency contracts");
+            cg->sema->had_error = true;
+            contract->checked = false;
+            return fn;
+        } else {
+            size_t offset = 0;
+            for (size_t i = 0; i < count; i++) {
+                size_t size = type_size(func->type->params[i]);
+                contract->parameters[i] = (FunctionParameter){(uint32_t)offset, (uint32_t)size,
+                    concurrency_transfer_requirements(func->type->params[i]),
+                    concurrency_parameter_effects(cg->sema, func, i), type_param_moves(func->type, i)};
+                offset += size;
+            }
+            for (size_t i = 0; i < captures; i++) {
+                Symbol *symbol = *(Symbol **)array_get(func->sema.upvalues, i);
+                contract->captures[i].transfer = concurrency_transfer_requirements(symbol->type);
+                for (size_t j = 0; j < array_length(func->as.func.move_captures); j++)
+                    if ((*(ASTNode **)array_get(func->as.func.move_captures, j))->sym == symbol)
+                        contract->captures[i].moves = true;
+            }
+        }
+    }
 
     /* Captured state: give each upvalue a fixed byte range so the body (and the
        creation site) can agree on where it lives. */
@@ -2102,6 +2161,11 @@ static Function *gen_function(Codegen *cg, ASTNode *func, const char *name) {
     if (nup) {
         fn->up_off = (size_t *)malloc(sizeof(size_t) * nup);
         fn->up_size = (size_t *)malloc(sizeof(size_t) * nup);
+        if (!fn->up_off || !fn->up_size) {
+            diag_error(cg->diag, func->token, "out of memory retaining capture layout");
+            cg->sema->had_error = true;
+            return fn;
+        }
         if (fn->up_off && fn->up_size) {
             size_t o = 0;
             for (size_t i = 0; i < nup; i++) {

@@ -537,11 +537,11 @@ function _build_c_test()
         fi
         link_flags+=("$fixture_dir/adapter.o" "$fixture_dir/libfixture.a")
     fi
-	if [ "$name" = "static_allocation_failure_test" ] || [ "$name" = "image_allocation_failure_test" ] || [ "$name" = "concurrency_handoff_allocation_failure_test" ]; then
+	if [ "$name" = "static_allocation_failure_test" ] || [ "$name" = "image_allocation_failure_test" ] || [ "$name" = "concurrency_handoff_allocation_failure_test" ] || [ "$name" = "worker_allocation_failure_test" ]; then
 		link_flags+=("-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc")
 	fi
     local -a test_objects=("${LIB_OBJS[@]}")
-    if [ "$name" = "frontend_independence_test" ] || [ "$name" = "vm_independence_test" ] || [ "$name" = "image_allocation_failure_test" ]; then
+    if [ "$name" = "frontend_independence_test" ] || [ "$name" = "vm_independence_test" ] || [ "$name" = "image_allocation_failure_test" ] || [ "$name" = "worker_allocation_failure_test" ]; then
         local manifest=.frontend-sources
         if [ "$name" != "frontend_independence_test" ]; then manifest=.vm-sources; fi
         test_objects=()
