@@ -1471,6 +1471,11 @@ static Type *resolve_decl_prefix(Sema *s, Array *parts, size_t count, Token at) 
 /* `NAME = struct BASE[N] { alias = NAME[K] }` defines a packed type: `N`
    elements of `BASE`, byte-tight. The body is optional; each entry maps a
    member name to an element index. */
+static void collect_enum_members(Sema *s, ASTNode *stmt, Scope *scope);
+static void resolve_enum_layout(Sema *s, Type *type) {
+    if (type && !type->referent && type->kind == TYPE_ENUM && type->base == s->types.unknown && type->definition)
+        collect_enum_members(s, type->definition, type->members->parent ? type->members->parent : s->global);
+}
 static void collect_packed_def(Sema *s, ASTNode *stmt) {
     ASTNode *target = stmt->as.packed_def.target;
     if (!target || target->kind != AST_PATH) return;
@@ -1506,6 +1511,7 @@ static void collect_packed_def(Sema *s, ASTNode *stmt) {
         for (size_t i = 0; i < count; i++) {
             ASTNode *field = *(ASTNode **)array_get(fields, i);
             Type *ft = resolve_type_node(s, field->as.param.type, s->global);
+            resolve_enum_layout(s, ft);
             if (!ft || (!ft->referent &&
                 ft->kind != TYPE_PACKED && ft->kind != TYPE_ENUM && ft->kind != TYPE_CFUNC) || ft == t) {
                 sema_error(s, field->token, "struct fields require an inline value type");
@@ -1547,17 +1553,10 @@ static void collect_packed_def(Sema *s, ASTNode *stmt) {
     }
 
     ASTNode *elem_node = stmt->as.packed_def.element;
-    Symbol *esym = NULL;
-    if (elem_node && elem_node->kind == AST_PATH) {
-        esym = resolve_path_symbol(elem_node->as.path.parts,
-                                   array_length(elem_node->as.path.parts), s->global);
-    }
-    if (!esym || esym->kind != SYM_TYPE) {
-        sema_error(s, stmt->token, "struct type '%s' needs a type as its element", name);
-        return;
-    }
-    Type *elem = esym->type;
-    if (elem->kind != TYPE_PACKED && elem->kind != TYPE_ENUM) {
+    Type *elem = resolve_type_node(s, elem_node, s->global);
+    resolve_enum_layout(s, elem);
+    if (!elem || elem->kind == TYPE_UNKNOWN) return;
+    if (!type_is_storage_reference(elem) && elem->kind != TYPE_PACKED && elem->kind != TYPE_ENUM && elem->kind != TYPE_CFUNC) {
         sema_error(s, stmt->token, "struct element type must be an inline value, got '%s'", elem->name);
         return;
     }
@@ -1801,7 +1800,7 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
                 ASTNode *decl = *(ASTNode **)array_get(unit.as.program.stmts, j);
                 if (!decl || !decl->type) continue;
                 Symbol *symbol = decl->type->decl_sym;
-                if (symbol && (decl->kind == AST_PACKED_DEF || (decl->kind == AST_TYPE_ALIAS && decl->as.type_alias.incomplete))) {
+                if (symbol && (decl->kind == AST_PACKED_DEF || decl->kind == AST_ENUM_DEF || (decl->kind == AST_TYPE_ALIAS && decl->as.type_alias.incomplete))) {
                     size_t length = strlen(name) + strlen(symbol->name) + 3;
                     char *qualified = arena_alloc(s->arena, length);
                     snprintf(qualified, length, "%s::%s", name, symbol->name);
@@ -1921,7 +1920,9 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
                 sema_error(s, target->token, "cannot redefine '%s'", name);
                 continue;
             }
-            sym_tok(scope_define(s->arena, scope, name, t, SYM_TYPE, n > 1), target->token);
+            Symbol *enum_symbol = scope_define(s->arena, scope, name, t, SYM_TYPE, n > 1);
+            sym_tok(enum_symbol, target->token);
+            t->decl_sym = enum_symbol; t->definition = stmt; t->members->parent = scope;
         }
     }
 
@@ -2315,7 +2316,7 @@ static ASTNode *table_field_value(ASTNode *field) {
 
 static void collect_enum_members(Sema *s, ASTNode *stmt, Scope *scope) {
     Type *et = stmt->type;
-    if (!et || et->kind != TYPE_ENUM) return;
+    if (!et || et->kind != TYPE_ENUM || et->base != s->types.unknown) return;
     Symbol *int_sym = scope_lookup(s->global, "int");
     Type *int_type = (int_sym && int_sym->kind == SYM_TYPE) ? int_sym->type : s->types.unknown;
 
@@ -2561,6 +2562,11 @@ static bool source_c_type(Sema *s, Type *type, bool result, unsigned depth) {
     if (!type || depth > 48) return false;
     if (type_is_storage_reference(type)) return incomplete_value(type->referent) || source_c_type(s, type->referent, true, depth + 1);
     if (type->referent) return false;
+    if (type->kind == TYPE_ENUM) {
+        resolve_enum_layout(s, type);
+        Type *base = type->base;
+        return base && base->kind == TYPE_PACKED && !base->count && !base->is_bool && !base->is_float && source_c_type(s, base, false, depth + 1);
+    }
     if (type->kind == TYPE_CVALIST) return !result;
     if (type->kind == TYPE_CFUNC) return source_c_signature(s, type->base, depth + 1);
     if (type->kind == TYPE_VOID) return result;

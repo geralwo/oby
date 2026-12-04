@@ -135,6 +135,12 @@ static ForeignType *describe(NativeForeign *p, const char *name, unsigned depth)
         }
         return type;
     }
+    if (member(layout, "enum")) {
+        ForeignType *underlying = describe(p, text(member(layout, "enum")), depth + 1);
+        if (!underlying || underlying->incomplete || (underlying->abi.kind != NATIVE_ABI_SIGNED && underlying->abi.kind != NATIVE_ABI_UNSIGNED)) return NULL;
+        *type = *underlying;
+        return type;
+    }
     if (member(layout, "incomplete")) {
         if (member(layout, "incomplete")->type != json_type_true) return NULL;
         type->c = &ffi_type_void; type->incomplete = true;

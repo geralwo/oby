@@ -96,7 +96,6 @@ print("inline arrays ok\\n")
     run('-check', entry)
     assert run(entry) == b'inline arrays ok\n'
     for bad_declaration, reason in [
-        ('typedef struct { void *items[2]; } Bad; Bad bad(Bad value);', 'arrays of pointers'),
         ('typedef struct { int count; float items[]; } Bad; Bad bad(Bad value);', 'unsupported C type'),
         ('typedef struct { float items[16385]; } Bad; Bad bad(Bad value);', 'storage budget'),
     ]:

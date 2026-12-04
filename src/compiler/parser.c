@@ -2306,8 +2306,8 @@ static ASTNode *parse_extern_def(Parser *p) {
             ASTNode *decl = signature ? parse_extern_signature(p, p->current) : parse_stmt(p);
             if (!decl) break;
             if (decl->kind == AST_EXTERN_DEF) decl->as.extern_def.library = block->as.extern_block.library;
-            else if (decl->kind != AST_PACKED_DEF && decl->kind != AST_TYPE_ALIAS) {
-                parser_report(p, decl->token, "extern blocks contain struct/type declarations and C function signatures");
+            else if (decl->kind != AST_PACKED_DEF && decl->kind != AST_TYPE_ALIAS && decl->kind != AST_ENUM_DEF) {
+                parser_report(p, decl->token, "extern blocks contain struct/type/enum declarations and C function signatures");
                 break;
             }
             array_push(block->as.extern_block.declarations, &decl);

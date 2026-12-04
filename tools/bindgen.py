@@ -49,8 +49,8 @@ def generate(args):
     for c in tu.cursor.get_children():
         if c.kind == ci.CursorKind.TYPEDEF_DECL:
             t=c.underlying_typedef_type.get_canonical()
-            if t.kind == ci.TypeKind.RECORD: records.setdefault(t.get_declaration().get_usr(),c.spelling)
-    layouts={}; declarations=[]; visiting=set(); arrays={}; incomplete={}
+            if t.kind in {ci.TypeKind.RECORD,ci.TypeKind.ENUM}: records.setdefault(t.get_declaration().get_usr(),c.spelling)
+    layouts={}; declarations=[]; visiting=set(); arrays={}; incomplete={}; enums={}
     reserved={'ref','struct','move','use','extern','return','if','else','for','while','switch','case','self','break','continue','null','true','false','void','bool','CVaList','cfunc','int','int8','uint16','uint','int64','uint64','byte','float','double','String'}
     def ident(name):
         if name == 'Callback' and not args.namespace:
@@ -75,12 +75,19 @@ def generate(args):
         if k in {ci.TypeKind.UINT,ci.TypeKind.ULONG,ci.TypeKind.ULONGLONG} and size in (4,8): return 'uint' if size == 4 else 'uint64'
         if k == ci.TypeKind.FLOAT and size == 4: return 'float'
         if k == ci.TypeKind.DOUBLE and size == 8: return 'double'
+        if k == ci.TypeKind.ENUM:
+            if args.legacy_manifest: raise Unsupported('C enums require source C declarations')
+            decl=t.get_declaration();key=decl.get_usr();name=ident(records.get(key,decl.spelling))
+            if key not in enums:
+                underlying=type_name(decl.enum_type)
+                values=[f'    {ident(item.spelling)} = {underlying}({item.enum_value})' for item in decl.get_children() if item.kind == ci.CursorKind.ENUM_CONSTANT_DECL]
+                if not values: raise Unsupported('enum has no available members')
+                enums[key]=name;declarations.append(name+' := enum {\n'+',\n'.join(values)+'\n}')
+            return name
         if k == ci.TypeKind.CONSTANTARRAY:
             count=t.element_count; element=t.element_type.get_canonical()
             if count <= 0 or count > 16384 or size <= 0:
                 raise Unsupported('inline array length exceeds the supported storage budget')
-            if element.kind == ci.TypeKind.POINTER:
-                raise Unsupported('inline arrays of pointers require reference-array storage support')
             # Plain char arrays are byte storage (names, text, file buffers),
             # independent of the target's signed interpretation of scalar char.
             name='byte' if element.kind in {ci.TypeKind.CHAR_S,ci.TypeKind.CHAR_U} and element.get_size()==1 else type_name(element)
@@ -154,7 +161,13 @@ def generate(args):
         raise Unsupported(f'unsupported C type {t.spelling!r}; use an explicit adapter')
     cc=ci.conf.lib.clang_getFunctionTypeCallingConv
     cc.argtypes=[ci.Type]; cc.restype=ctypes.c_uint
-    all_functions=[c for c in own if c.kind == ci.CursorKind.FUNCTION_DECL]
+    # Explicit selections may name declarations from this header's includes,
+    # such as libclang's CXString functions. Default generation stays main-file only.
+    candidates=list(tu.cursor.get_children()) if args.function else own
+    all_functions=[]; seen_functions=set()
+    for cursor in candidates:
+        if cursor.kind == ci.CursorKind.FUNCTION_DECL and cursor.spelling not in seen_functions:
+            all_functions.append(cursor);seen_functions.add(cursor.spelling)
     available={c.spelling for c in all_functions}
     if (set(args.function)|set(args.exclude))-available: raise Unsupported('function selection names are missing from the header')
     functions=[c for c in all_functions if c.spelling.startswith(args.prefix) and
@@ -195,9 +208,9 @@ def generate(args):
                     if alias in layouts or alias in names: raise Unsupported(f'typedef {alias!r} collides with an emitted declaration')
                     declarations.append(f'type {alias} = {pointer}')
                 continue
-            if canonical.kind != ci.TypeKind.RECORD: continue
+            if canonical.kind not in {ci.TypeKind.RECORD,ci.TypeKind.ENUM}: continue
             primary=records.get(canonical.get_declaration().get_usr())
-            if (primary not in layouts and primary not in incomplete.values()) or declaration.spelling == primary: continue
+            if (primary not in layouts and primary not in incomplete.values() and primary not in enums.values()) or declaration.spelling == primary: continue
             alias=ident(declaration.spelling)
             if alias in layouts or alias in names:
                 raise Unsupported(f'typedef {alias!r} collides with an emitted declaration')

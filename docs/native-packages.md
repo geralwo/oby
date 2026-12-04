@@ -59,12 +59,13 @@ objects and ordinary Oby functions are not C values. Typed `cfunc<Fn>` values
 represent C function pointers; owning `Callback<Fn>` bridges are described in
 [C callbacks](c-callbacks.md). Callback va_list parameters use the scoped
 [CVaList](c-va-list.md) borrow and CVarArgs::format for owned text. C bool parameters, results and fields
-use the native [bool](bool.md) type with canonical 0/1 storage. Enums, unsupported integer widths,
-C variadics, unions, bitfields and packed/explicit alignment remain outside
-this initial subset. Fixed C array fields use existing inline packed storage,
+use the native [bool](bool.md) type with canonical 0/1 storage. C enums preserve
+the target integral representation and explicit member values. Direct
+[C variadics](c-varargs.md) use C default promotions. Unsupported integer widths,
+unions, bitfields and packed/explicit alignment remain outside this subset. Fixed C array fields use existing inline packed storage,
 including nested arrays, arrays of inline structs and plain char byte storage;
-see [inline C arrays](c-inline-arrays.md). Pointer-element and flexible/variable
-arrays remain explicitly unsupported. Multiple public typedef names for a reachable
+see [inline C arrays](c-inline-arrays.md). Inline arrays of C data/function pointers use the same packed storage and
+compile-time indexing. Flexible/variable arrays remain explicitly unsupported. Multiple public typedef names for a reachable
 struct are emitted as ordinary Oby type aliases sharing one layout and ABI identity.
 
 ## Explicit Strings, buffers and resources
@@ -165,8 +166,8 @@ python3 tools/bindgen.py --legacy-manifest \
 
 Use `--prefix`, repeated `--function` or repeated `--exclude` to select exports.
 `--native-prefix` changes native export names to avoid collisions; public aliases
-can be configured in hints. Only function declarations in the input header are
-selected; includes supply referenced types. `--target` sets the Clang target and
+can be configured in hints. By default functions come from the input header;
+explicit `--function` selections may also name its included declarations. `--target` sets the Clang target and
 manifest target. Repeat `--clang-arg` for defines and include paths, for example
 `--clang-arg=-DMY_FEATURE=1` and `--clang-arg=-I/path/to/includes`.
 

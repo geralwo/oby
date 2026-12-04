@@ -33,6 +33,32 @@ cases and the sanitized CLI handle fixture. LSP navigation/hover checks and
 Next: pointer-array and C-enum representation gaps, then the Oby AST walker.
 This checkpoint does not yet provide an Oby libclang walker or binding generator.
 
+## Progress: C pointer arrays and enum ABI
+
+Inline C pointer arrays now use existing `struct ref<T>[N]` packed storage;
+function-pointer elements preserve their cfunc signature. Existing packed
+indexing remains compile-time only. Source C enum arguments, results and fields
+use the target integral base, including unsigned32 high values and uint64 max.
+The bootstrap generator emits every member explicitly, preserving aliases and
+flag values without adding new enum syntax. Enum layout dependencies resolve
+before struct/C-signature layout consumes them. Image format41 records enum
+native descriptors; malformed non-integral enum descriptors are rejected.
+
+Verification: **401 tests pass**, both archives build, focused ASan/UBSan/leak
+checks and the sanitized pointer/enum fixture pass. Fixtures cover enum callbacks,
+pointer array struct callbacks, native writes, constant-index reads, rejection of
+dynamic/out-of-range indexes, argv pointer storage and relocated artifacts. The
+actual pinned libclang minimum binding generates and checks; an Oby smoke probe
+passes all four public structs through real APIs and a C visitor callback.
+A clean checkout containing only this checkpoint builds and passes the focused
+semantic/metadata and C-oracle runtime/artifact fixtures, independently of the
+user's uncommitted enum member-access changes.
+
+The explicit bootstrap `--function` selection may now name included declarations
+(e.g. CXString helpers); default discovery remains main-file only. A later
+naming pass must diagnose/adapt C tag/typedef namespace collisions such as
+`typedef struct H *H;` rather than emit duplicate Oby names.
+
 ## 1. Intended result and boundaries
 
 Deliver these milestones in order:

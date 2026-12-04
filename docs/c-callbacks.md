@@ -75,5 +75,5 @@ String copies and initially return empty strings; polling is synchronized with
 foreign-thread calls. Successful later calls do not clear a recorded failure.
 
 The hardware-independent raylib fixture in `tests/c_callback_ffi_test.py` registers,
-invokes and removes a real SaveFileText callback. Logging uses the scoped [CVaList](c-va-list.md) borrow. Direct C variadic calls
-remain separate work; va_list storage is not generated as an ordinary record pointer.
+invokes and removes a real SaveFileText callback. Logging uses the scoped [CVaList](c-va-list.md) borrow. Direct [C variadic calls](c-varargs.md) use promoted per-call signatures;
+va_list storage is not generated as an ordinary record pointer.

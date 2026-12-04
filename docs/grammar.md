@@ -156,7 +156,7 @@ blank lines.
                       [ '->' typeRef ]
 
     externBlock   ::= [ name ':=' ] 'extern' '"C"' STRING
-                      '{' { ( cDeclaration | structDef | alias ) terminator } '}'
+                      '{' { ( cDeclaration | structDef | enumDef | alias ) terminator } '}'
     cDeclaration  ::= name '(' [ param { ',' param } [ ',' '...' ] ] ')' [ '->' typeRef ]
 
     staticMember  ::= '::' memberName ':=' expr
