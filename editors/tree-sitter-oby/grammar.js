@@ -228,11 +228,12 @@ module.exports = grammar({
 
     /* Type-first declarations: a table body defines a nominal type; a type
        reference declares an alias. Both keep the same editor tree shape. */
-    type_alias: $ => seq(
-      'type', field('name', $.identifier), optional($.type_parameters),
-      optional($.inheritance_clause),
-      '=', cont($), field('value', $._expression),
-    ),
+    type_alias: $ => prec.right(choice(
+      seq('type', field('name', $.identifier)),
+      seq('type', field('name', $.identifier), optional($.type_parameters),
+          optional($.inheritance_clause),
+          '=', cont($), field('value', $._expression)),
+    )),
 
     assignment: $ => prec.right(seq(
       field('target', $._expression),

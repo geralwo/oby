@@ -12,7 +12,11 @@ static NativeAbiType *describe(Arena *arena, const Type *type, unsigned depth) {
     out->size = type_size(type); out->alignment = type_align(type);
     if (type_is_storage_reference(type)) {
         out->kind = NATIVE_ABI_REFERENCE;
-        out->element = describe(arena, type->referent, depth + 1);
+        if (type->referent->kind == TYPE_INCOMPLETE && !type->referent->referent) {
+            NativeAbiType *storage = arena_alloc(arena, sizeof *storage);
+            if (!storage) return NULL;
+            *storage = (NativeAbiType){NATIVE_ABI_VOID, 0, 1, NULL, 0, NULL}; out->element = storage;
+        } else out->element = describe(arena, type->referent, depth + 1);
     } else if (type->referent) return describe(arena, type->referent, depth + 1);
     else switch (type->kind) {
     case TYPE_VOID: out->kind = NATIVE_ABI_VOID; break;

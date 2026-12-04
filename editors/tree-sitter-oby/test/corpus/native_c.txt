@@ -118,3 +118,21 @@ log(3, "loaded %i", 42)
     (number)
     (string)
     (number)))
+
+==================
+Incomplete type declaration
+==================
+type Handle
+type Alias = ref<Handle>
+
+---
+
+(source_file
+  (type_alias
+    (identifier))
+  (type_alias
+    (identifier)
+    (generic_expression
+      (identifier)
+      (type_arguments
+        (identifier)))))

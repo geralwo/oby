@@ -265,7 +265,7 @@ typedef struct ASTNode {
            a function type (`plans/done/function_type_aliases.md`); the keyword
            form `type name = <type>` (`plans/general_type_aliases.md`) names
            any type, so the right side is a type reference either way. */
-        struct { const char *name; struct ASTNode *type; Array *type_params; } type_alias;
+        struct { const char *name; struct ASTNode *type; Array *type_params; bool incomplete; } type_alias;
         /* One table member: `[target.]member = value` — member and value are
            required; `target` is NULL only for the enclosing type's static form
            (`::member = value`), which `is_static` marks. */

@@ -649,8 +649,10 @@ static void emit_stmt(Text *t, const ASTNode *node, int depth) {
                 }
                 t_char(t, '>');
             }
-            t_put(t, " = ");
-            emit_type(t, node->as.type_alias.type);
+            if (!node->as.type_alias.incomplete) {
+                t_put(t, " = ");
+                emit_type(t, node->as.type_alias.type);
+            }
             break;
 
         default:
@@ -773,6 +775,7 @@ static void dump_node(Text *t, const ASTNode *node) {
         case AST_TYPE_ALIAS:
             t_put(t, "(type-alias ");
             dump_str(t, node->as.type_alias.name);
+            if (node->as.type_alias.incomplete) t_put(t, " incomplete");
             t_put(t, " params=");
             dump_names(t, node->as.type_alias.type_params);
             if (node->has_type_pack) t_put(t, "...");

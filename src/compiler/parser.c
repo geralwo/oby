@@ -1554,6 +1554,12 @@ static ASTNode *parse_stmt_inner(Parser *p) {
                 advance(p);
                 super_type = parse_type_ref(p);
             }
+            if (!params && !super_type && (check(p, TOKEN_NEWLINE) || check(p, TOKEN_SEMICOLON) || check(p, TOKEN_EOF) || check(p, TOKEN_RIGHT_BRACE))) {
+                ASTNode *decl = ast_node_new(p->arena, AST_TYPE_ALIAS, name);
+                decl->as.type_alias.name = arena_strndup(p->arena, name.start, name.length);
+                decl->as.type_alias.incomplete = true;
+                return decl;
+            }
             if (!match(p, TOKEN_EQUAL)) {
                 parser_report(p, p->current,
                               "expected '=' after the type name, found %s",

@@ -50,7 +50,7 @@ def generate(args):
         if c.kind == ci.CursorKind.TYPEDEF_DECL:
             t=c.underlying_typedef_type.get_canonical()
             if t.kind == ci.TypeKind.RECORD: records.setdefault(t.get_declaration().get_usr(),c.spelling)
-    layouts={}; declarations=[]; visiting=set(); arrays={}
+    layouts={}; declarations=[]; visiting=set(); arrays={}; incomplete={}
     reserved={'ref','struct','move','use','extern','return','if','else','for','while','switch','case','self','break','continue','null','true','false','void','bool','CVaList','cfunc','int','int8','uint16','uint','int64','uint64','byte','float','double','String'}
     def ident(name):
         if name == 'Callback' and not args.namespace:
@@ -112,8 +112,15 @@ def generate(args):
                 return 'cfunc<('+', '.join(type_name(a) for a in arguments)+') -> '+type_name(inner.get_result())+'>'
             if inner.kind in {ci.TypeKind.CHAR_S,ci.TypeKind.CHAR_U}: return 'ref<byte>'
             if inner.kind == ci.TypeKind.RECORD:
-                # Opaque C handles remain opaque. Do not invent their storage.
-                if inner.get_size() < 0 or inner.get_declaration().get_usr() in visiting: return 'ref<void>'
+                declaration=inner.get_declaration(); key=declaration.get_usr()
+                if inner.get_size() < 0:
+                    if args.legacy_manifest: return 'ref<void>'
+                    if key not in incomplete:
+                        name=ident(records.get(key,declaration.spelling))
+                        if name in layouts or name in incomplete.values(): raise Unsupported('incomplete type name collision')
+                        incomplete[key]=name; declarations.append('type '+name)
+                    return 'ref<'+incomplete[key]+'>'
+                if key in visiting: return 'ref<void>'
             return 'ref<'+type_name(inner)+'>'
         if k == ci.TypeKind.RECORD:
             decl=t.get_declaration(); key=decl.get_usr()
@@ -178,7 +185,7 @@ def generate(args):
         for declaration in own:
             if declaration.kind != ci.CursorKind.TYPEDEF_DECL: continue
             canonical=declaration.underlying_typedef_type.get_canonical()
-            if canonical.kind == ci.TypeKind.POINTER and canonical.get_pointee().kind == ci.TypeKind.FUNCTIONPROTO:
+            if canonical.kind == ci.TypeKind.POINTER:
                 # Emit public callback typedef names only when the selected
                 # declarations actually use that signature.
                 try: pointer=type_name(canonical)
@@ -190,7 +197,7 @@ def generate(args):
                 continue
             if canonical.kind != ci.TypeKind.RECORD: continue
             primary=records.get(canonical.get_declaration().get_usr())
-            if primary not in layouts or declaration.spelling == primary: continue
+            if (primary not in layouts and primary not in incomplete.values()) or declaration.spelling == primary: continue
             alias=ident(declaration.spelling)
             if alias in layouts or alias in names:
                 raise Unsupported(f'typedef {alias!r} collides with an emitted declaration')

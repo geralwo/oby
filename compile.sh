@@ -668,6 +668,7 @@ function _run_tests()
     if python3 tests/native_project_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
     if python3 tests/native_ffi_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
     if python3 tests/native_source_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
+    if python3 tests/incomplete_type_ffi_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
     if python3 tests/c_varargs_ffi_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
     if python3 tests/c_va_list_ffi_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
     if python3 tests/c_callback_ffi_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi

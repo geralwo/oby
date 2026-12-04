@@ -653,6 +653,12 @@ static void bind_type_parameters(Sema *s, Scope *scope, Array *names, Array *arg
     }
 }
 
+static bool incomplete_value(const Type *type) {
+    return type && !type->referent && type->kind == TYPE_INCOMPLETE;
+}
+static void require_value_layout(Sema *s, Type *type, Token at) {
+    if (incomplete_value(type)) sema_error(s, at, "incomplete type '%s' has no value layout; use ref<%s>", type->name, type->name);
+}
 static bool source_c_type(Sema *s, Type *type, bool result, unsigned depth);
 static bool source_c_signature(Sema *s, Type *signature, unsigned depth) {
     if (!signature || signature->referent || signature->kind != TYPE_FUNC || signature->c_variadic || depth > 48 ||
@@ -702,6 +708,7 @@ static Type *resolve_type_node(Sema *s, ASTNode *node, Scope *scope) {
     }
     if (node->kind == AST_ARRAY_TYPE) {
         Type *elem = resolve_type_node(s, node->as.array_type.element, scope);
+        require_value_layout(s, elem, node->token);
         size_t len = node->as.array_type.has_length ? node->as.array_type.length : 0;
         node->type = type_array(&s->types, elem, len);
         return node->type;
@@ -721,11 +728,13 @@ static Type *resolve_type_node(Sema *s, ASTNode *node, Scope *scope) {
                 }
             } else {
                 Type *type = resolve_type_node(s, param, scope);
+                require_value_layout(s, type, param->token);
                 array_push(params, &type);
                 array_push(moves, &move);
             }
         }
         Type *ret = resolve_type_node(s, node->as.func_type.ret, scope);
+        require_value_layout(s, ret, node->token);
         return node->type = type_func_modes(&s->types, params->buffer, moves->buffer, array_length(params), ret);
     }
     if (node->kind == AST_PACK_EXPANSION)
@@ -1218,6 +1227,7 @@ static Type *func_type_from_params(Sema *s, Array *params, ASTNode *ret_node, Sc
         }
         if (!p->as.param.name && report)
             sema_error(s, p->token, "a parameter needs a type and a name; write 'Type name'");
+        require_value_layout(s, pt, p->token);
         p->type = pt;
         ptypes[i] = pt;
         moves[i] = p->as.param.moves && type_owns_value(pt);
@@ -1236,6 +1246,7 @@ static Type *func_type_from_params(Sema *s, Array *params, ASTNode *ret_node, Sc
         }
     }
     Type *ret = ret_node ? resolve_type_node(s, ret_node, scope) : s->types.void_type;
+    require_value_layout(s, ret, ret_node ? ret_node->token : (Token){0});
 
     return type_func_modes(&s->types, ptypes, moves, n, ret);
 }
@@ -1790,7 +1801,7 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
                 ASTNode *decl = *(ASTNode **)array_get(unit.as.program.stmts, j);
                 if (!decl || !decl->type) continue;
                 Symbol *symbol = decl->type->decl_sym;
-                if (symbol && decl->kind == AST_PACKED_DEF) {
+                if (symbol && (decl->kind == AST_PACKED_DEF || (decl->kind == AST_TYPE_ALIAS && decl->as.type_alias.incomplete))) {
                     size_t length = strlen(name) + strlen(symbol->name) + 3;
                     char *qualified = arena_alloc(s->arena, length);
                     snprintf(qualified, length, "%s::%s", name, symbol->name);
@@ -1803,6 +1814,15 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
                 }
             }
             s->global = saved;
+        } else if (stmt->kind == AST_TYPE_ALIAS && stmt->as.type_alias.incomplete) {
+            const char *name = stmt->as.type_alias.name;
+            if (type_name_is_reserved(s, name, stmt->token)) continue;
+            if (scope_lookup_local(s->global, name)) { sema_error(s, stmt->token, "cannot redefine '%s'", name); continue; }
+            Type *type = type_new(&s->types, TYPE_INCOMPLETE, name);
+            stmt->type = type;
+            Symbol *symbol = scope_define(s->arena, s->global, name, type, SYM_TYPE, false);
+            symbol->decl = stmt; symbol->decl_file = s->diag->file;
+            sym_tok(symbol, stmt->token); type->decl_sym = symbol; stmt->sym = symbol;
         } else if (stmt->kind == AST_PACKED_DEF) {
             collect_packed_def(s, stmt);
         } else if (stmt->kind == AST_TYPE_DEF) {
@@ -1932,7 +1952,7 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
        template instead, instantiated per use (`instantiate_alias`). */
     for (size_t i = 0; i < array_length(stmts); i++) {
         ASTNode *stmt = *(ASTNode **)array_get(stmts, i);
-        if (!stmt || stmt->kind != AST_TYPE_ALIAS) continue;
+        if (!stmt || stmt->kind != AST_TYPE_ALIAS || stmt->as.type_alias.incomplete) continue;
         const char *name = stmt->as.type_alias.name;
         if (!name) continue;
         if (type_name_is_reserved(s, name, stmt->token)) continue;
@@ -1973,7 +1993,7 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
        instead of at the first use. */
     for (size_t i = 0; i < array_length(stmts); i++) {
         ASTNode *stmt = *(ASTNode **)array_get(stmts, i);
-        if (!stmt || stmt->kind != AST_TYPE_ALIAS) continue;
+        if (!stmt || stmt->kind != AST_TYPE_ALIAS || stmt->as.type_alias.incomplete) continue;
         Array *params = stmt->as.type_alias.type_params;
         if (!params || array_length(params) == 0) continue;
         Scope *pnames = scope_new(s->arena, s->global);
@@ -2189,6 +2209,8 @@ static void collect_member_assign_inner(Sema *s, ASTNode *node, Type *owner, Sco
        check phase resolves it once the type is final. (Defining it here would
        pollute the shared unknown type.) */
     if (!owner || owner->kind == TYPE_UNKNOWN) return;
+    if (incomplete_value(owner)) { require_value_layout(s, owner, node->token); return; }
+    require_value_layout(s, mt, node->token);
 
     /* A plain value member is reused on re-assignment, so `obj.m = v` twice
        addresses one field. Function members overload, so each is its own
@@ -2437,6 +2459,7 @@ static void collect_table_members(Sema *s, ASTNode *table, Type *owner, Scope *s
             const char *name = field->as.bind.name;
             if (!name || !owner || !owner->members) continue;
             Type *declared = resolve_type_node(s, field->as.bind.type, scope);
+            require_value_layout(s, declared, field->token);
             field->type = declared;
             add_receiver_if_method(s, field->as.bind.value, owner, declared);
             Symbol *sym = define_member(s, owner->members, name, declared, SYM_MEMBER, false, field->token);
@@ -2536,7 +2559,7 @@ static void collect_table_members(Sema *s, ASTNode *table, Type *owner, Scope *s
 /* C declarations describe the actual ABI: no implicit object/String conversions. */
 static bool source_c_type(Sema *s, Type *type, bool result, unsigned depth) {
     if (!type || depth > 48) return false;
-    if (type_is_storage_reference(type)) return source_c_type(s, type->referent, true, depth + 1);
+    if (type_is_storage_reference(type)) return incomplete_value(type->referent) || source_c_type(s, type->referent, true, depth + 1);
     if (type->referent) return false;
     if (type->kind == TYPE_CVALIST) return !result;
     if (type->kind == TYPE_CFUNC) return source_c_signature(s, type->base, depth + 1);
@@ -2634,6 +2657,7 @@ static void collect_defs(Sema *s, ASTNode *program) {
         if (!name || !stmt->as.bind.type) continue;   /* inferred: done while checking */
         if (scope_lookup(s->global, name)) continue;  /* already declared, or a type */
         Type *declared = resolve_type_node(s, stmt->as.bind.type, s->global);
+        require_value_layout(s, declared, stmt->token);
         Symbol *sym = define_global(s, name, declared, SYM_VALUE, stmt->token);
         if (sym) sym->decl = stmt;
         stmt->sym = sym;
@@ -2979,6 +3003,7 @@ static bool reference_addressable(ASTNode *node) {
 }
 
 static void reference_wrap(Sema *s, ASTNode *node, bool address, Type *type) {
+    if (!address && incomplete_value(type)) { require_value_layout(s, type, node->token); return; }
     ASTNode *operand = arena_alloc(s->arena, sizeof *operand);
     *operand = *node;
     Token token = node->token;
@@ -2999,6 +3024,7 @@ static void reference_wrap(Sema *s, ASTNode *node, bool address, Type *type) {
 
 static Type *reference_read(Sema *s, ASTNode *node, Type *type) {
     if (type_is_storage_reference(type) && type->referent->kind != TYPE_VOID &&
+        !incomplete_value(type->referent) &&
         !type->referent->referent) {
         reference_wrap(s, node, false, type->referent);
         return type->referent;
@@ -4108,6 +4134,7 @@ static Type *check_expr_as(Sema *s, ASTNode *node, Scope *scope, Type *expect) {
     /* An inferred member has no target type yet. In particular it must not
        cause a reference initializer to be implicitly read as a value. */
     if (expect && expect->kind == TYPE_UNKNOWN) expect = NULL;
+    require_value_layout(s, expect, node ? node->token : (Token){0});
     if (node && node->kind == AST_CONDITIONAL_EXPR)
         return check_conditional(s, node, scope, expect);
     if (node && node->kind == AST_ARRAY_LITERAL && !node->as.array.repeat &&
@@ -6425,6 +6452,7 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
                 s->in_callee++;
                 callee = check_expr(s, node->as.call.callee, scope);
                 s->in_callee--;
+                if (incomplete_value(callee)) { require_value_layout(s, callee, node->token); return node->type = s->types.unknown; }
                 if (callee && callee->kind == TYPE_CFUNC) {
                     node->sema.builtin = BUILTIN_CFUNC_CALL;
                     callee = callee->base;
@@ -7861,6 +7889,8 @@ static void check_stmt(Sema *s, ASTNode *node, Scope *scope) {
         /* A function-type alias is fully handled in `collect_types`
            (`plans/done/function_type_aliases.md`); nothing to check here. */
         case AST_TYPE_ALIAS:
+            if (node->as.type_alias.incomplete && scope != s->global)
+                sema_error(s, node->token, "incomplete type declarations must be at the top level of a file or extern namespace");
             break;
 
         default:

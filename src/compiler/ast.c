@@ -175,6 +175,7 @@ ASTNode *ast_clone(Arena *arena, ASTNode *node) {
             break;
 
         case AST_TYPE_ALIAS:
+            c->as.type_alias.incomplete = node->as.type_alias.incomplete;
             c->as.type_alias.name = node->as.type_alias.name;
             c->as.type_alias.type = ast_clone(arena, node->as.type_alias.type);
             c->as.type_alias.type_params =
@@ -513,7 +514,7 @@ static void validate_node(AstCheck *v, const ASTNode *node) {
 
         case AST_TYPE_ALIAS:
             if (!node->as.type_alias.name) v_missing(v, node, "alias name");
-            v_type(v, node, node->as.type_alias.type, "aliased type");
+            if (!node->as.type_alias.incomplete) v_type(v, node, node->as.type_alias.type, "aliased type");
             v_names(v, node, node->as.type_alias.type_params, "type parameter list");
             break;
 

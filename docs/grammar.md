@@ -170,6 +170,7 @@ blank lines.
     bindingValue  ::= expr
     alias         ::= name [ '<' name { ',' name } '>' ] ':=' funcType
                     | 'type' name [ '<' name { ',' name } '>' ] '=' typeRef
+                    | 'type' name
 
     exprStmt      ::= expr assignTail?
     assignTail    ::= compoundOp expr | '=' expr | ':=' bindingValue

@@ -299,6 +299,7 @@ void type_str(const Type *t, char *buf, size_t cap) {
         case TYPE_OBJ:
         case TYPE_STRING:
         case TYPE_ENUM:
+        case TYPE_INCOMPLETE:
             /* A member type reads qualified (`io::Open`), the way the script
                writes it. */
             snprintf(buf, cap, "%s", t->qual_name ? t->qual_name : t->name);
@@ -345,7 +346,8 @@ void type_str(const Type *t, char *buf, size_t cap) {
 size_t type_size(const Type *t) {
     if (!t || t->referent) return sizeof(void *);
     switch (t->kind) {
-        case TYPE_VOID:    return 0;
+        case TYPE_VOID:
+        case TYPE_INCOMPLETE: return 0;
         case TYPE_PACKED:  return t->size ? t->size : sizeof(void *);
         case TYPE_ENUM:    return type_size(t->base);
         default:           return sizeof(void *);   /* tagged: a pointer */
@@ -355,7 +357,8 @@ size_t type_size(const Type *t) {
 size_t type_align(const Type *t) {
     if (!t || t->referent) return sizeof(void *);
     switch (t->kind) {
-        case TYPE_VOID:    return 1;
+        case TYPE_VOID:
+        case TYPE_INCOMPLETE: return 1;
         case TYPE_ENUM:    return type_align(t->base);
         case TYPE_PACKED:
             /* An aggregate aligns like its element; a scalar like itself. */

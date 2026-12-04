@@ -8,6 +8,31 @@ This changes the order of [the raylib plan](full_raylib_and_threading.md): make
 libclang usable from Oby first, then use it to build a reusable header-binding
 generator and complete raylib. The original raylib acceptance gates still apply.
 
+## Progress: pinned baseline and incomplete declarations
+
+The existing variadic checkpoint is committed as `1b58f3c`. Pinned libclang18.1.1
+preparation now verifies nine upstream clang-c headers, the exact Linux wheel
+and library, runtime version and required exports. Inputs/provenance remain under
+`build/libclang/`. A header-compiled C oracle confirms Cursor32/align8, Type24/8,
+CXString16/8 and SourceLocation24/8, and visits16 main-file cursors through the
+actual library, including signature/layout queries and cleanup.
+
+The agreed `type Name` syntax is implemented with distinct incomplete identities.
+References work in direct C calls, typed cfunc/Callback signatures, struct fields
+and nested pointers. Unknown-layout value storage, reads, construction, arrays,
+function values and cross-handle substitutions are rejected. Generated source
+preserves public handle aliases and image format40 preserves the new native
+metadata capability. Existing top-level declaration/name rules apply.
+
+Verification: **399 tests pass**, frontend/VM archives build, and the independent
+handle fixture passes source, emitted source, imported namespaces, saved images
+and relocated bundles. Focused ASan/UBSan/leak checks pass semantic/metadata
+cases and the sanitized CLI handle fixture. LSP navigation/hover checks and
+**22 editor corpus cases** pass; the bundled Zed grammar is rebuilt.
+
+Next: pointer-array and C-enum representation gaps, then the Oby AST walker.
+This checkpoint does not yet provide an Oby libclang walker or binding generator.
+
 ## 1. Intended result and boundaries
 
 Deliver these milestones in order:

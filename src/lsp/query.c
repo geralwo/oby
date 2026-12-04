@@ -300,11 +300,16 @@ static void scan(ASTNode *node, const char *source, size_t source_len,
             scan_list(node->as.func_type.params, source, source_len, offset, hit);
             scan(node->as.func_type.ret, source, source_len, offset, hit);
             break;
+        case AST_PATH:
+            for (size_t i = 0; i < array_length(node->as.path.parts); i++) {
+                PathSegment *part = array_get(node->as.path.parts, i);
+                scan_list(part->type_args, source, source_len, offset, hit);
+            }
+            break;
         case AST_BOOL_LITERAL:
         case AST_NUMBER_LITERAL:
         case AST_STRING_LITERAL:
         case AST_CHAR_LITERAL:
-        case AST_PATH:
         case AST_NULL:
         case AST_USE:
         case AST_BREAK:

@@ -115,6 +115,7 @@ static void print_type(Type *t) {
         case TYPE_CFUNC: printf("cfunc<"); print_type(t->base); printf(">"); break;
         case TYPE_REFERENCE: break; /* ref qualifiers are rendered separately */
         case TYPE_UNKNOWN: printf("?"); break;
+        case TYPE_INCOMPLETE: printf("%s", t->name); break;
         case TYPE_CVALIST: printf("CVaList"); break;
         case TYPE_VOID:    printf("void"); break;
         case TYPE_NULL:    printf("null"); break;

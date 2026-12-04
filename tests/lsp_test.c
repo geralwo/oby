@@ -1269,6 +1269,28 @@ int main(void) {
         free(session.data);
     }
 
+    /* Incomplete types retain source identities for navigation and hover. */
+    {
+        const char *source = "type Handle\ntype Alias = ref<Handle>\nAlias p = null\n";
+        char escaped[512],message[1024];json_escape_into(escaped,sizeof escaped,source);
+        Session session={0};session_add(&session,init_request);
+        snprintf(message,sizeof message,"{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/incomplete.oby\",\"languageId\":\"oby\",\"version\":1,\"text\":\"%s\"}}}",escaped);
+        session_add(&session,message);
+        session_add(&session,"{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/incomplete.oby\"},\"position\":{\"line\":1,\"character\":19}}}");
+        session_add(&session,"{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"file:///tmp/incomplete.oby\"},\"position\":{\"line\":1,\"character\":19}}}");
+        session_add(&session,"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"shutdown\"}");
+        session_add(&session,"{\"jsonrpc\":\"2.0\",\"method\":\"exit\"}");
+        Array *frames;check(run_session(&session,&frames)==0,"incomplete type LSP session");
+        bool hover=false,definition=false;
+        for(size_t i=0;i<array_length(frames);i++) {
+            const char *frame=frame_at(frames,i);
+            if(strstr(frame,"\"id\":5") && strstr(frame,"Handle")) hover=true;
+            if(strstr(frame,"\"id\":6") && strstr(frame,"\"line\":0") && strstr(frame,"\"character\":5")) definition=true;
+        }
+        check(hover && definition,"incomplete type hover and declaration navigation");
+        free_frames(frames);free(session.data);
+    }
+
     if (failures) {
         printf("%d failure(s)\n", failures);
         return 1;

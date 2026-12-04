@@ -19,6 +19,7 @@ typedef struct json_value_s Json;
 typedef struct ForeignType {
     NativeAbiType abi;
     ffi_type *c;
+    bool incomplete;
 } ForeignType;
 typedef struct {
     ForeignType *type;
@@ -123,7 +124,7 @@ static ForeignType *describe(NativeForeign *p, const char *name, unsigned depth)
         if (!args || args->length > MAX_ARGS) return NULL;
         ForeignType *result = describe(p, text(member(layout, "result")), depth + 1);
         NativeAbiField *fields = allocate(p, (args->length ? args->length : 1) * sizeof *fields);
-        if (!result || !fields) return NULL;
+        if (!result || result->incomplete || !fields) return NULL;
         type->c = &ffi_type_pointer;
         type->abi = (NativeAbiType){NATIVE_ABI_CFUNCTION, sizeof(void *), _Alignof(void *), &result->abi, args->length, fields};
         size_t i = 0;
@@ -132,6 +133,12 @@ static ForeignType *describe(NativeForeign *p, const char *name, unsigned depth)
             if (!parameter || parameter->abi.kind == NATIVE_ABI_VOID) return NULL;
             fields[i] = (NativeAbiField){0, &parameter->abi};
         }
+        return type;
+    }
+    if (member(layout, "incomplete")) {
+        if (member(layout, "incomplete")->type != json_type_true) return NULL;
+        type->c = &ffi_type_void; type->incomplete = true;
+        type->abi = (NativeAbiType){NATIVE_ABI_VOID, 0, 1, NULL, 0, NULL};
         return type;
     }
     Json *field_value = member(layout, "fields");
@@ -305,7 +312,7 @@ NativeForeign *native_foreign_read(Json *types, Json *exports, char *error, size
             abi_args[i] = &arg->type->abi;
         }
         c->result = describe(p, text(member(e->value, "result")), 0);
-        if (!ok || !c->result || c->result->abi.kind == NATIVE_ABI_ARRAY) { ok = false; break; }
+        if (!ok || !c->result || c->result->incomplete || c->result->abi.kind == NATIVE_ABI_ARRAY) { ok = false; break; }
         NativeAbiFunction abi = {c->argc, abi_args, &c->result->abi};
         Json *variadic = member(e->value, "variadic");
         bool is_variadic = variadic && variadic->type == json_type_true;

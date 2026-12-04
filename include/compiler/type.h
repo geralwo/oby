@@ -26,6 +26,7 @@ typedef enum {
     TYPE_FUNC,      /* (params) -> ret */
     TYPE_CVALIST,   /* callback-duration borrowed C va_list */
     TYPE_CFUNC,     /* raw C function pointer; base is the exact Oby signature */
+    TYPE_INCOMPLETE, /* declared identity with no value layout; only ref<T> is usable */
 } TypeKind;
 
 /* What a symbol names. */
