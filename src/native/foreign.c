@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "native/foreign.h"
+#include "native/call.h"
 #include "native/library.h"
 #include "native/package.h"
 #include "core/arena.h"
@@ -113,6 +114,23 @@ static ForeignType *describe(NativeForeign *p, const char *name, unsigned depth)
         return type;
     }
     Json *layout = member(p->types, name);
+    if (length > 7 && !strncmp(name, "cfunc<", 6) && name[length - 1] == '>') {
+        Json *parameters = member(layout, "parameters");
+        struct json_array_s *args = parameters ? json_value_as_array(parameters) : NULL;
+        if (!args || args->length > MAX_ARGS) return NULL;
+        ForeignType *result = describe(p, text(member(layout, "result")), depth + 1);
+        NativeAbiField *fields = allocate(p, (args->length ? args->length : 1) * sizeof *fields);
+        if (!result || !fields) return NULL;
+        type->c = &ffi_type_pointer;
+        type->abi = (NativeAbiType){NATIVE_ABI_CFUNCTION, sizeof(void *), _Alignof(void *), &result->abi, args->length, fields};
+        size_t i = 0;
+        for (struct json_array_element_s *e = args->start; e; e = e->next, i++) {
+            ForeignType *parameter = describe(p, text(e->value), depth + 1);
+            if (!parameter || parameter->abi.kind == NATIVE_ABI_VOID) return NULL;
+            fields[i] = (NativeAbiField){0, &parameter->abi};
+        }
+        return type;
+    }
     Json *field_value = member(layout, "fields");
     struct json_array_s *fields = field_value ? json_value_as_array(field_value) : NULL;
     size_t size, alignment;
@@ -180,7 +198,10 @@ static const char *invoke(const NativeBinding *binding, void *input, void *resul
         }
     }
     void *returned = bytes + call->output;
+    NativeCErrorScope callback_scope; native_c_error_begin(&callback_scope);
     ffi_call(&call->cif, call->function, returned, values);
+    const char *callback_error = native_c_error_end(&callback_scope);
+    if (callback_error) { if (allocated) free(bytes); return callback_error; }
     NativeAbiType *type = &call->result->abi;
     if (type->kind == NATIVE_ABI_VOID) { if (allocated) free(bytes); return NULL; }
     if (type->kind == NATIVE_ABI_STRING) {

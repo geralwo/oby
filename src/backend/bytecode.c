@@ -123,7 +123,7 @@ static bool token_is_word(Token t, const char *kw) {
    scalars. */
 static int kind_of(Type *t) {
     if (!t) return KIND_TAGGED;
-    if (type_is_storage_reference(t)) return KIND_UINT64;
+    if (type_is_storage_reference(t) || t->kind == TYPE_CFUNC) return KIND_UINT64;
     if (t->kind == TYPE_ENUM) return kind_of(t->base);
     if (t->kind != TYPE_PACKED) return KIND_TAGGED;
     if (t->count > 0) return KIND_TAGGED;
@@ -945,7 +945,7 @@ static Function *bound_thunk(Codegen *cg, Symbol *method) {
     }
 
     bool dynamic_method = method->virtual_slot || (method->is_method && !method->is_global && method->declaring_type &&
-        method->declaring_type->kind == TYPE_OBJ && !type_is_thread_resource(method->declaring_type));
+        method->declaring_type->kind == TYPE_OBJ && !type_is_runtime_resource(method->declaring_type));
     if (method->native_id >= 0 && !dynamic_method) {
         size_t off = receiver_size, input = 0;
         size_t max_align = type_align(mt->params[0]);
@@ -1191,6 +1191,44 @@ static void gen_index_borrow(Codegen *cg, ASTNode *value, size_t dest, size_t ar
 }
 
 static void gen_call_to(Codegen *cg, ASTNode *node, size_t dest, CallResultContents contents) {
+    if (node->sema.builtin == BUILTIN_CALLBACK_NEW || node->sema.builtin == BUILTIN_CFUNC_CALL) {
+        bool create = node->sema.builtin == BUILTIN_CALLBACK_NEW;
+        Type *signature = create ? node->as.call.callee->type->params[0] : node->as.call.callee->type->base;
+        size_t saved = cg->next_off, metadata = reg_alloc(cg, VSLOT);
+        size_t drop = create ? reg_alloc(cg, 4) : 0;
+        const char *json = type_c_signature_json(cg->arena, signature);
+        if (!json) { cg->sema->had_error = true; return; }
+        int constant = function_add_const(cg->fn, const_string(string_new(json)));
+        emit(cg, INSTR_ABX(OP_LOADK, metadata, constant));
+        if (create) {
+            int k = function_add_const(cg->fn, const_int(drop_type(cg, signature)));
+            emit_n(cg, OP_LOADK, drop, (size_t)k & 0xFFFF, (size_t)k >> 16, KIND_INT32);
+        }
+        size_t block = reg_alloc(cg, VSLOT);
+        Array *args = node->as.call.args;
+        if (create) {
+            ASTNode *operation = *(ASTNode **)array_get(args, 0);
+            gen_expr_as_owned(cg, operation, block, signature, false);
+            handoff(cg, operation, block); track_owner(cg, block, signature);
+            emit_abc(cg, OP_CALLBACK_NEW, dest, block, metadata);
+            disarm_owner(cg, owner_at(cg, block));
+        } else {
+            size_t *offsets = arena_alloc(cg->arena, (signature->param_count ? signature->param_count : 1) * sizeof *offsets);
+            for (size_t i = 0; i < signature->param_count; i++) offsets[i] = reg_alloc(cg, type_size(signature->params[i]));
+            gen_expr_to(cg, node->as.call.callee, block);
+            for (size_t i = 0; i < signature->param_count; i++)
+                gen_expr_as(cg, *(ASTNode **)array_get(args, i), offsets[i], signature->params[i]);
+            emit_abc(cg, OP_CFUNC_CALL, dest, block, metadata);
+        }
+        release_regs(cg, saved, cg->next_off); cg->next_off = saved; return;
+    }
+    if (node->sema.builtin >= BUILTIN_CALLBACK_POINTER && node->sema.builtin <= BUILTIN_CALLBACK_TRACE) {
+        size_t saved = cg->next_off, receiver = reg_alloc(cg, VSLOT);
+        gen_expr_to(cg, *(ASTNode **)array_get(node->as.call.args, 0), receiver);
+        OpCode op = node->sema.builtin == BUILTIN_CALLBACK_ERROR ? OP_CALLBACK_ERROR : node->sema.builtin == BUILTIN_CALLBACK_TRACE ? OP_CALLBACK_TRACE : OP_CALLBACK_POINTER;
+        emit_abc(cg, op, dest, receiver, 0);
+        release_regs(cg, saved, cg->next_off); cg->next_off = saved; return;
+    }
     if (node->sema.builtin == BUILTIN_THREAD_SPAWN) {
         Array *args = node->as.call.args;
         size_t count = array_length(args) - 1, saved = cg->next_off;
@@ -1359,7 +1397,7 @@ static void gen_call_to(Codegen *cg, ASTNode *node, size_t dest, CallResultConte
        once and read the member from that slot. */
     /* A non-static member has no local/global slot of its own, so load it from
        the object it belongs to (e.g. a function stored in a `{}` member). */
-    if (callee->sema.super_call || (target && target->is_method && type_is_thread_resource(target->declaring_type))) {
+    if (callee->sema.super_call || (target && target->is_method && type_is_runtime_resource(target->declaring_type))) {
         ASTNode *body = target->init ? target->init : target->decl;
         Function *implementation = target->native_id >= 0 ? native_thunk(cg, target)
             : gen_function(cg, body, target->name);

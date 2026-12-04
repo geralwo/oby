@@ -51,8 +51,10 @@ def generate(args):
             t=c.underlying_typedef_type.get_canonical()
             if t.kind == ci.TypeKind.RECORD: records.setdefault(t.get_declaration().get_usr(),c.spelling)
     layouts={}; declarations=[]; visiting=set(); arrays={}
-    reserved={'ref','struct','move','use','extern','return','if','else','for','while','switch','case','self','break','continue','null','true','false','void','bool','int','int8','uint16','uint','int64','uint64','byte','float','double','String'}
+    reserved={'ref','struct','move','use','extern','return','if','else','for','while','switch','case','self','break','continue','null','true','false','void','bool','cfunc','int','int8','uint16','uint','int64','uint64','byte','float','double','String'}
     def ident(name):
+        if name == 'Callback' and not args.namespace:
+            raise Unsupported('C name Callback collides with the prelude; use --namespace')
         if not re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*',name) or name in reserved:
             raise Unsupported(f'C name {name!r} requires an explicit naming adaptation')
         return name
@@ -97,7 +99,17 @@ def generate(args):
             return alias
         if k == ci.TypeKind.POINTER:
             inner=t.get_pointee().get_canonical()
-            if inner.kind in {ci.TypeKind.FUNCTIONPROTO,ci.TypeKind.FUNCTIONNOPROTO}: raise Unsupported('callbacks/function pointers require an adapter')
+            if inner.kind == ci.TypeKind.RECORD and inner.get_declaration().spelling == '__va_list_tag':
+                raise Unsupported('va_list needs the target-specific CVaList borrow')
+            if inner.kind == ci.TypeKind.FUNCTIONNOPROTO:
+                raise Unsupported('C function pointers require a complete prototype')
+            if inner.kind == ci.TypeKind.FUNCTIONPROTO:
+                if args.legacy_manifest: raise Unsupported("callbacks require source C declarations")
+                if inner.is_function_variadic(): raise Unsupported('variadic callback pointers require C varargs support')
+                if cc(inner) not in (0,1): raise Unsupported('non-default callback calling convention')
+                arguments=list(inner.argument_types())
+                if len(arguments)>64: raise Unsupported('callback argument count exceeds 64')
+                return 'cfunc<('+', '.join(type_name(a) for a in arguments)+') -> '+type_name(inner.get_result())+'>'
             if inner.kind in {ci.TypeKind.CHAR_S,ci.TypeKind.CHAR_U}: return 'ref<byte>'
             if inner.kind == ci.TypeKind.RECORD:
                 # Opaque C handles remain opaque. Do not invent their storage.
@@ -165,6 +177,16 @@ def generate(args):
         for declaration in own:
             if declaration.kind != ci.CursorKind.TYPEDEF_DECL: continue
             canonical=declaration.underlying_typedef_type.get_canonical()
+            if canonical.kind == ci.TypeKind.POINTER and canonical.get_pointee().kind == ci.TypeKind.FUNCTIONPROTO:
+                # Emit public callback typedef names only when the selected
+                # declarations actually use that signature.
+                try: pointer=type_name(canonical)
+                except Unsupported: continue
+                if any(pointer in line for line in lines) or any(pointer in line for line in declarations):
+                    alias=ident(declaration.spelling)
+                    if alias in layouts or alias in names: raise Unsupported(f'typedef {alias!r} collides with an emitted declaration')
+                    declarations.append(f'type {alias} = {pointer}')
+                continue
             if canonical.kind != ci.TypeKind.RECORD: continue
             primary=records.get(canonical.get_declaration().get_usr())
             if primary not in layouts or declaration.spelling == primary: continue

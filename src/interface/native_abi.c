@@ -5,19 +5,29 @@ static uint64_t word(uint64_t hash, uint64_t value) {
     return hash;
 }
 static uint64_t type_hash(uint64_t hash, const NativeAbiType *type, unsigned depth) {
-    if (!type || depth > 64 || type->kind > NATIVE_ABI_BOOL || !type->alignment ||
+    if (!type || depth > 64 || type->kind > NATIVE_ABI_CFUNCTION || !type->alignment ||
         (type->alignment & (type->alignment - 1))) return 0;
     if (type->kind == NATIVE_ABI_VOID) {
         if (type->size || type->alignment != 1) return 0;
     } else if (!type->size || type->size % type->alignment) return 0;
     if ((type->kind == NATIVE_ABI_REFERENCE || type->kind == NATIVE_ABI_STRING ||
          type->kind == NATIVE_ABI_ARRAY || type->kind == NATIVE_ABI_OBJECT ||
-         type->kind == NATIVE_ABI_FUNCTION) &&
+         type->kind == NATIVE_ABI_FUNCTION || type->kind == NATIVE_ABI_CFUNCTION) &&
         (type->size != sizeof(void *) || type->alignment != _Alignof(void *))) return 0;
     if (type->kind == NATIVE_ABI_BOOL && (type->size != 1 || type->alignment != 1)) return 0;
     hash = word(word(word(hash, type->kind), type->size), type->alignment);
     if (type->kind == NATIVE_ABI_ARRAY || type->kind == NATIVE_ABI_REFERENCE) {
         hash = word(hash, type->count);
+        return type_hash(hash, type->element, depth + 1);
+    }
+    if (type->kind == NATIVE_ABI_CFUNCTION) {
+        if (type->count > 64 || (type->count && !type->fields)) return 0;
+        hash = word(hash, type->count);
+        for (size_t i = 0; i < type->count; i++) {
+            if (type->fields[i].offset || !type->fields[i].type || type->fields[i].type->kind == NATIVE_ABI_VOID) return 0;
+            hash = type_hash(hash, type->fields[i].type, depth + 1);
+            if (!hash) return 0;
+        }
         return type_hash(hash, type->element, depth + 1);
     }
     if (type->kind == NATIVE_ABI_STRUCT) {

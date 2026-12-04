@@ -112,7 +112,7 @@ lowered native helpers are rejected by runtime admission. Nested spawn/join and
 passing thread handles across worker boundaries remain unverified. Keep graphics
 and audio operations on their required threads.
 
-The initial target is Linux x86-64/WSL. Source execution, format **36** images,
+The initial target is Linux x86-64/WSL. Source execution, format **37** images,
 `oby-run` and bundles use the same runtime; rebuild older artifacts.
 The public concurrency API is Thread creation, joining and recoverable results.
 See [concurrency analysis](concurrency-analysis.md)

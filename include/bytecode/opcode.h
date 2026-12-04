@@ -171,6 +171,11 @@ typedef enum {
     OP_NEWARRAY_WIDE,
     OP_SETGLOBAL_TAGGED_WIDE,
     OP_TEST_WIDE_SKIP, /* A N: TEST with a two-word successor, selected statically */
+    OP_CALLBACK_NEW, /* A owner destination, B callable, C metadata register block (signature JSON, drop id) */
+    OP_CALLBACK_ERROR,
+    OP_CALLBACK_TRACE,
+    OP_CALLBACK_POINTER, /* A typed C pointer, B owner */
+    OP_CFUNC_CALL, /* A result, B pointer/packed arguments, C signature JSON register */
     OP_THREAD_SPAWN, /* A destination, B callable/argument block, C argument count */
     OP_THREAD_JOIN,  /* A destination, B thread handle, C result bytes */
     OP_THREAD_JOIN_RESULT, /* A outcome, B thread, C register holding size/drop descriptor */

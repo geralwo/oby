@@ -49,7 +49,7 @@
  */
 
 #define IMAGE_MAGIC "OBYIMAGE"
-#define IMAGE_VERSION 36u
+#define IMAGE_VERSION 37u
 #define IMAGE_HEADER_SIZE 36
 
 _Static_assert(sizeof(IMAGE_MAGIC) - 1 == 8, "image magic must be 8 bytes");
@@ -630,7 +630,7 @@ static DropSchema *load_schema(Reader *reader, size_t global_size) {
     for (uint32_t i = 0; i < count; i++) {
         uint32_t kind, stride, element, fields;
         if (!rd_u32(reader, &kind) || !rd_u32(reader, &stride) || !rd_u32(reader, &element) ||
-            !rd_u32(reader, &fields) || kind > OBJ_THREAD_OUTCOME || fields > (reader->len - reader->off) / 8 ||
+            !rd_u32(reader, &fields) || kind > OBJ_CALLBACK || fields > (reader->len - reader->off) / 8 ||
             (element != DROP_NONE && element >= count)) goto fail;
         uint32_t index = drop_schema_add(schema, (ObjKind)kind);
         if (index == DROP_NONE) goto fail;

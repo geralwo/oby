@@ -38,4 +38,7 @@ typedef struct {
    conservative straight-line/scoped subset; it does not emit a runtime handoff
    or alter ordinary reference semantics. The consumer must implement the moves. */
 bool concurrency_require_transfers(Sema *sema, ASTNode *region, const ConcurrencyTransfer *values, size_t count);
+/* Same ownership graph proof for retained synchronous callbacks; does not
+   impose worker body/native/result effect restrictions. */
+bool concurrency_require_callable_ownership(Sema *sema, ASTNode *region, const ConcurrencyTransfer *values, size_t count);
 #endif

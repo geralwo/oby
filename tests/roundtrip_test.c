@@ -145,6 +145,7 @@ static void run_case(const char *path) {
 
 static const char *const sources[] = {
     "tests/bool_test.oby",
+    "tests/c_callback_test.oby",
     "tests/int8_test.oby",
     "tests/uint16_test.oby",
     "tests/parameter_pack_test.oby",

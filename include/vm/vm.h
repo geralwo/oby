@@ -46,6 +46,7 @@ typedef struct {
     bool worker_handoff; /* one-shot owned entry through VMWorkerTask */
     bool root_ran;
     BytecodeStorage *storage;
+    void *deferred_callbacks; /* private Callback finalizers awaiting a safe host boundary */
     VMError error;
     VMError *active_error;
 } VM;

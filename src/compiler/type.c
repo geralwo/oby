@@ -105,6 +105,16 @@ Type *type_enum(TypeContext *tc, const char *name, Type *underlying) {
     return t;
 }
 
+Type *type_cfunc(TypeContext *tc, Type *signature) {
+    for (size_t i = 0; i < array_length(tc->all); i++) {
+        Type *known = *(Type **)array_get(tc->all, i);
+        if (known->kind == TYPE_CFUNC && !known->referent && known->base == signature) return known;
+    }
+    Type *type = type_new(tc, TYPE_CFUNC, "cfunc");
+    if (type) type->base = signature;
+    return type;
+}
+
 Type *type_reference(TypeContext *tc, Type *referent) {
     for (size_t i = 0; i < array_length(tc->all); i++) {
         Type *type = *(Type **)array_get(tc->all, i);
@@ -249,6 +259,13 @@ void type_str(const Type *t, char *buf, size_t cap) {
     }
     if (!t) { snprintf(buf, cap, "?"); return; }
     switch (t->kind) {
+        case TYPE_CFUNC: {
+            snprintf(buf, cap, "cfunc<");
+            size_t used = strlen(buf);
+            type_str(t->base, buf + used, cap - used);
+            strncat(buf, ">", cap - strlen(buf) - 1);
+            break;
+        }
         case TYPE_REFERENCE: break; /* ref qualifiers are rendered separately */
         case TYPE_UNKNOWN:
             snprintf(buf, cap, t->is_type_pack ? "pack<" : "?");
@@ -290,32 +307,16 @@ void type_str(const Type *t, char *buf, size_t cap) {
             }
             break;
         case TYPE_FUNC: {
-            /* Render the signature so diagnostics can show it. */
-            char work[256];
-            size_t used = (size_t)snprintf(work, sizeof(work), "(");
-            for (size_t i = 0; i < t->param_count && used + 1 < sizeof(work); i++) {
-                char pb[64];
-                type_str(t->params[i], pb, sizeof(pb));
-                int n = snprintf(work + used, sizeof(work) - used, "%s%s%s",
-                                 i ? ", " : "", type_param_moves(t, i) ? "move " : "", pb);
-                if (n > 0) used += (size_t)n;
+            snprintf(buf, cap, "(");
+            for (size_t i = 0; i < t->param_count; i++) {
+                if (i) strncat(buf, ", ", cap - strlen(buf) - 1);
+                if (type_param_moves(t, i)) strncat(buf, "move ", cap - strlen(buf) - 1);
+                size_t used = strlen(buf);
+                type_str(t->params[i], buf + used, cap - used);
             }
-            if (used + 1 < sizeof(work)) {
-                char rb[64];
-                type_str(t->ret, rb, sizeof(rb));
-                char qualifier[64] = "";
-                int n = snprintf(work + used, sizeof(work) - used, ") -> %s%s",
-                                 qualifier, rb);
-                if (n > 0) used += (size_t)n;
-            }
-            if (used >= sizeof(work)) used = sizeof(work) - 1;
-            work[used] = '\0';
-            if (cap > 0) {
-                size_t wl = strlen(work);
-                size_t n = wl < cap ? wl : cap - 1;
-                memcpy(buf, work, n);
-                buf[n] = '\0';
-            }
+            strncat(buf, ") -> ", cap - strlen(buf) - 1);
+            size_t used = strlen(buf);
+            type_str(t->ret, buf + used, cap - used);
             break;
         }
     }
@@ -494,3 +495,8 @@ bool symbol_accessible(const Symbol *sym, const Type *owner) {
     if (decl->origin) decl = decl->origin;
     return owner == decl;
 }
+
+bool type_is_callback(const Type *type) {
+    return type && !type->referent && type->kind == TYPE_OBJ && type->origin && type->origin->callback_handle;
+}
+bool type_is_runtime_resource(const Type *type) { return type_is_thread_resource(type) || type_is_callback(type); }

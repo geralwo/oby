@@ -24,6 +24,7 @@ typedef enum {
     TYPE_ENUM,      /* a named set of integer constants */
     TYPE_REFERENCE, /* raw address of inline/reference/opaque storage */
     TYPE_FUNC,      /* (params) -> ret */
+    TYPE_CFUNC,     /* raw C function pointer; base is the exact Oby signature */
 } TypeKind;
 
 /* What a symbol names. */
@@ -177,6 +178,7 @@ struct Type {
     const char *src_file;
     const char *src_source;
     bool is_template;
+    bool callback_handle; /* trusted prelude Callback template */
     bool thread_handle; /* trusted prelude Thread template */
     bool thread_outcome; /* trusted prelude ThreadOutcome template */
     bool has_type_pack; /* template's last type parameter binds a pack */
@@ -225,6 +227,7 @@ Type *type_string(TypeContext *tc, const char *name);
    interned: one shape is one `Type*`. */
 Type *type_array(TypeContext *tc, Type *element, size_t length);
 Type *type_reference(TypeContext *tc, Type *referent);
+Type *type_cfunc(TypeContext *tc, Type *signature);
 bool type_owns_value(const Type *type);
 bool type_is_subtype(const Type *value, const Type *base);
 bool type_is_storage_reference(const Type *type);
@@ -269,6 +272,8 @@ bool type_is_tagged(const Type *t);
 bool type_is_thread(const Type *type);
 bool type_is_thread_outcome(const Type *type);
 bool type_is_thread_resource(const Type *type);
+bool type_is_callback(const Type *type);
+bool type_is_runtime_resource(const Type *type);
 
 /* Scopes. */
 Scope *scope_new(Arena *arena, Scope *parent);
@@ -286,5 +291,6 @@ size_t type_packed_member_offset(const Type *type, const Symbol *member);
 bool type_packed_has_padding(const Type *type);
 
 uint64_t type_native_abi_hash(Arena *arena, const Type *function);
+const char *type_c_signature_json(Arena *arena, const Type *signature);
 
 #endif // OBY_TYPE_H

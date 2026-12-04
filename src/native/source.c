@@ -27,11 +27,17 @@ static bool used(const Sema *sema, const NativeImports *imports, const SourceNat
 static bool collect_type(Array *types, Type *type, unsigned depth) {
     if (!type || depth > 48) return false;
     if (type->referent) return collect_type(types, type->referent, depth + 1);
-    if (type->kind != TYPE_PACKED || !type->count) return true;
+    if (type->kind != TYPE_CFUNC && (type->kind != TYPE_PACKED || !type->count)) return true;
     for (size_t i = 0; i < array_length(types); i++)
         if (*(Type **)array_get(types, i) == type) return true;
     if (array_length(types) >= 16384 || type->count > 16384) return false;
     array_push(types, &type);
+    if (type->kind == TYPE_CFUNC) {
+        if (!collect_type(types, type->base->ret, depth + 1)) return false;
+        for (size_t i = 0; i < type->base->param_count; i++)
+            if (!collect_type(types, type->base->params[i], depth + 1)) return false;
+        return true;
+    }
     for (size_t i = 0; i < type->count; i++)
         if (!collect_type(types, type_packed_element(type, i), depth + 1)) return false;
     return true;
@@ -83,6 +89,16 @@ static char *describe(Sema *sema, const NativeImports *imports, const SourceNati
         Type *type = *(Type **)array_get(types, i);
         if (i) fputc(',', out);
         type_name(out, type);
+        if (type->kind == TYPE_CFUNC) {
+            fputs(":{\"parameters\":[", out);
+            for (size_t j = 0; j < type->base->param_count; j++) {
+                if (j) fputc(',', out);
+                type_name(out, type->base->params[j]);
+            }
+            fputs("],\"result\":", out); type_name(out, type->base->ret);
+            fputc('}', out);
+            continue;
+        }
         fprintf(out, ":{\"size\":%zu,\"alignment\":%zu,\"fields\":[", type_size(type), type_align(type));
         for (size_t j = 0; j < type->count; j++) {
             if (j) fputc(',', out);

@@ -112,6 +112,7 @@ static void print_type(Type *t) {
     if (!t) { printf("?"); return; }
     if (t->referent) { printf("ref<"); print_type(t->referent); printf(">"); return; }
     switch (t->kind) {
+        case TYPE_CFUNC: printf("cfunc<"); print_type(t->base); printf(">"); break;
         case TYPE_REFERENCE: break; /* ref qualifiers are rendered separately */
         case TYPE_UNKNOWN: printf("?"); break;
         case TYPE_VOID:    printf("void"); break;

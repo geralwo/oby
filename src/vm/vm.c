@@ -6,6 +6,8 @@
 #include "vm/vm.h"
 #include "vm/worker_internal.h"
 #include "vm/thread.h"
+#include "vm/callback.h"
+#include "native/call.h"
 #include "bytecode/program.h"
 #include "bytecode/opcode.h"
 #include "bytecode/opcode_names.h"
@@ -344,8 +346,10 @@ static void drop_globals(VM *vm) {
 bool vm_close(VM *vm) {
     if (!enter_vm(vm, false)) return false;
     RuntimeContext *previous = runtime_context_exchange(&vm->runtime);
+    if (!vm_callback_drain(vm)) { runtime_context_exchange(previous); leave_vm(vm); return false; }
     unwind_frames_to(vm, 0);
     drop_globals(vm);
+    if (!vm_callback_drain(vm)) { runtime_context_exchange(previous); leave_vm(vm); return false; }
     drop_schema_release(vm->schema);
     vm->schema = NULL;
     arena_free(&vm->arena);
@@ -707,6 +711,43 @@ static int vm_execute(VM *vm, const ExecutionBoundary *boundary) {
         }
         Instruction ins = f->fn->code[f->ip++];
         switch (OP_GET(ins)) {
+            case OP_CALLBACK_NEW: {
+                size_t block = OP_B(ins), metadata = OP_C(ins);
+                Obj *operation = R(block);
+                String *description = R(metadata);
+                if (!description || description->base.kind != OBJ_STRING) return 1;
+                uint32_t drop; memcpy(&drop, vm->stack + f->base + metadata + sizeof(Obj *), sizeof drop);
+                VMError failure;
+                Obj *callback = vm_callback_new(vm, &operation, string_data(description), drop, &failure);
+                if (!callback) { vm_error(vm, "%s", failure.message); return 1; }
+                SET_R(block, NULL); SET_R(OP_A(ins), callback); break;
+            }
+            case OP_CALLBACK_ERROR:
+            case OP_CALLBACK_TRACE: {
+                VMError failure;
+                String *message = vm_callback_text(R(OP_B(ins)), OP_GET(ins) == OP_CALLBACK_TRACE, &failure);
+                if (!message) { vm_error(vm, "%s", failure.message); return 1; }
+                SET_R(OP_A(ins), message); break;
+            }
+            case OP_CALLBACK_POINTER: {
+                VMError failure;
+                void (*pointer)(void) = vm_callback_pointer(R(OP_B(ins)), &failure);
+                if (!pointer) { vm_error(vm, "%s", failure.message); return 1; }
+                memcpy(vm->stack + f->base + OP_A(ins), &pointer, sizeof pointer); break;
+            }
+            case OP_CFUNC_CALL: {
+                String *description = R(OP_C(ins));
+                if (!description || description->base.kind != OBJ_STRING) return 1;
+                char error[512];
+                NativeCSignature *signature = native_c_signature_read(string_data(description), error, sizeof error);
+                if (!signature) { vm_error(vm, "%s", error); return 1; }
+                void (*pointer)(void); memcpy(&pointer, vm->stack + f->base + OP_B(ins), sizeof pointer);
+                bool ok = native_c_call(signature, pointer, vm->stack + f->base + OP_B(ins) + sizeof pointer,
+                    vm->stack + f->base + OP_A(ins), error, sizeof error);
+                native_c_signature_free(signature);
+                if (!ok) { vm_error(vm, "%s", error); return 1; }
+                break;
+            }
             case OP_THREAD_SPAWN: {
                 size_t block = OP_B(ins), count = OP_C(ins);
                 if (block > f->fn->frame_size || sizeof(Obj *) > f->fn->frame_size - block) return 1;
@@ -1888,7 +1929,7 @@ static bool handoff_layout(const Function *fn, uint32_t transfer, size_t size, u
     return !transfer ? drop == DROP_NONE : transfer == CONCURRENCY_TRANSFER_OWNED &&
         size == sizeof(void *) && fn->schema && drop < fn->schema->count;
 }
-static const char *worker_plan(Function *program, Function *worker, Array *functions, Array *globals, bool handoff) {
+static const char *worker_plan(Function *program, Function *worker, Array *functions, Array *globals, bool handoff, bool callback) {
     if (!program || !program->storage || !worker || worker == program ||
         !bytecode_storage_contains(program->storage, worker)) return "worker requires a retained matching artifact";
     if (!handoff && (worker->up_count || worker->concurrency.result_transfer || worker->result_drop != DROP_NONE))
@@ -1899,11 +1940,17 @@ static const char *worker_plan(Function *program, Function *worker, Array *funct
         if (!handoff && (worker->concurrency.parameters[i].transfer || worker->concurrency.parameters[i].moves))
             return "worker inputs need a runtime ownership handoff";
     if (handoff) {
-        if (!handoff_layout(worker, worker->concurrency.result_transfer, worker->result_bytes, worker->result_drop))
+        if (callback && (worker->result_drop != DROP_NONE || (worker->concurrency.result_transfer & ~CONCURRENCY_TRANSFER_BORROWED)))
+            return "callback result requires a C value layout";
+        if (!callback && !handoff_layout(worker, worker->concurrency.result_transfer, worker->result_bytes, worker->result_drop))
             return "worker result needs a concrete owned or inline layout";
         for (int i = 0; i < worker->param_count; i++) {
             FunctionParameter p = worker->concurrency.parameters[i];
-            if (!handoff_layout(worker, p.transfer, p.size, p.drop)) return "worker input needs a concrete owned or inline layout";
+            if (callback) {
+                if (p.moves || p.drop != DROP_NONE || (p.transfer & ~CONCURRENCY_TRANSFER_BORROWED) ||
+                    (p.loans & (CONCURRENCY_PARAMETER_RETAIN | CONCURRENCY_PARAMETER_WRITE_GRAPH | CONCURRENCY_PARAMETER_UNKNOWN)))
+                    return "callback input requires a verified scoped C borrow";
+            } else if (!handoff_layout(worker, p.transfer, p.size, p.drop)) return "worker input needs a concrete owned or inline layout";
         }
         for (size_t i = 0; i < worker->up_count; i++) {
             FunctionCapture c = worker->concurrency.captures[i];
@@ -1920,9 +1967,9 @@ static const char *worker_plan(Function *program, Function *worker, Array *funct
             fn->parameter_bytes > fn->frame_size || fn->result_bytes > fn->frame_size ||
             !function_concurrency_valid(fn, bytecode_storage_global_size(program->storage)) ||
             !fn->concurrency.checked ||
-            (handoff && fn == worker ? fn->concurrency.body_effects |
+            (handoff && fn == worker ? (fn->concurrency.body_effects & ~(callback ? CONCURRENCY_REFERENCE_MEMORY : 0u)) |
                 (fn->concurrency.capture_effects & ~(CONCURRENCY_BORROWED_CAPTURE | CONCURRENCY_OWNERSHIP_REVIEW)) :
-                fn->concurrency.effects) || fn->concurrency.calls_native)
+                (fn->concurrency.effects & ~(callback ? CONCURRENCY_REFERENCE_MEMORY : 0u))) || fn->concurrency.calls_native)
             return "worker reaches unverified concurrency or native contracts";
         if (!bytecode_validate(fn->code, fn->code_len)) return "worker bytecode validation failed (invalid code or out of memory)";
         for (size_t j = 0; j < fn->concurrency.global_count; j++) {
@@ -1954,13 +2001,14 @@ static const char *worker_plan(Function *program, Function *worker, Array *funct
             } else if (op == OP_SETGLOBAL || op == OP_SETGLOBAL_TAGGED || op == OP_MOVE_GLOBAL || op == OP_ADDRGLOBAL)
                 return "worker accesses mutable program globals";
             else if (op == OP_CALLNATIVE) return "worker needs reviewed native runtime contracts";
+            else if (op >= OP_CALLBACK_NEW && op <= OP_CFUNC_CALL) return "worker needs reviewed C callback contracts";
             else if (op >= OP_THREAD_SPAWN && op <= OP_THREAD_OUTCOME_VALUE) return "worker needs reviewed nested thread runtime contracts";
         }
     }
     return NULL;
 }
 
-static int prepare_worker(VM *vm, Function *program, Function *worker, VMError *error, bool handoff) {
+static int prepare_worker(VM *vm, Function *program, Function *worker, VMError *error, bool handoff, bool callback) {
     if (!enter_vm(vm, false)) return entry_rejected(error, "VM is busy on an active invocation");
     vm->entry_depth++;
     memset(&vm->error, 0, sizeof vm->error);
@@ -1969,10 +2017,12 @@ static int prepare_worker(VM *vm, Function *program, Function *worker, VMError *
     Array *functions = array_new(sizeof(Function *)), *globals = array_new(sizeof(FunctionDependency));
     const char *reason = vm->program ? "worker preparation requires an unused VM" :
         !functions || !globals ? "out of memory validating worker contracts" :
-        worker_plan(program, worker, functions, globals, handoff);
+        worker_plan(program, worker, functions, globals, handoff, callback);
     int status = 1;
-    if (reason) vm_error(vm, "%s", reason);
-    else {
+    if (reason) {
+        vm_error(vm, "%s", reason);
+        if (callback && strncmp(reason, "out of memory", 13)) status = 2;
+    } else {
         status = prepare_program(vm, program, true);
         if (!status) {
             memset(vm->globals, 0, vm->global_size);
@@ -1982,6 +2032,9 @@ static int prepare_worker(VM *vm, Function *program, Function *worker, VMError *
             }
             vm->worker = worker;
             vm->worker_handoff = handoff;
+            if (callback && !stack_ensure(vm, worker->frame_size + sizeof(void *))) {
+                vm_error(vm, "out of memory preallocating callback stack"); status = 1;
+            }
         }
     }
     array_destroy(functions); array_destroy(globals);
@@ -2124,12 +2177,16 @@ int vm_call_worker(VM *vm, const void *arguments, size_t argument_bytes,
     return call_vm(vm, NULL, arguments, argument_bytes, result, result_capacity, error, true, false, NULL);
 }
 int vm_prepare_worker(VM *vm, Function *program, Function *worker, VMError *error) {
-    return prepare_worker(vm, program, worker, error, false);
+    return prepare_worker(vm, program, worker, error, false, false);
 }
 int vm_prepare_handoff(VM *vm, Function *program, Function *worker, VMError *error) {
-    return prepare_worker(vm, program, worker, error, true);
+    return prepare_worker(vm, program, worker, error, true, false);
 }
 int vm_call_handoff(VM *vm, Obj *callable, const void *arguments, size_t argument_bytes,
                     void *result, size_t result_capacity, bool *entered, VMError *error) {
     return call_vm(vm, callable, arguments, argument_bytes, result, result_capacity, error, true, true, entered);
+}
+
+int vm_prepare_callback(VM *vm, Function *program, Function *callback, VMError *error) {
+    return prepare_worker(vm, program, callback, error, true, true);
 }

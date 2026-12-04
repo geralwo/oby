@@ -15,3 +15,6 @@ src/vm/worker.c
 src/vm/thread.c
 src/vm/image_run.c
 src/bytecode/validate.c
+src/native/call.c
+src/vm/callback.c
+src/interface/native_abi.c

@@ -1,0 +1,34 @@
+type SignedCallbackFn = (int8) -> int8
+type CallbackNumberFn = (int) -> int
+type CallbackEmptyFn = () -> void
+callback_double := (int value) -> int { return value * 2 }
+callback_empty := () {}
+callback_forward := <Fn>(cfunc<Fn> pointer) -> cfunc<Fn> { return pointer }
+run_callbacks := () {
+    callback := Callback<CallbackNumberFn>(callback_double)
+    cfunc<CallbackNumberFn> pointer = callback.pointer()
+    assert(pointer != null and pointer(21) == 42)
+    assert(pointer == callback.pointer())
+    assert(callback_forward(pointer)(21) == 42)
+    get_pointer := callback.pointer
+    assert(get_pointer() == pointer)
+    empty := Callback<CallbackEmptyFn>(callback_empty)
+    empty.pointer()()
+    offset := 2
+    operation := (int value) -> int { return value + offset }
+    captured := Callback<CallbackNumberFn>(move operation)
+    assert(captured.pointer()(40) == 42)
+    state := [40]
+    owned_operation := (int value) [move state] -> int { return state[0] + value }
+    owned_callback := Callback<CallbackNumberFn>(move owned_operation)
+    assert(owned_callback.pointer()(2) == 42)
+    byte prefix = 173
+    int8 signed_value = -128
+    byte suffix = 219
+    signed_operation := (int8 value) -> int8 { return value }
+    signed_callback := Callback<SignedCallbackFn>(signed_operation)
+    assert(signed_callback.pointer()(signed_value) == -128)
+    assert(prefix == 173 and suffix == 219)
+}
+run_callbacks()
+print("C callback language ok\n")

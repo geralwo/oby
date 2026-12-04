@@ -1,0 +1,8 @@
+// Own the C-callable bridge. Unregister it from C before its owner is destroyed.
+Callback := type<Fn> {
+    private opaque := 0
+    ::new := (move Fn operation) -> Callback<Fn> { return __callback_new(move operation) }
+    error := () -> String { return __callback_error(self) }
+    trace := () -> String { return __callback_trace(self) }
+    pointer := () -> cfunc<Fn> { return __callback_pointer(self) }
+}

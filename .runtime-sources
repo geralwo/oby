@@ -36,3 +36,5 @@ src/native/project.c
 src/native/image.c
 src/native/foreign.c
 src/bytecode/validate.c
+src/native/call.c
+src/vm/callback.c

@@ -93,6 +93,11 @@ typedef enum {
     BUILTIN_THREAD_OUTCOME_ERROR,
     BUILTIN_THREAD_OUTCOME_TRACE,
     BUILTIN_THREAD_OUTCOME_VALUE,
+    BUILTIN_CALLBACK_NEW,
+    BUILTIN_CALLBACK_POINTER,
+    BUILTIN_CALLBACK_ERROR,
+    BUILTIN_CALLBACK_TRACE,
+    BUILTIN_CFUNC_CALL,
 } BuiltinId;
 
 /* What sema learned about a node, kept apart from the syntax: a freshly

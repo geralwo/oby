@@ -55,9 +55,11 @@ Supported source C types are bool, byte, int8, uint16, signed/unsigned 32/64-bit
 float/double, void, typed/opaque data pointers and naturally laid out nonempty
 structs, including large and nested structs. Define struct fields with ordinary
 Oby syntax; no second layout description is required. Strings, managed arrays,
-objects and functions are not C values. C bool parameters, results and fields
+objects and ordinary Oby functions are not C values. Typed `cfunc<Fn>` values
+represent C function pointers; owning `Callback<Fn>` bridges are described in
+[C callbacks](c-callbacks.md). C bool parameters, results and fields
 use the native [bool](bool.md) type with canonical 0/1 storage. Enums, unsupported integer widths,
-callbacks, varargs, unions, bitfields and packed/explicit alignment remain outside
+C variadics, va_list, unions, bitfields and packed/explicit alignment remain outside
 this initial subset. Fixed C array fields use existing inline packed storage,
 including nested arrays, arrays of inline structs and plain char byte storage;
 see [inline C arrays](c-inline-arrays.md). Pointer-element and flexible/variable

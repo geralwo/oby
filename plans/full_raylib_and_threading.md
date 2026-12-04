@@ -5,12 +5,56 @@ runtime-context/callable-entry foundation, compiler concurrency summaries, and
 scoped helper/capture proofs, isolated host entry, owned tasks and initial
 language Thread spawn/join and recoverable outcomes are implemented.
 Native bool, int8, uint16 and their C ABI/bindgen mappings are implemented below.
-Bindgen also supports inline C array fields through existing packed storage.
+Bindgen supports inline C arrays and typed C function pointers; owning callback
+bridges support reentry and checked foreign-thread contexts.
 
 Implementation started after checkpoint commit `4e35a25`. API inventory work is
 in `d7e7c91`; typed parameter packs are implemented as described below. Further
-C ABI support, callbacks/variadics, audio integration and full raylib generation
+C ABI support, variadics/va_list, audio integration and full raylib generation
 remain pending.
+
+### Progress: typed C pointers and owning callback bridges
+
+The user approved `cfunc<Fn>` and `Callback<Fn>`, then approved `error()` and
+`trace()` for retained callback failures. The compiler distinguishes a raw C
+pointer from an Oby callable, validates C-compatible signatures and preserves
+signature-sensitive ABI fingerprints. Direct pointer calls and pointer fields,
+arguments/results, source emission, editor type highlights and source-only
+package metadata are implemented. Format 37 owns the new instructions/schema.
+
+Callback owns the executable bridge and moved callable/captured graph. The
+existing transfer proof now has an ownership-only entry for retained synchronous
+callables, without requiring worker body/native effects. Same-thread callbacks
+reenter the original VM. C-owned threads use preallocated isolated contexts,
+immutable function dependencies and scoped C input borrows after validating the
+existing artifact concurrency contracts. Unreviewed globals/native effects are
+rejected remotely, and overlapping calls on different threads fail safely.
+
+Failures return safe zero C results, propagate to synchronous Oby callers, and
+retain the first error/trace for synchronized polling. Active destruction is
+rejected and deferred beyond the observed outer C call (or host VM close for
+unobserved callers). Native registration/removal remains the upstream API's
+responsibility: raw pointers do not retain owners or automatically unregister.
+
+Tests cover C ABI/register/stack marshalling, narrow scalars and aggregates,
+retained pointers, owned closures, nested C calls, foreign pthread entry, scoped
+pointer writes, global-effect rejection, errors, images/emitted source/relocated
+bundles, host entry after producer disposal, allocation/executable-bridge failure
+and active-destruction cleanup. A real pinned raylib SaveFileText callback passes
+registration, invocation and removal without creating a physical file.
+
+Verification: **392 passed, 0 failed**; standalone frontend/VM archives build.
+ASan/UBSan with leak detection and ThreadSanitizer pass the callback host,
+language/ownership, active-cleanup and allocation-failure cases plus the existing
+concurrency/runtime suite. The generated C fixture also passes the sanitized CLI,
+including the real pinned file callback. A clean checkout with only this patch
+builds and passes callback source and generated C/relocated-artifact fixtures.
+
+The pinned inventory now generates and compiler-checks 616/619 declarations.
+The remaining signature blockers are TraceLog/TextFormat C variadics and the
+logging callback's target-specific CVaList borrow. This remains declaration
+coverage: constants, opaque identity, foreign-buffer views, audio real-time
+validation and final package/FactionWars acceptance gates are still outstanding.
 
 ### Progress: signed byte scalar interoperability
 
@@ -741,7 +785,7 @@ native declarations without concurrency contracts are not implicitly thread-safe
 
 ### C function pointers and callbacks
 
-- Distinguish an Oby callable from a typed C function-pointer value. Proposed
+- Distinguish an Oby callable from a typed C function-pointer value. Approved
   forms: `cfunc<Fn>` for an ABI pointer and `Callback<Fn>` for an owning callback
   registration/trampoline. Neither reinterprets an Oby closure pointer as C code.
 - Use libffi closures with explicit executable allocation failure handling.

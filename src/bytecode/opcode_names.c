@@ -3,6 +3,11 @@
 /* Designated by the enum, so a renamed opcode fails to compile; the array is
    unsized and the assert below catches a new opcode that has no name yet. */
 static const char *const NAMES[] = {
+    [OP_CALLBACK_NEW] = "CALLBACK_NEW",
+    [OP_CALLBACK_ERROR] = "CALLBACK_ERROR",
+    [OP_CALLBACK_TRACE] = "CALLBACK_TRACE",
+    [OP_CALLBACK_POINTER] = "CALLBACK_POINTER",
+    [OP_CFUNC_CALL] = "CFUNC_CALL",
     [OP_THREAD_SPAWN] = "THREAD_SPAWN",
     [OP_THREAD_JOIN] = "THREAD_JOIN",
     [OP_THREAD_JOIN_RESULT] = "THREAD_JOIN_RESULT",

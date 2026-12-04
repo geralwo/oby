@@ -9,6 +9,7 @@ typedef struct { size_t environment, value; } CaptureEdge;
 typedef struct {
     Sema *sema;
     Array *roots, *bindings, *handoffs, *captures;
+    bool ownership_only;
     unsigned control_depth;
     size_t region, next_region;
     ASTNode *failure;
@@ -220,14 +221,14 @@ static void handoff(Proof *proof, ASTNode *node, size_t id) {
     if (callable) {
         ASTNode *function = value && value->creation->kind == AST_FUNC_LITERAL ? value->creation :
             concurrency_callable_implementation(proof->sema, node);
-        if (!function || concurrency_callable_body_effects(proof->sema, function)) {
+        if (!function || (!proof->ownership_only && concurrency_callable_body_effects(proof->sema, function))) {
             fail(proof, node, "callable body has unverified concurrency effects"); return;
         }
-        if (function->sema.concurrency_calls_native) {
+        if (!proof->ownership_only && function->sema.concurrency_calls_native) {
             fail(proof, node, "callable needs reviewed native parameter lifetime contracts"); return;
         }
         uint32_t result_shape = concurrency_transfer_requirements(function->type->ret);
-        if (result_shape & (CONCURRENCY_TRANSFER_BORROWED | CONCURRENCY_TRANSFER_UNKNOWN | CONCURRENCY_TRANSFER_CALLABLE)) {
+        if (!proof->ownership_only && (result_shape & (CONCURRENCY_TRANSFER_BORROWED | CONCURRENCY_TRANSFER_UNKNOWN | CONCURRENCY_TRANSFER_CALLABLE))) {
             fail(proof, node, "callable result requires a scoped return/transfer proof"); return;
         }
         if (!value && !array_length(function->sema.upvalues)) return; /* immutable program code */
@@ -491,8 +492,8 @@ static void statement(Proof *proof, ASTNode *node) {
     expression(proof, node);
 }
 
-bool concurrency_require_transfers(Sema *sema, ASTNode *region, const ConcurrencyTransfer *values, size_t count) {
-    Proof proof = {.sema = sema, .roots = array_new(sizeof(Root)), .bindings = array_new(sizeof(TransferBinding)),
+static bool require_transfers(Sema *sema, ASTNode *region, const ConcurrencyTransfer *values, size_t count, bool ownership_only) {
+    Proof proof = {.sema = sema, .ownership_only = ownership_only, .roots = array_new(sizeof(Root)), .bindings = array_new(sizeof(TransferBinding)),
         .handoffs = array_new(sizeof(Handoff)), .captures = array_new(sizeof(CaptureEdge))};
     if (!sema->concurrency_valid || !region || (count && !values)) fail(&proof, region, "transfer needs a checked concrete region");
     if (!proof.roots || !proof.bindings || !proof.handoffs || !proof.captures) fail(&proof, region, "out of memory proving transfer");
@@ -528,4 +529,11 @@ bool concurrency_require_transfers(Sema *sema, ASTNode *region, const Concurrenc
     diag_set_source(sema->diag, old_file, old_source);
     sema->had_error = true;
     return false;
+}
+
+bool concurrency_require_transfers(Sema *sema, ASTNode *region, const ConcurrencyTransfer *values, size_t count) {
+    return require_transfers(sema, region, values, count, false);
+}
+bool concurrency_require_callable_ownership(Sema *sema, ASTNode *region, const ConcurrencyTransfer *values, size_t count) {
+    return require_transfers(sema, region, values, count, true);
 }

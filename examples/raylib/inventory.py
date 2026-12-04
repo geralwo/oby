@@ -121,10 +121,19 @@ def inventory(header, library, binding=None, target=TARGET, clang_args=(), clang
             return set() if type_.get_size() == 1 and type_.get_align() == 1 else {"c_bool"}
         if kind == ci.TypeKind.ENUM:
             return {"enum_type"}
-        if kind in {ci.TypeKind.FUNCTIONPROTO, ci.TypeKind.FUNCTIONNOPROTO}:
+        if kind == ci.TypeKind.FUNCTIONNOPROTO:
             return {"function_pointer"}
+        if kind == ci.TypeKind.FUNCTIONPROTO:
+            needed = requirements(type_.get_result(), result=True, seen=seen)
+            if type_.is_function_variadic(): needed.add("variadic_callback")
+            args = list(type_.argument_types())
+            if len(args) > 64: needed.add("callback_argument_count")
+            for argument in args: needed |= requirements(argument, seen=seen)
+            return needed
         if kind == ci.TypeKind.POINTER:
             inner = type_.get_pointee().get_canonical()
+            if inner.kind == ci.TypeKind.RECORD and inner.get_declaration().spelling == "__va_list_tag":
+                return {"c_va_list"}
             if inner.kind in {ci.TypeKind.CHAR_S, ci.TypeKind.CHAR_U, ci.TypeKind.SCHAR}:
                 return set()
             if inner.kind == ci.TypeKind.RECORD and inner.get_size() < 0:

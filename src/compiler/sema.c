@@ -653,10 +653,31 @@ static void bind_type_parameters(Sema *s, Scope *scope, Array *names, Array *arg
     }
 }
 
+static bool source_c_type(Sema *s, Type *type, bool result, unsigned depth);
+static bool source_c_signature(Sema *s, Type *signature, unsigned depth) {
+    if (!signature || signature->referent || signature->kind != TYPE_FUNC || depth > 48 ||
+        signature->param_count > 64 || !source_c_type(s, signature->ret, true, depth + 1)) return false;
+    for (size_t i = 0; i < signature->param_count; i++)
+        if (type_param_moves(signature, i) || !source_c_type(s, signature->params[i], false, depth + 1)) return false;
+    return true;
+}
+
 static Type *resolve_type_node(Sema *s, ASTNode *node, Scope *scope) {
     if (!node) return s->types.void_type;
     if (node->kind == AST_PATH && array_length(node->as.path.parts) == 1) {
         PathSegment *part = array_get(node->as.path.parts, 0);
+        if (strcmp(part->name, "cfunc") == 0 && part->type_args) {
+            if (array_length(part->type_args) != 1) {
+                sema_error(s, node->token, "cfunc<T> requires one function type argument");
+                return node->type = s->types.unknown;
+            }
+            Type *signature = resolve_type_node(s, *(ASTNode **)array_get(part->type_args, 0), scope);
+            if (signature->kind != TYPE_UNKNOWN && !source_c_signature(s, signature, 0)) {
+                sema_error(s, node->token, "cfunc<T> requires a concrete function signature using C-compatible types");
+                return node->type = s->types.unknown;
+            }
+            return node->type = signature->kind == TYPE_UNKNOWN ? signature : type_cfunc(&s->types, signature);
+        }
         if (strcmp(part->name, "ref") == 0 && part->type_args) {
             if (array_length(part->type_args) != 1) {
                 sema_error(s, node->token, "ref<T> requires one type argument");
@@ -1066,7 +1087,7 @@ static bool assignable(Sema *s, Type *target, Type *value) {
        (`return f()` inside a `-> void` function). */
     if (value->kind == TYPE_VOID) return target->kind == TYPE_VOID;
     /* `null` fits any tagged type; nothing but `null` fits the `null` type. */
-    if (value->kind == TYPE_NULL) return type_is_tagged(target);
+    if (value->kind == TYPE_NULL) return type_is_tagged(target) || target->kind == TYPE_CFUNC;
     if (target->kind == TYPE_NULL) return value->kind == TYPE_NULL;
     /* The open base `object`: any *tagged* value fits it, and only a tagged
        one — the slot is a pointer, so a packed value (a scalar or an
@@ -1474,7 +1495,7 @@ static void collect_packed_def(Sema *s, ASTNode *stmt) {
             ASTNode *field = *(ASTNode **)array_get(fields, i);
             Type *ft = resolve_type_node(s, field->as.param.type, s->global);
             if (!ft || (!ft->referent &&
-                ft->kind != TYPE_PACKED && ft->kind != TYPE_ENUM) || ft == t) {
+                ft->kind != TYPE_PACKED && ft->kind != TYPE_ENUM && ft->kind != TYPE_CFUNC) || ft == t) {
                 sema_error(s, field->token, "struct fields require an inline value type");
                 continue;
             }
@@ -1644,7 +1665,7 @@ static void check_alias_type_names(Sema *s, ASTNode *node, Scope *params, Symbol
     Array *parts = node->as.path.parts;
     if (array_length(parts) == 0) return;
     PathSegment *first = (PathSegment *)array_get(parts, 0);
-    if (strcmp(first->name, "ref") == 0 && first->type_args) {
+    if ((!strcmp(first->name, "ref") || !strcmp(first->name, "cfunc")) && first->type_args) {
         if (array_length(first->type_args) != 1) sema_error(s, node->token, "ref<T> requires one type argument");
         for (size_t i = 0; i < array_length(first->type_args); i++)
             check_alias_type_names(s, *(ASTNode **)array_get(first->type_args, i), params, self);
@@ -1821,6 +1842,7 @@ static void collect_types(Sema *s, ASTNode *program, const char *dir) {
                 t->super_node = stmt->as.type_def.super_type;
                 t->src_file = s->diag->file;
                 t->src_source = s->diag->source;
+                t->callback_handle = s->loading_prelude && !strcmp(name, "Callback");
                 t->thread_handle = s->loading_prelude && !strcmp(name, "Thread");
                 t->thread_outcome = s->loading_prelude && !strcmp(name, "ThreadOutcome");
                 stmt->type = t;
@@ -2514,6 +2536,7 @@ static bool source_c_type(Sema *s, Type *type, bool result, unsigned depth) {
     if (!type || depth > 48) return false;
     if (type_is_storage_reference(type)) return source_c_type(s, type->referent, true, depth + 1);
     if (type->referent) return false;
+    if (type->kind == TYPE_CFUNC) return source_c_signature(s, type->base, depth + 1);
     if (type->kind == TYPE_VOID) return result;
     if (type->kind != TYPE_PACKED) return false;
     if (!type->count)
@@ -4398,7 +4421,7 @@ static bool signature_has_unknown(Type *type, unsigned depth) {
     if (!type || depth > SEMA_MAX_INST_DEPTH) return true;
     if (type->referent) return signature_has_unknown(type->referent, depth + 1);
     if (type->kind == TYPE_UNKNOWN) return true;
-    if (type->kind == TYPE_ARRAY) return signature_has_unknown(type->base, depth + 1);
+    if (type->kind == TYPE_ARRAY || type->kind == TYPE_CFUNC) return signature_has_unknown(type->base, depth + 1);
     if (type->kind == TYPE_FUNC) {
         for (size_t i = 0; i < type->param_count; i++)
             if (signature_has_unknown(type->params[i], depth + 1)) return true;
@@ -4799,6 +4822,12 @@ static bool unify_param(Sema *s, Array *names, Type **binds, ASTNode *decl,
             }
             binds[idx] = actual;
             return true;
+        }
+        if (!strcmp(first->name, "cfunc") && first->type_args) {
+            if (actual->kind != TYPE_CFUNC || array_length(first->type_args) != 1) {
+                sema_error(s, at, "expected a matching cfunc<T> pointer"); return false;
+            }
+            return unify_param(s, names, binds, *(ASTNode **)array_get(first->type_args, 0), actual->base, scope, at);
         }
         /* A generic type name: the argument must be one of its instances, whose
            own arguments bind this function's parameters (`Box<T>` against
@@ -5994,6 +6023,40 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
         case AST_CALL: {
             expand_value_arguments(s, node, scope);
             if (node->sema.builtin >= BUILTIN_THREAD_SPAWN && node->sema.builtin <= BUILTIN_THREAD_OUTCOME_VALUE) return node->type;
+            if (node->sema.builtin >= BUILTIN_CALLBACK_NEW && node->sema.builtin <= BUILTIN_CFUNC_CALL) return node->type;
+            const char *callback_entry = simple_path_name(node->as.call.callee);
+            if (callback_entry && (!strcmp(callback_entry, "__callback_new") || !strcmp(callback_entry, "__callback_pointer") || !strcmp(callback_entry, "__callback_error") || !strcmp(callback_entry, "__callback_trace"))) {
+                ProgramUnit *unit = unit_for_file(s, s->diag->file);
+                if (!unit || !unit->is_prelude || array_length(node->as.call.args) != 1) {
+                    sema_error(s, node->token, "callback entry primitive is private to the prelude");
+                    return node->type = s->types.unknown;
+                }
+                ASTNode *argument = *(ASTNode **)array_get(node->as.call.args, 0);
+                Type *actual = check_expr(s, argument, scope);
+                bool create = !strcmp(callback_entry, "__callback_new");
+                Type *signature = create ? actual : type_is_callback(actual) ? *(Type **)array_get(actual->type_args, 0) : NULL;
+                if (!source_c_signature(s, signature, 0)) {
+                    sema_error(s, node->token, "Callback<T> requires an exact C-compatible function signature");
+                    return node->type = s->types.unknown;
+                }
+                if (create) {
+                    Symbol *name = scope_lookup_local(s->global, "Callback");
+                    Array *args = arena_array_new(s->arena, sizeof(Type *)); array_push(args, &signature);
+                    node->type = instantiate_template(s, name->type, args, node->token);
+                    node->sema.builtin = BUILTIN_CALLBACK_NEW;
+                } else {
+                    node->type = type_cfunc(&s->types, signature);
+                    node->sema.builtin = BUILTIN_CALLBACK_POINTER;
+                    if (!strcmp(callback_entry, "__callback_error") || !strcmp(callback_entry, "__callback_trace")) {
+                        node->type = s->types.string;
+                        node->sema.builtin = !strcmp(callback_entry, "__callback_trace") ? BUILTIN_CALLBACK_TRACE : BUILTIN_CALLBACK_ERROR;
+                    }
+                }
+                Type **parameters = arena_alloc(s->arena, sizeof *parameters); *parameters = actual;
+                bool move = create;
+                node->as.call.callee->type = type_func_modes(&s->types, parameters, &move, 1, node->type);
+                return node->type;
+            }
             ASTNode *thread_core = node->as.call.callee;
             Array *thread_parts = thread_core->kind == AST_PATH ? thread_core->as.path.parts : NULL;
             size_t thread_argc = array_length(node->as.call.args);
@@ -6247,7 +6310,8 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
                 size_t cn = array_length(cp);
                 bool member_value =
                     cn >= 2 && !((PathSegment *)array_get(cp, cn - 1))->is_static;
-                if (!member_value) {
+                Symbol *pointer_symbol = resolve_path_symbol(cp, cn, scope);
+                if (!member_value && !(pointer_symbol && pointer_symbol->type && pointer_symbol->type->kind == TYPE_CFUNC)) {
                     callee = resolve_call_overload(s, node->as.call.callee, args, arg_types, argc, scope);
                     if (callee) {
                         node->as.call.callee->type = callee;
@@ -6261,6 +6325,11 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
                 s->in_callee++;
                 callee = check_expr(s, node->as.call.callee, scope);
                 s->in_callee--;
+                if (callee && callee->kind == TYPE_CFUNC) {
+                    node->sema.builtin = BUILTIN_CFUNC_CALL;
+                    callee = callee->base;
+                    coerce_call_args(s, scope, args, callee);
+                }
                 if (callee && callee->kind == TYPE_FUNC) {
                     if (argc != callee->param_count) {
                         sema_error(s, node->token, "expected %zu argument%s, got %zu",
@@ -6460,13 +6529,13 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
             Type *l = check_expr(s, node->as.binary.left, scope);
             Type *r = check_expr(s, node->as.binary.right, scope);
             bool pointer_compare = (op == TOKEN_EQUAL_EQUAL || op == TOKEN_BANG_EQUAL) &&
-                ((l->referent && (r == l || r->kind == TYPE_NULL)) ||
-                 (r->referent && l->kind == TYPE_NULL));
+                (((l->referent || l->kind == TYPE_CFUNC) && (r == l || r->kind == TYPE_NULL)) ||
+                 ((r->referent || r->kind == TYPE_CFUNC) && l->kind == TYPE_NULL));
             if (!pointer_compare) {
                 l = reference_read(s, node->as.binary.left, l);
                 r = reference_read(s, node->as.binary.right, r);
             }
-            if (pointer_compare && (type_is_storage_reference(l) || type_is_storage_reference(r))) {
+            if (pointer_compare && (type_is_storage_reference(l) || type_is_storage_reference(r) || l->kind == TYPE_CFUNC || r->kind == TYPE_CFUNC)) {
                 node->type = s->types.bool_type;
                 return node->type;
             }

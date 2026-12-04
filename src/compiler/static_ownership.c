@@ -181,7 +181,7 @@ static unsigned expression(Ownership *o, ASTNode *node) {
         break;
     case AST_CALL: {
         Array *args = node->as.call.args;
-        if (node->sema.builtin == BUILTIN_THREAD_SPAWN) {
+        if (node->sema.builtin == BUILTIN_THREAD_SPAWN || node->sema.builtin == BUILTIN_CALLBACK_NEW) {
             for (size_t i = 0; i < array_length(args); i++) {
                 ASTNode *argument = *(ASTNode **)array_get(args, i);
                 unsigned value = expression(o, argument);
