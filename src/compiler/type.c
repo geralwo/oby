@@ -161,7 +161,7 @@ bool type_param_moves(const Type *type, size_t index) {
 Type *type_func_modes(TypeContext *tc, Type **params, const bool *moves, size_t count, Type *ret) {
     for (size_t i = 0; i < array_length(tc->all); i++) {
         Type *known = *(Type **)array_get(tc->all, i);
-        if (known->referent || known->kind != TYPE_FUNC || known->param_count != count || known->ret != ret) continue;
+        if (known->referent || known->kind != TYPE_FUNC || known->c_variadic || known->param_count != count || known->ret != ret) continue;
         bool equal = true;
         for (size_t j = 0; j < count; j++)
             if (known->params[j] != params[j] || type_param_moves(known, j) != (moves && moves[j] && type_owns_value(params[j]))) equal = false;
@@ -178,6 +178,19 @@ Type *type_func_modes(TypeContext *tc, Type **params, const bool *moves, size_t 
     return type;
 }
 
+Type *type_c_variadic(TypeContext *tc, Type **params, size_t count, Type *ret, size_t fixed) {
+    for (size_t i = 0; i < array_length(tc->all); i++) {
+        Type *known = *(Type **)array_get(tc->all, i);
+        if (known->referent || known->kind != TYPE_FUNC || !known->c_variadic || known->param_count != count || known->ret != ret || known->c_fixed != fixed) continue;
+        bool equal = true;
+        for (size_t j = 0; j < count; j++) if (known->params[j] != params[j]) equal = false;
+        if (equal) return known;
+    }
+    Type *type = type_new(tc, TYPE_FUNC, "func");
+    type->params = params; type->param_count = count; type->ret = ret;
+    type->c_variadic = true; type->c_fixed = fixed;
+    return type;
+}
 Type *type_template(TypeContext *tc, const char *name, Array *params) {
     Type *t = type_obj(tc, name);
     if (!t) return NULL;
@@ -316,6 +329,7 @@ void type_str(const Type *t, char *buf, size_t cap) {
                 size_t used = strlen(buf);
                 type_str(t->params[i], buf + used, cap - used);
             }
+            if (t->c_variadic) strncat(buf, t->param_count ? ", ..." : "...", cap - strlen(buf) - 1);
             strncat(buf, ") -> ", cap - strlen(buf) - 1);
             size_t used = strlen(buf);
             type_str(t->ret, buf + used, cap - used);

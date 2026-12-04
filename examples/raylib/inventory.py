@@ -199,8 +199,8 @@ def inventory(header, library, binding=None, target=TARGET, clang_args=(), clang
                 needed |= blockers
                 parameters.append({"name": param.spelling, "type": param.type.spelling, "abi_type": abi_type.spelling,
                                    "requires": sorted(blockers)})
-            if cursor.type.is_function_variadic():
-                needed.add("variadic_call")
+            if cursor.type.is_function_variadic() and not parameters:
+                needed.add("variadic_fixed_parameter")
             if cursor.storage_class == ci.StorageClass.STATIC or cursor.is_definition():
                 needed.add("not_exported_declaration")
             functions.append({"name": cursor.spelling, "result": cursor.result_type.spelling,

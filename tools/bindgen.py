@@ -160,13 +160,13 @@ def generate(args):
         for f in functions:
             try:
                 if f.storage_class == ci.StorageClass.STATIC or f.is_definition(): raise Unsupported('inline/static definitions are not exported C functions')
-                if f.type.is_function_variadic(): raise Unsupported('variadic functions require an adapter')
                 if cc(f.type) not in (0,1): raise Unsupported('non-default calling conventions require an adapter')
                 hint=overrides.get(f.spelling,{})
                 if set(hint)-{'alias'}:
                     raise Unsupported('self-contained bindings use actual C types; convert Strings with to_cstr() and manage buffers/resources explicitly (or select --legacy-manifest for old conversion hints)')
                 symbol=ident(f.spelling)
                 params=[type_name(t)+' '+ident(p.spelling or f'arg{i}') for i,(p,t) in enumerate(zip(f.get_arguments(), f.type.get_canonical().argument_types()))]
+                if f.type.is_function_variadic(): params.append('...')
                 result=type_name(f.result_type)
                 lines.append('    '+symbol+'('+', '.join(params)+')'+(' -> '+result if result!='void' else ''))
                 alias=ident(hint.get('alias',args.native_prefix+symbol))

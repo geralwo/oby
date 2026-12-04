@@ -307,13 +307,16 @@ NativeForeign *native_foreign_read(Json *types, Json *exports, char *error, size
         c->result = describe(p, text(member(e->value, "result")), 0);
         if (!ok || !c->result || c->result->abi.kind == NATIVE_ABI_ARRAY) { ok = false; break; }
         NativeAbiFunction abi = {c->argc, abi_args, &c->result->abi};
-        d->abi_hash = native_abi_hash(&abi);
+        Json *variadic = member(e->value, "variadic");
+        bool is_variadic = variadic && variadic->type == json_type_true;
+        size_t fixed = 0;
+        if (is_variadic && (!number(member(e->value, "fixed_parameters"), &fixed) || !fixed || fixed > c->argc || c->c_argc != c->argc)) { ok = false; break; }
+        d->abi_hash = is_variadic ? native_abi_variadic_hash(&abi, fixed) : native_abi_hash(&abi);
         d->returns_owned = c->result->abi.kind == NATIVE_ABI_STRING;
         Json *owned = member(e->value, "returns_owned");
         if (owned && owned->type != (d->returns_owned ? json_type_true : json_type_false)) { ok = false; break; }
-        Json *variadic = member(e->value, "variadic");
         Json *convention = member(e->value, "calling_convention");
-        if ((variadic && variadic->type != json_type_false) ||
+        if ((variadic && variadic->type != json_type_false && variadic->type != json_type_true) ||
             (convention && (!text(convention) || strcmp(text(convention), "c")))) { ok = false; break; }
         const char *hash = text(member(e->value, "abi_hash"));
         if (member(e->value, "abi_hash") && !hash) { ok = false; break; }
@@ -321,7 +324,9 @@ NativeForeign *native_foreign_read(Json *types, Json *exports, char *error, size
         if (c->result->abi.size > SIZE_MAX - c->scratch_size - sizeof(ffi_arg) - alignof(max_align_t)) { ok = false; break; }
         c->output = aligned(c->scratch_size, alignof(max_align_t));
         c->scratch_size = c->output + (c->result->abi.size > sizeof(ffi_arg) ? c->result->abi.size : sizeof(ffi_arg));
-        ok = d->abi_hash && ffi_prep_cif(&c->cif, FFI_DEFAULT_ABI, (unsigned)c->c_argc, c->result->c, c->c_args) == FFI_OK;
+        ok = d->abi_hash && (is_variadic ?
+            ffi_prep_cif_var(&c->cif, FFI_DEFAULT_ABI, (unsigned)fixed, (unsigned)c->c_argc, c->result->c, c->c_args) :
+            ffi_prep_cif(&c->cif, FFI_DEFAULT_ABI, (unsigned)c->c_argc, c->result->c, c->c_args)) == FFI_OK;
         Json *release = member(e->value, "release");
         if (ok && release) {
             c->release_symbol = copy(p, text(member(release, "symbol")));

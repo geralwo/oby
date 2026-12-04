@@ -655,7 +655,7 @@ static void bind_type_parameters(Sema *s, Scope *scope, Array *names, Array *arg
 
 static bool source_c_type(Sema *s, Type *type, bool result, unsigned depth);
 static bool source_c_signature(Sema *s, Type *signature, unsigned depth) {
-    if (!signature || signature->referent || signature->kind != TYPE_FUNC || depth > 48 ||
+    if (!signature || signature->referent || signature->kind != TYPE_FUNC || signature->c_variadic || depth > 48 ||
         signature->param_count > 64 || !source_c_type(s, signature->ret, true, depth + 1)) return false;
     for (size_t i = 0; i < signature->param_count; i++)
         if (type_param_moves(signature, i) || !source_c_type(s, signature->params[i], false, depth + 1)) return false;
@@ -1117,6 +1117,7 @@ static bool assignable(Sema *s, Type *target, Type *value) {
             (type_is_subtype(value->base, target->base) || type_is_subtype(target->base, value->base))) return false;
         return assignable(s, target->base, value->base);
     }
+    if (target->kind == TYPE_FUNC && value->kind == TYPE_FUNC && (target->c_variadic || value->c_variadic)) return false;
     /* Function types are structural: same arity, and each parameter and the
        return type assignable (lenient, matching numeric coercion). */
     if (target->kind == TYPE_FUNC && value->kind == TYPE_FUNC) {
@@ -1250,7 +1251,7 @@ static Type *native_abi_type(Sema *s, Type *type) {
     if (type->kind == TYPE_FUNC) {
         Type **params = arena_alloc(s->arena, (type->param_count ? type->param_count : 1) * sizeof *params);
         for (size_t i = 0; i < type->param_count; i++) params[i] = native_abi_type(s, type->params[i]);
-        return type_func(&s->types, params, type->param_count, native_abi_type(s, type->ret));
+        return type->c_variadic ? type_c_variadic(&s->types, params, type->param_count, native_abi_type(s, type->ret), type->c_fixed) : type_func(&s->types, params, type->param_count, native_abi_type(s, type->ret));
     }
     return type;
 }
@@ -2156,6 +2157,7 @@ static void collect_member_assign_inner(Sema *s, ASTNode *node, Type *owner, Sco
     } else if (value && value->kind == AST_EXTERN_DEF) {
         if (!is_static) add_receiver_if_method(s, value, owner, NULL);
         mt = func_type_from_params(s, value->as.extern_def.params, value->as.extern_def.ret_type, scope, true);
+        if (value->as.extern_def.c_variadic) sema_error(s, value->token, "C variadic declarations require extern C");
         value->type = mt;
         kind = SYM_FUNC;
         is_func = true;
@@ -2738,6 +2740,7 @@ static void collect_defs(Sema *s, ASTNode *program) {
                 } else if (value && value->kind == AST_EXTERN_DEF) {
                     Type *ft = func_type_from_params(s, value->as.extern_def.params,
                                                      value->as.extern_def.ret_type, s->global, true);
+                    if (value->as.extern_def.c_variadic) sema_error(s, value->token, "C variadic declarations require extern C");
                     value->type = ft;
                     stmt->type = ft;
                     int id = declaration_find(s, value->as.extern_def.name);
@@ -2808,6 +2811,10 @@ static void collect_defs(Sema *s, ASTNode *program) {
             case AST_EXTERN_DEF: {
                 Type *ft = func_type_from_params(s, stmt->as.extern_def.params,
                                                  stmt->as.extern_def.ret_type, s->global, true);
+                if (stmt->as.extern_def.c_variadic) {
+                    if (!stmt->as.extern_def.library || !ft->param_count) sema_error(s, stmt->token, "C variadic declarations require extern C and at least one fixed parameter");
+                    ft = type_c_variadic(&s->types, ft->params, ft->param_count, ft->ret, ft->param_count);
+                }
                 stmt->type = ft;
                 int id = register_source_native(s, stmt, ft);
                 if (id < 0)
@@ -4729,6 +4736,8 @@ static Type *segment_type(Sema *s, Symbol *sym, PathSegment *seg, Scope *scope, 
     if (seg && seg->type_args && !(sym && sym->is_generic && sym->is_method && !s->in_callee))
         return resolve_type_args(s, sym, seg->type_args, scope, at);
     Type *t = sym ? sym->type : NULL;
+    if (t && t->kind == TYPE_FUNC && t->c_variadic && !s->in_callee)
+        sema_error(s, at, "C variadic declarations must be called directly; use a named Oby wrapper for a function value");
     if (t && t->is_template) {
         sema_error(s, at, "'%s' expects type arguments ('%s<...>')", sym->name, sym->name);
         return s->types.unknown;
@@ -5543,6 +5552,73 @@ static void coerce_call_args(Sema *s, Scope *scope, Array *args, Type *ft) {
 }
 
 /* A method call's own explicit type arguments: `xs.map<int>(f)`. */
+static Type *c_variadic_call(Sema *s, ASTNode *node, Symbol *root, Scope *scope) {
+    Type *declared = root->type; size_t argc = array_length(node->as.call.args), fixed = declared->c_fixed;
+    if (argc < fixed || argc > 64) {
+        sema_error(s, node->token, "C variadic call requires %zu to 64 arguments", fixed); return node->type = s->types.unknown;
+    }
+    Type **parameters = arena_alloc(s->arena, (argc ? argc : 1) * sizeof *parameters);
+    if (!parameters) { sema_error(s, node->token, "out of memory specializing C variadic call"); return node->type = s->types.unknown; }
+    for (size_t i = 0; i < argc; i++) {
+        ASTNode *argument = *(ASTNode **)array_get(node->as.call.args, i);
+        if (i < fixed) {
+            parameters[i] = declared->params[i];
+            Type *actual = check_expr_as(s, argument, scope, parameters[i]);
+            if (!assignable(s, parameters[i], actual)) sema_error(s, argument->token, "C fixed argument %zu has the wrong type", i + 1);
+        } else {
+            Type *type = argument->type ? argument->type : check_expr(s, argument, scope);
+            if (type && type->kind == TYPE_ENUM) type = type->base;
+            if (type && type->kind == TYPE_PACKED && !type->count && source_c_type(s, type, false, 0)) {
+                parameters[i] = type->is_float ? s->types.double_type : type->size < 4 ? s->types.int_type : type;
+            } else if ((type_is_storage_reference(type) || (type && type->kind == TYPE_CFUNC)) && source_c_type(s, type, false, 0)) parameters[i] = type;
+            else {
+                sema_error(s, argument->token, "C variadic arguments require scalar values or explicit C pointers; convert Strings with to_cstr()");
+                return node->type = s->types.unknown;
+            }
+        }
+    }
+    Type *signature = type_c_variadic(&s->types, parameters, argc, declared->ret, fixed);
+    uint64_t hash = type_native_abi_hash(s->arena, signature);
+    if (!hash) { sema_error(s, node->token, "unsupported C variadic argument layout"); return node->type = s->types.unknown; }
+    const NativeDecl *original = native_catalog_at(&s->natives, root->native_id);
+    char name[768], text[8192];
+    snprintf(name, sizeof name, "%s_v%016llx", original->name, (unsigned long long)hash);
+    type_str(signature, text, sizeof text);
+    if (strlen(name) == sizeof name - 1 || strlen(text) == sizeof text - 1) {
+        sema_error(s, node->token, "C variadic call signature is too long"); return node->type = s->types.unknown;
+    }
+    int id = declaration_find(s, name);
+    ASTNode *declaration = NULL;
+    if (id < 0) {
+        const SourceNative *source = NULL;
+        for (size_t i = 0; i < array_length(s->source_natives); i++) {
+            SourceNative *item = array_get(s->source_natives, i);
+            if (item->declaration->sema.native_id == root->native_id) { source = item; break; }
+        }
+        NativeDecl *items = arena_alloc(s->arena, (s->natives.count + 1) * sizeof *items);
+        declaration = arena_alloc(s->arena, sizeof *declaration);
+        if (!source || !items || !declaration) { sema_error(s, node->token, "cannot specialize a non-source C variadic declaration"); return node->type = s->types.unknown; }
+        SourceNative copy = *source;
+        *declaration = *source->declaration; declaration->type = signature;
+        id = (int)s->natives.count; declaration->sema.native_id = id;
+        memcpy(items, s->natives.items, s->natives.count * sizeof *items);
+        items[id] = (NativeDecl){arena_strndup(s->arena, name, strlen(name)), arena_strndup(s->arena, text, strlen(text)), true, false, hash};
+        s->natives = (NativeCatalog){items, s->natives.count + 1};
+        copy.declaration = declaration;
+        if (array_push(s->source_natives, &copy)) { sema_error(s, node->token, "out of memory recording C variadic import"); return node->type = s->types.unknown; }
+    } else for (size_t i = 0; i < array_length(s->source_natives); i++) {
+        SourceNative *item = array_get(s->source_natives, i);
+        if (item->declaration->sema.native_id == id) { declaration = item->declaration; break; }
+    }
+    Symbol *instance = arena_alloc(s->arena, sizeof *instance);
+    if (!instance) { sema_error(s, node->token, "out of memory specializing C variadic symbol"); return node->type = s->types.unknown; }
+    *instance = *root; instance->type = signature; instance->native_id = id; instance->next = NULL; instance->decl = declaration;
+    node->as.call.callee->sym = instance; node->as.call.callee->type = signature;
+    if (node->as.call.callee->sema.syms && array_length(node->as.call.callee->sema.syms))
+        *(Symbol **)array_back(node->as.call.callee->sema.syms) = instance;
+    node->sema.builtin = BUILTIN_C_VARIADIC_CALL; return node->type = signature->ret;
+}
+
 static Array *method_type_args(ASTNode *callee) {
     if (callee && callee->sema.method_type_args) return callee->sema.method_type_args;
     if (!callee || callee->kind != AST_PATH) return NULL;
@@ -6025,7 +6101,7 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
             expand_value_arguments(s, node, scope);
             if (node->sema.builtin >= BUILTIN_THREAD_SPAWN && node->sema.builtin <= BUILTIN_THREAD_OUTCOME_VALUE) return node->type;
             if (node->sema.builtin >= BUILTIN_CALLBACK_NEW && node->sema.builtin <= BUILTIN_CFUNC_CALL) return node->type;
-            if (node->sema.builtin == BUILTIN_CVARARGS_FORMAT) return node->type;
+            if (node->sema.builtin == BUILTIN_CVARARGS_FORMAT || node->sema.builtin == BUILTIN_C_VARIADIC_CALL) return node->type;
             const char *callback_entry = simple_path_name(node->as.call.callee);
             if (callback_entry && !strcmp(callback_entry, "__cvarargs_format")) {
                 ProgramUnit *unit = unit_for_file(s, s->diag->file);
@@ -6309,6 +6385,12 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
 
             }
 
+            ASTNode *direct_callee = node->as.call.callee;
+            Symbol *direct = direct_callee->kind == AST_PATH ? resolve_path_symbol(direct_callee->as.path.parts, array_length(direct_callee->as.path.parts), scope) : NULL;
+            if (direct && direct->native_id >= 0 && direct->type && direct->type->c_variadic) {
+                s->in_callee++; check_expr(s, direct_callee, scope); s->in_callee--;
+                return c_variadic_call(s, node, direct, scope);
+            }
             /* `obj.method(args)`: a static member function whose first
                parameter is the receiver. On a match the receiver is inserted
                as argument 0 (see `try_method_call`). */

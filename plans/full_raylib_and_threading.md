@@ -1,5 +1,10 @@
 # Complete raylib bindings, typed parameter packs, and general-purpose threading
 
+Priority update (2026-12-04): the user requested libclang before raylib and a
+plan for review before further implementation. See [the libclang-first plan](libclang_first.md).
+The raylib goal and acceptance gates below remain in force; the linked plan
+proposes the new sequence and records the agreed `type Name` incomplete declaration.
+
 Status: implementation in progress; inventory, typed parameter packs, and the
 runtime-context/callable-entry foundation, compiler concurrency summaries, and
 scoped helper/capture proofs, isolated host entry, owned tasks and initial
@@ -12,6 +17,30 @@ Implementation started after checkpoint commit `4e35a25`. API inventory work is
 in `d7e7c91`; typed parameter packs are implemented as described below. Further
 C ABI support, variadics/va_list, audio integration and full raylib generation
 remain pending.
+
+### Progress: direct C variadic calls
+
+Source C declarations now accept a final `...` after at least one fixed parameter.
+Calls specialize native imports by promoted argument signature: narrow integers
+and bool promote to int, float to double; explicit data/cfunc pointers are accepted.
+Managed values, aggregate tails and bare null are rejected. Variadic declarations
+must be called directly; ordinary named Oby wrappers remain available.
+
+The runtime validates fixed-parameter metadata and promoted tails, fingerprints
+both the complete signature and fixed count, and uses ffi_prep_cif_var. Source
+emission, generated packages, editor grammar and image format 39 are updated.
+C oracle tests cover register/stack arguments, zero tails, scalar conversions,
+C pointer/callback tails, signature deduplication and malformed descriptors.
+The real pinned TraceLog/TextFormat fixture exercises direct C varargs together
+with CVaList logging callbacks. Verification: **397 tests pass**, both archives
+build, and focused ASan/UBSan/leak checks pass for variadic diagnostics/metadata,
+native alignment, CVaList borrow failures and callback language entry. The
+sanitized CLI also passes generated C and pinned raylib variadic fixtures.
+The editor grammar has **21 passing corpus cases**.
+
+This completes signature generation for all 619 pinned raylib functions in the
+working inventory, not the full types/constants/audio/game acceptance gates.
+See [direct C variadic calls](../docs/c-varargs.md) for the public contract.
 
 ### Progress: CVaList borrowing and owned formatting
 

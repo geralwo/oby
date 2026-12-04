@@ -328,6 +328,7 @@ ASTNode *ast_clone(Arena *arena, ASTNode *node) {
 
         case AST_EXTERN_DEF:
             c->as.extern_def.library = node->as.extern_def.library;
+            c->as.extern_def.c_variadic = node->as.extern_def.c_variadic;
             c->as.extern_def.name = node->as.extern_def.name;
             c->as.extern_def.params = clone_node_array(arena, node->as.extern_def.params);
             c->as.extern_def.ret_type = ast_clone(arena, node->as.extern_def.ret_type);

@@ -316,16 +316,21 @@ module.exports = grammar({
 
     c_declaration: $ => seq(
       field('name', $.identifier), '(', cont($),
-      optional(seq($.parameter, repeat(seq(',', cont($), $.parameter)))), ')',
+      optional($._c_parameters), ')',
       optional(seq('->', cont($), field('result', $._expression))),
     ),
 
     extern_definition: $ => seq(
       'extern', field('name', $.identifier),
       '(', cont($),
-      optional(seq($.parameter, repeat(seq(',', cont($), $.parameter)))),
+      optional($._c_parameters),
       ')',
       optional(seq('->', cont($), field('result', $._expression))),
+    ),
+
+    _c_parameters: $ => choice(
+      '...',
+      seq($.parameter, repeat(seq(',', cont($), $.parameter)), optional(seq(',', cont($), '...'))),
     ),
 
     parameter: $ => seq(

@@ -163,6 +163,7 @@ static void scan(ASTNode *node, void *context) {
             effect(analysis, CONCURRENCY_UNKNOWN, node);
         else if (node->sema.builtin == BUILTIN_REFERENCE || node->sema.builtin == BUILTIN_FREE ||
             node->sema.builtin == BUILTIN_MALLOC_STRING) effect(analysis, CONCURRENCY_REFERENCE_MEMORY, node);
+        else if (node->sema.builtin == BUILTIN_C_VARIADIC_CALL) call(analysis, callee, node);
         else if (node->sema.builtin == BUILTIN_NONE &&
                  !(callee && callee->type && (callee->type->kind == TYPE_PACKED || callee->type->kind == TYPE_ENUM)))
             call(analysis, callee, node);

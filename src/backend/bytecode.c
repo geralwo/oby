@@ -1308,7 +1308,7 @@ static void gen_call_to(Codegen *cg, ASTNode *node, size_t dest, CallResultConte
         return;
     }
 
-    if (node->sema.builtin != BUILTIN_NONE) {
+    if (node->sema.builtin != BUILTIN_NONE && node->sema.builtin != BUILTIN_C_VARIADIC_CALL) {
         gen_array_builtin(cg, node, dest);
         return;
     }

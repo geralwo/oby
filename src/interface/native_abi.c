@@ -80,3 +80,16 @@ uint64_t native_abi_hash(const NativeAbiFunction *function) {
     offset = (offset + alignment - 1) / alignment * alignment;
     return type_hash(word(hash, offset), function->result, 0);
 }
+
+uint64_t native_abi_variadic_hash(const NativeAbiFunction *function, size_t fixed) {
+    if (!function || !fixed || fixed > function->count || function->count > 64) return 0;
+    uint64_t hash = native_abi_hash(function);
+    if (!hash) return 0;
+    for (size_t i = fixed; i < function->count; i++) {
+        const NativeAbiType *type = function->parameters[i];
+        if (!type || !((type->kind == NATIVE_ABI_SIGNED || type->kind == NATIVE_ABI_UNSIGNED) ? (type->size == 4 || type->size == 8) :
+            type->kind == NATIVE_ABI_FLOAT ? type->size == 8 :
+            type->kind == NATIVE_ABI_REFERENCE || type->kind == NATIVE_ABI_CFUNCTION)) return 0;
+    }
+    return word(word(hash, UINT64_C(0x435f564152415247)), fixed);
+}

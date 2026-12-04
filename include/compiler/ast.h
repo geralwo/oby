@@ -99,6 +99,7 @@ typedef enum {
     BUILTIN_CALLBACK_TRACE,
     BUILTIN_CFUNC_CALL,
     BUILTIN_CVARARGS_FORMAT,
+    BUILTIN_C_VARIADIC_CALL,
 } BuiltinId;
 
 /* What sema learned about a node, kept apart from the syntax: a freshly
@@ -345,7 +346,7 @@ typedef struct ASTNode {
            return type is NULL when omitted. The bound native is in
            `node->sema.native_id`. */
         struct { const char *name; Array *params; struct ASTNode *ret_type;
-                 const char *library; } extern_def;
+                 const char *library; bool c_variadic; } extern_def;
         struct { const char *name; const char *library; Array *declarations; } extern_block;
         /* One parameter, `[typeRef] name [= expr]`; a receiver-type-only parameter
            (`(int)`) has no name, a bare `(x)` no type — never neither. */

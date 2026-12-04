@@ -164,6 +164,8 @@ struct Type {
     Type **params;
     bool *param_moves;
     size_t param_count;
+    bool c_variadic;
+    size_t c_fixed; /* C declaration/call-site fixed parameter count */
     Type *ret;
     /* Generic types (`plans/done/generics.md`). A *template* is the `type<T>`
        recipe: it is never a value type and owns no members. An *instance* is a
@@ -237,6 +239,7 @@ bool type_is_storage_reference(const Type *type);
 Type *type_enum(TypeContext *tc, const char *name, Type *underlying);
 /* Function types are interned too (same parameter and return types). */
 Type *type_func(TypeContext *tc, Type **params, size_t count, Type *ret);
+Type *type_c_variadic(TypeContext *tc, Type **params, size_t count, Type *ret, size_t fixed);
 Type *type_func_modes(TypeContext *tc, Type **params, const bool *moves, size_t count, Type *ret);
 /* Interned compile-time type sequences; never a runtime value or C ABI type. */
 Type *type_pack(TypeContext *tc, Type *const *elements, size_t count);

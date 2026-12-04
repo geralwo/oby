@@ -125,7 +125,9 @@ static char *describe(Sema *sema, const NativeImports *imports, const SourceNati
             if (j) fputc(',', out);
             type_name(out, function->params[j]);
         }
-        fputs("],\"result\":", out); type_name(out, function->ret);
+        if (function->c_variadic) fprintf(out, "],\"variadic\":true,\"fixed_parameters\":%zu,\"result\":", function->c_fixed);
+        else fputs("],\"result\":", out);
+        type_name(out, function->ret);
         fputs(",\"borrows_arguments\":true,\"returns_owned\":false}", out);
     }
     fputs("]}", out);

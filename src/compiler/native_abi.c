@@ -64,7 +64,7 @@ uint64_t type_native_abi_hash(Arena *arena, const Type *function) {
     for (size_t i = 0; i < function->param_count; i++)
         parameters[i] = describe(arena, function->params[i], 0);
     NativeAbiFunction abi = {function->param_count, parameters, describe(arena, function->ret, 0)};
-    return native_abi_hash(&abi);
+    return function->c_variadic ? native_abi_variadic_hash(&abi, function->c_fixed) : native_abi_hash(&abi);
 }
 
 static void write_c_type(FILE *out, const NativeAbiType *type) {

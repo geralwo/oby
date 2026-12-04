@@ -25,4 +25,5 @@ typedef struct {
 } NativeAbiFunction;
 /* Zero indicates an invalid or unsupported (e.g. recursive) descriptor. */
 uint64_t native_abi_hash(const NativeAbiFunction *function);
+uint64_t native_abi_variadic_hash(const NativeAbiFunction *function, size_t fixed);
 #endif

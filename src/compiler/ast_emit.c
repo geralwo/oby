@@ -210,6 +210,7 @@ static void emit_extern(Text *t, const ASTNode *node) {
     t_put(t, node->as.extern_def.name ? node->as.extern_def.name : "?");
     t_char(t, '(');
     emit_params(t, node->as.extern_def.params);
+    if (node->as.extern_def.c_variadic) t_put(t, array_length(node->as.extern_def.params) ? ", ..." : "...");
     t_char(t, ')');
     if (node->as.extern_def.ret_type) {
         t_put(t, " -> ");
@@ -1091,6 +1092,7 @@ static void dump_node(Text *t, const ASTNode *node) {
         case AST_EXTERN_DEF:
             t_put(t, "(extern name=");
             dump_str(t, node->as.extern_def.name);
+            if (node->as.extern_def.c_variadic) t_put(t, " variadic");
             t_char(t, ' ');
             dump_list(t, node->as.extern_def.params);
             t_char(t, ' ');

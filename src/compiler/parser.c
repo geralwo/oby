@@ -2335,9 +2335,15 @@ static ASTNode *parse_extern_signature(Parser *p, Token start) {
         return NULL;
     }
 
+    bool variadic = false;
     Array *params = arena_array_new(p->arena, sizeof(ASTNode *));
     if (!check(p, TOKEN_RIGHT_PAREN)) {
         do {
+            if (match(p, TOKEN_ELLIPSIS)) {
+                variadic = true;
+                if (!check(p, TOKEN_RIGHT_PAREN)) parser_report(p, p->current, "C variadic '...' must be the final parameter");
+                break;
+            }
             ASTNode *param = parse_param(p);
             if (!param) break;
             if (param->as.param.default_value)
@@ -2355,6 +2361,7 @@ static ASTNode *parse_extern_signature(Parser *p, Token start) {
     ASTNode *node = ast_node_new(p->arena, AST_EXTERN_DEF, start);
     node->as.extern_def.name = arena_strndup(p->arena, name.start, name.length);
     node->as.extern_def.params = params;
+    node->as.extern_def.c_variadic = variadic;
     node->as.extern_def.ret_type = ret_type;
     return node;
 }

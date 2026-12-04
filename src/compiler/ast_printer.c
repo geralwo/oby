@@ -133,6 +133,7 @@ static void print_type(Type *t) {
                 if (i) printf(", ");
                 print_type(t->params[i]);
             }
+            if (t->c_variadic) printf(t->param_count ? ", ..." : "...");
             printf(") -> ");
             print_type(t->ret);
             break;

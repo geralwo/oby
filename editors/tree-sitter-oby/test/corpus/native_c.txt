@@ -87,3 +87,34 @@ Raylib::Vector2 mouse = Raylib::GetMousePosition()
       (member_expression
         (identifier)
         (identifier)))))
+
+==================
+C variadic declaration
+==================
+extern "C" "lib/example.so" {
+    log(int level, ref<byte> format, ...)
+}
+log(3, "loaded %i", 42)
+
+---
+
+(source_file
+  (extern_block
+    (string)
+    (string)
+    (extern_definition
+      (identifier)
+      (parameter
+        (identifier)
+        (identifier))
+      (parameter
+        (generic_expression
+          (identifier)
+          (type_arguments
+            (identifier)))
+        (identifier))))
+  (call_expression
+    (identifier)
+    (number)
+    (string)
+    (number)))

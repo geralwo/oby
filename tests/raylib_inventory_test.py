@@ -109,7 +109,7 @@ void variadic(const char *format, ...) { (void)format; }
     assert not functions["boolean_result"]["requires"]
     assert not functions["complex_value"]["requires"]
     assert not functions["callback"]["requires"]
-    assert functions["variadic"]["requires"] == ["variadic_call"]
+    assert not functions["variadic"]["requires"]
     assert functions["typed_enum"]["requires"] == ["enum_type"]
     assert types["PointAlias"]["fields"] == types["Point"]["fields"]
     assert types["Mixed"]["fields"][1]["offset_bits"] == 16
