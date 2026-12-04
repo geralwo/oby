@@ -133,7 +133,7 @@ def inventory(header, library, binding=None, target=TARGET, clang_args=(), clang
         if kind == ci.TypeKind.POINTER:
             inner = type_.get_pointee().get_canonical()
             if inner.kind == ci.TypeKind.RECORD and inner.get_declaration().spelling == "__va_list_tag":
-                return {"c_va_list"}
+                return set()
             if inner.kind in {ci.TypeKind.CHAR_S, ci.TypeKind.CHAR_U, ci.TypeKind.SCHAR}:
                 return set()
             if inner.kind == ci.TypeKind.RECORD and inner.get_size() < 0:
@@ -153,6 +153,7 @@ def inventory(header, library, binding=None, target=TARGET, clang_args=(), clang
             return {"inline_array"} | requirements(type_.element_type, seen=seen)
         if kind == ci.TypeKind.RECORD:
             declaration = type_.get_declaration()
+            if declaration.spelling == "__va_list_tag": return {"va_list_storage"}
             identity = declaration.get_usr()
             if identity in seen:
                 return set()
@@ -193,10 +194,10 @@ def inventory(header, library, binding=None, target=TARGET, clang_args=(), clang
         if cursor.kind == ci.CursorKind.FUNCTION_DECL:
             needed = requirements(cursor.result_type, result=True)
             parameters = []
-            for param in cursor.get_arguments():
-                blockers = requirements(param.type)
+            for param, abi_type in zip(cursor.get_arguments(), cursor.type.get_canonical().argument_types()):
+                blockers = requirements(abi_type)
                 needed |= blockers
-                parameters.append({"name": param.spelling, "type": param.type.spelling,
+                parameters.append({"name": param.spelling, "type": param.type.spelling, "abi_type": abi_type.spelling,
                                    "requires": sorted(blockers)})
             if cursor.type.is_function_variadic():
                 needed.add("variadic_call")

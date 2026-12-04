@@ -133,7 +133,7 @@
 
 ((identifier) @type.builtin
   (#any-of? @type.builtin
-     "cfunc" "bool" "int" "int64" "int8" "uint16" "uint" "uint64" "byte" "float" "double"
+     "CVaList" "cfunc" "bool" "int" "int64" "int8" "uint16" "uint" "uint64" "byte" "float" "double"
      "String" "object" "void" "vec2" "vec3" "vec2i" "vec3i"))
 
 ((identifier) @variable.special

@@ -13,6 +13,36 @@ in `d7e7c91`; typed parameter packs are implemented as described below. Further
 C ABI support, variadics/va_list, audio integration and full raylib generation
 remain pending.
 
+### Progress: CVaList borrowing and owned formatting
+
+The user approved CVaList and CVarArgs::format after reviewing a named logging
+callback example. CVaList is a scoped, non-owning value received from a C callback;
+formatting uses target-specific va_copy/va_end and produces independently owned
+String bytes, including embedded NULs. The initial target is Linux x86-64 System V.
+The ABI hash includes va_list size/alignment and format 38 records the new operation.
+
+The existing parameter-loan analysis now checks all CVaList parameters. Local
+aliases and verified scoped helpers are accepted; returns, fields/arrays,
+references, captures, indirect unproven retention and thread transfer are rejected.
+Runtime borrow recognition is callback/thread-local and cannot dereference an
+expired or foreign-thread token. C declarations retain their explicit borrow
+contract; CVarArgs::format preserves the original list even when formatting twice.
+
+Bindgen now uses canonical function parameter types, fixing C array adjustment
+(including va_list) without changing inline array fields. Inline va_list storage
+is explicitly rejected. Typed logging pointers preserve the CVaList signature
+through generated source, images, emitted source and relocated applications.
+
+C oracles verify GP/SSE/overflow areas, original-list preservation, empty/long/NUL
+output, scoped forwarding to a C v-function, wrong-thread/expired borrowing and
+formatting allocation failures. A real pinned raylib TraceLog callback formats
+on the source thread and a C-owned thread. **395 tests pass**, and both archives
+build. The refreshed inventory generates/checks **617/619** function declarations;
+only direct C variadic calls (TraceLog/TextFormat) remain signature blockers.
+ASan/UBSan with leak detection and ThreadSanitizer pass the new borrow/language
+and allocation-failure cases plus the existing callback/concurrency suite. The
+sanitized CLI passes the generated C and actual raylib logging fixtures.
+
 ### Progress: typed C pointers and owning callback bridges
 
 The user approved `cfunc<Fn>` and `Callback<Fn>`, then approved `error()` and

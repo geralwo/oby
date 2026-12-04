@@ -315,6 +315,7 @@ static uint32_t transfer(const Type *type, const Type **path, size_t depth) {
     for (size_t i = 0; i < depth; i++) if (path[i] == type) return 0;
     path[depth++] = type;
     switch (type->kind) {
+    case TYPE_CVALIST: return CONCURRENCY_TRANSFER_BORROWED;
     case TYPE_VOID: case TYPE_NULL: return CONCURRENCY_TRANSFER_INLINE;
     case TYPE_ENUM: return transfer(type->base, path, depth);
     case TYPE_STRING: return CONCURRENCY_TRANSFER_OWNED;
@@ -379,6 +380,17 @@ static void thread_regions(ASTNode *node, void *context) {
     if ((node->kind == AST_TABLE_LITERAL || node->sema.manual_alloc) && type_is_runtime_resource(node->type) && node != node->type->inst_body) {
         diag_error(sema->diag, node->token, "Thread/Callback handles can only be created by their checked factory (Thread::spawn, join_result, Callback<T>)"); sema->had_error = true;
     }
+    if (node->kind == AST_FUNC_LITERAL && node->sema.concurrency_checked) {
+        ASTNode callable = {.kind = AST_PATH, .sym = node->sym, .type = node->type};
+        /* A direct function literal is also an analyzable callable. */
+        ASTNode *target = node->sym ? &callable : node;
+        for (size_t i = 0; i < node->type->param_count; i++) if (node->type->params[i]->kind == TYPE_CVALIST) {
+            uint32_t effects = concurrency_parameter_effects(sema, target, i);
+            if (effects & ~(CONCURRENCY_PARAMETER_READ | CONCURRENCY_PARAMETER_WRITE_INLINE)) {
+                diag_error(sema->diag, node->token, "CVaList cannot escape its callback: use only verified scoped helpers"); sema->had_error = true;
+            }
+        }
+    }
     if (node->kind == AST_PROGRAM || (node->kind == AST_FUNC_LITERAL && node->sema.concurrency_checked)) {
         ThreadProof proof = {.sema = sema, .boundaries = array_new(sizeof(ConcurrencyTransfer))};
         if (!proof.boundaries) proof.failed = true;
@@ -406,6 +418,17 @@ bool concurrency_check_threads(Sema *sema) {
         if (type_is_runtime_resource(type->super_type)) {
             diag_error(sema->diag, type->use_tok.length ? type->use_tok : type->decl_tok,
                 "cannot inherit an opaque Thread/Callback runtime resource type"); sema->had_error = true;
+        }
+        bool invalid_va_storage = (type->referent && type->referent->kind == TYPE_CVALIST) ||
+            (type->kind == TYPE_ARRAY && type->base->kind == TYPE_CVALIST) ||
+            (type->kind == TYPE_FUNC && type->ret->kind == TYPE_CVALIST);
+        if (type->members) for (size_t j = 0; j < array_length(type->members->symbols); j++) {
+            Symbol *field = *(Symbol **)array_get(type->members->symbols, j);
+            if (field->kind != SYM_TYPE && !field->is_method && field->type && field->type->kind == TYPE_CVALIST) invalid_va_storage = true;
+        }
+        if (invalid_va_storage) {
+            diag_error(sema->diag, type->use_tok.length ? type->use_tok : type->decl_tok,
+                "CVaList is a scoped borrow; references, fields, arrays and return storage are not allowed"); sema->had_error = true;
         }
         if (!type->is_template) thread_regions(type->inst_body, sema);
     }

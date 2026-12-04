@@ -123,7 +123,7 @@ static bool token_is_word(Token t, const char *kw) {
    scalars. */
 static int kind_of(Type *t) {
     if (!t) return KIND_TAGGED;
-    if (type_is_storage_reference(t) || t->kind == TYPE_CFUNC) return KIND_UINT64;
+    if (type_is_storage_reference(t) || t->kind == TYPE_CFUNC || t->kind == TYPE_CVALIST) return KIND_UINT64;
     if (t->kind == TYPE_ENUM) return kind_of(t->base);
     if (t->kind != TYPE_PACKED) return KIND_TAGGED;
     if (t->count > 0) return KIND_TAGGED;
@@ -1191,6 +1191,13 @@ static void gen_index_borrow(Codegen *cg, ASTNode *value, size_t dest, size_t ar
 }
 
 static void gen_call_to(Codegen *cg, ASTNode *node, size_t dest, CallResultContents contents) {
+    if (node->sema.builtin == BUILTIN_CVARARGS_FORMAT) {
+        size_t saved = cg->next_off, format = reg_alloc(cg, VSLOT), list = reg_alloc(cg, VSLOT);
+        gen_expr_to(cg, *(ASTNode **)array_get(node->as.call.args, 0), format);
+        gen_expr_to(cg, *(ASTNode **)array_get(node->as.call.args, 1), list);
+        emit_abc(cg, OP_CVARARGS_FORMAT, dest, format, list);
+        release_regs(cg, saved, cg->next_off); cg->next_off = saved; return;
+    }
     if (node->sema.builtin == BUILTIN_CALLBACK_NEW || node->sema.builtin == BUILTIN_CFUNC_CALL) {
         bool create = node->sema.builtin == BUILTIN_CALLBACK_NEW;
         Type *signature = create ? node->as.call.callee->type->params[0] : node->as.call.callee->type->base;

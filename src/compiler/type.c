@@ -234,6 +234,7 @@ void type_context_init(TypeContext *tc, Arena *arena) {
     tc->byte->base = tc->byte;
     tc->bool_type = type_packed(tc, "bool", tc->byte, 1);
     tc->bool_type->is_bool = true;
+    tc->c_va_list = type_new(tc, TYPE_CVALIST, "CVaList");
     tc->object = type_obj(tc, "object");
     tc->string = type_string(tc, "String");
     tc->float_type = type_float(tc, "float", 4);
@@ -278,6 +279,7 @@ void type_str(const Type *t, char *buf, size_t cap) {
                 strncat(buf, ">", cap - strlen(buf) - 1);
             }
             break;
+        case TYPE_CVALIST: snprintf(buf, cap, "CVaList"); break;
         case TYPE_VOID:    snprintf(buf, cap, "void"); break;
         case TYPE_NULL:    snprintf(buf, cap, "null"); break;
         case TYPE_PACKED:

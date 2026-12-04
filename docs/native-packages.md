@@ -57,9 +57,10 @@ structs, including large and nested structs. Define struct fields with ordinary
 Oby syntax; no second layout description is required. Strings, managed arrays,
 objects and ordinary Oby functions are not C values. Typed `cfunc<Fn>` values
 represent C function pointers; owning `Callback<Fn>` bridges are described in
-[C callbacks](c-callbacks.md). C bool parameters, results and fields
+[C callbacks](c-callbacks.md). Callback va_list parameters use the scoped
+[CVaList](c-va-list.md) borrow and CVarArgs::format for owned text. C bool parameters, results and fields
 use the native [bool](bool.md) type with canonical 0/1 storage. Enums, unsupported integer widths,
-C variadics, va_list, unions, bitfields and packed/explicit alignment remain outside
+C variadics, unions, bitfields and packed/explicit alignment remain outside
 this initial subset. Fixed C array fields use existing inline packed storage,
 including nested arrays, arrays of inline structs and plain char byte storage;
 see [inline C arrays](c-inline-arrays.md). Pointer-element and flexible/variable

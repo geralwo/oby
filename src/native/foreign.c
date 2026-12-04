@@ -9,6 +9,7 @@
 #include "native/library.h"
 #include "native/package.h"
 #include "core/arena.h"
+#include "core/context.h"
 #include "interface/native_abi.h"
 #include "json.h"
 
@@ -85,12 +86,14 @@ static ForeignType *describe(NativeForeign *p, const char *name, unsigned depth)
         {"void", NATIVE_ABI_VOID, &ffi_type_void}, {"int", NATIVE_ABI_SIGNED, &ffi_type_sint32},
         {"int64", NATIVE_ABI_SIGNED, &ffi_type_sint64}, {"byte", NATIVE_ABI_UNSIGNED, &ffi_type_uint8},
         {"bool", NATIVE_ABI_BOOL, &ffi_type_uint8},
+        {"CVaList", NATIVE_ABI_CVALIST, &ffi_type_pointer},
         {"int8", NATIVE_ABI_SIGNED, &ffi_type_sint8},
         {"uint16", NATIVE_ABI_UNSIGNED, &ffi_type_uint16},
         {"uint", NATIVE_ABI_UNSIGNED, &ffi_type_uint32}, {"uint64", NATIVE_ABI_UNSIGNED, &ffi_type_uint64},
         {"float", NATIVE_ABI_FLOAT, &ffi_type_float}, {"double", NATIVE_ABI_FLOAT, &ffi_type_double}
     };
     for (size_t i = 0; i < sizeof scalars / sizeof *scalars; i++) if (!strcmp(name, scalars[i].name)) {
+        if (scalars[i].kind == NATIVE_ABI_CVALIST && !native_c_va_supported()) return NULL;
         type->c = scalars[i].c;
         type->abi.kind = scalars[i].kind;
         type->abi.size = scalars[i].kind == NATIVE_ABI_VOID ? 0 : type->c->size;
@@ -180,7 +183,16 @@ static const char *invoke(const NativeBinding *binding, void *input, void *resul
         memcpy(slot, source, arg->type->abi.size);
         normalize(&arg->type->abi, slot);
         values[arg->c_index] = slot;
-        if (arg->type->abi.kind == NATIVE_ABI_STRING) {
+        if (arg->type->abi.kind == NATIVE_ABI_CVALIST) {
+            void *borrow, *pointer; char message[512]; memcpy(&borrow, source, sizeof borrow);
+            if (!native_c_va_pointer(borrow, &pointer, message, sizeof message)) {
+                if (allocated) free(bytes);
+                RuntimeContext *context = runtime_context_current();
+                snprintf(context->native_error, sizeof context->native_error, "%s", message);
+                return context->native_error;
+            }
+            memcpy(slot, &pointer, sizeof pointer);
+        } else if (arg->type->abi.kind == NATIVE_ABI_STRING) {
             void *string; memcpy(&string, source, sizeof string);
             const char *data; size_t length;
             const char *error = services->string_view(services->context, string, &data, &length);

@@ -3,6 +3,7 @@
 /* Designated by the enum, so a renamed opcode fails to compile; the array is
    unsized and the assert below catches a new opcode that has no name yet. */
 static const char *const NAMES[] = {
+    [OP_CVARARGS_FORMAT] = "CVARARGS_FORMAT",
     [OP_CALLBACK_NEW] = "CALLBACK_NEW",
     [OP_CALLBACK_ERROR] = "CALLBACK_ERROR",
     [OP_CALLBACK_TRACE] = "CALLBACK_TRACE",

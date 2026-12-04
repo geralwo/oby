@@ -100,7 +100,7 @@ Raw `oby-run` preserves process arguments, including its executable/artifact
 path. Bundled applications preserve their own argv and ignore compiler options.
 The current executable bundling implementation remains Linux/ELF-specific.
 
-## Image format 37
+## Image format 38
 
 Bytecode image definitions and implementation live in `bytecode/`, shared by
 producers and consumers. The header carries magic, version, an import-table
@@ -129,6 +129,9 @@ ThreadOutcome. Rebuild previous images and bundles; old versions are rejected.
 Format 34 adds the one-byte normalized bool value kind and distinct bool C ABI
 descriptor. Comparisons/logical expressions have bool results; internal int32
 comparison results are narrowed explicitly without overwriting adjacent storage.
+Format 38 adds callback-scoped CVaList borrowing and the owned C formatting
+operation. Its target-specific va_list layout participates in ABI fingerprints.
+
 Format 37 adds typed C pointer calls and owning callback resources. Callback
 signatures are artifact-owned declaration data; live bridges are created at
 runtime. Function-pointer ABI fingerprints include parameter/result signatures.

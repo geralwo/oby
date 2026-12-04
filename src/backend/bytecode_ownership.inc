@@ -43,6 +43,7 @@ static void finish_spills(Codegen *cg) {
         case OP_EQPACKED: case OP_NEPACKED: case OP_GETINDEX: case OP_SETINDEX:
         case OP_ARRAY_INSERT: case OP_ARRAY_REMOVE: case OP_ARRAY_REPEAT:
         case OP_ADDRINDEX:
+        case OP_CVARARGS_FORMAT:
         case OP_CALLBACK_NEW: case OP_CFUNC_CALL:
         case OP_THREAD_JOIN_RESULT:
         case OP_ARRAY_SWAP: case OP_EXTRACT_INDEX: mask = 7; break;

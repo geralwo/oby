@@ -711,6 +711,17 @@ static int vm_execute(VM *vm, const ExecutionBoundary *boundary) {
         }
         Instruction ins = f->fn->code[f->ip++];
         switch (OP_GET(ins)) {
+            case OP_CVARARGS_FORMAT: {
+                char *format; void *borrow;
+                memcpy(&format, vm->stack + f->base + OP_B(ins), sizeof format);
+                memcpy(&borrow, vm->stack + f->base + OP_C(ins), sizeof borrow);
+                size_t length; char error[512];
+                char *text = native_c_va_format(format, borrow, &length, error, sizeof error);
+                if (!text) { vm_error(vm, "%s", error); return 1; }
+                String *message = string_new_len(text, length); free(text);
+                if (!message) { vm_error(vm, "out of memory copying formatted C arguments"); return 1; }
+                SET_R(OP_A(ins), message); break;
+            }
             case OP_CALLBACK_NEW: {
                 size_t block = OP_B(ins), metadata = OP_C(ins);
                 Obj *operation = R(block);

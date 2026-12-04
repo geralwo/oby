@@ -1,0 +1,4 @@
+// C va_list is borrowed for the callback. Formatting produces an owned copy.
+CVarArgs := type {
+    ::format := (ref<byte> format, CVaList args) -> String { return __cvarargs_format(format, args) }
+}

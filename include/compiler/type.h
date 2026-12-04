@@ -24,6 +24,7 @@ typedef enum {
     TYPE_ENUM,      /* a named set of integer constants */
     TYPE_REFERENCE, /* raw address of inline/reference/opaque storage */
     TYPE_FUNC,      /* (params) -> ret */
+    TYPE_CVALIST,   /* callback-duration borrowed C va_list */
     TYPE_CFUNC,     /* raw C function pointer; base is the exact Oby signature */
 } TypeKind;
 
@@ -201,6 +202,7 @@ typedef struct {
     Type *null_type;
     Type *byte;
     Type *bool_type;
+    Type *c_va_list;
     Type *object;
     Type *string;
     Type *float_type;

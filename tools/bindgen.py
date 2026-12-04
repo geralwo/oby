@@ -51,7 +51,7 @@ def generate(args):
             t=c.underlying_typedef_type.get_canonical()
             if t.kind == ci.TypeKind.RECORD: records.setdefault(t.get_declaration().get_usr(),c.spelling)
     layouts={}; declarations=[]; visiting=set(); arrays={}
-    reserved={'ref','struct','move','use','extern','return','if','else','for','while','switch','case','self','break','continue','null','true','false','void','bool','cfunc','int','int8','uint16','uint','int64','uint64','byte','float','double','String'}
+    reserved={'ref','struct','move','use','extern','return','if','else','for','while','switch','case','self','break','continue','null','true','false','void','bool','CVaList','cfunc','int','int8','uint16','uint','int64','uint64','byte','float','double','String'}
     def ident(name):
         if name == 'Callback' and not args.namespace:
             raise Unsupported('C name Callback collides with the prelude; use --namespace')
@@ -100,7 +100,7 @@ def generate(args):
         if k == ci.TypeKind.POINTER:
             inner=t.get_pointee().get_canonical()
             if inner.kind == ci.TypeKind.RECORD and inner.get_declaration().spelling == '__va_list_tag':
-                raise Unsupported('va_list needs the target-specific CVaList borrow')
+                return 'CVaList'
             if inner.kind == ci.TypeKind.FUNCTIONNOPROTO:
                 raise Unsupported('C function pointers require a complete prototype')
             if inner.kind == ci.TypeKind.FUNCTIONPROTO:
@@ -117,6 +117,7 @@ def generate(args):
             return 'ref<'+type_name(inner)+'>'
         if k == ci.TypeKind.RECORD:
             decl=t.get_declaration(); key=decl.get_usr()
+            if decl.spelling == '__va_list_tag': raise Unsupported('va_list storage must be borrowed through CVaList')
             name=ident(records.get(key,decl.spelling))
             if name in layouts: return name
             if key in visiting: raise Unsupported('recursive value layout')
@@ -165,7 +166,7 @@ def generate(args):
                 if set(hint)-{'alias'}:
                     raise Unsupported('self-contained bindings use actual C types; convert Strings with to_cstr() and manage buffers/resources explicitly (or select --legacy-manifest for old conversion hints)')
                 symbol=ident(f.spelling)
-                params=[type_name(p.type)+' '+ident(p.spelling or f'arg{i}') for i,p in enumerate(f.get_arguments())]
+                params=[type_name(t)+' '+ident(p.spelling or f'arg{i}') for i,(p,t) in enumerate(zip(f.get_arguments(), f.type.get_canonical().argument_types()))]
                 result=type_name(f.result_type)
                 lines.append('    '+symbol+'('+', '.join(params)+')'+(' -> '+result if result!='void' else ''))
                 alias=ident(hint.get('alias',args.native_prefix+symbol))
@@ -226,12 +227,12 @@ def generate(args):
             if cc(f.type) not in (0,1): raise Unsupported('non-default calling conventions require an adapter')
             hint=overrides.get(f.spelling,{})
             if set(hint)-{'parameters','buffers','result','release','alias','borrowed_result'}: raise Unsupported('unknown function hint')
-            parameters=list(f.get_arguments()); public=[]; abi=[]; i=0
+            parameters=list(f.get_arguments()); canonical_parameters=list(f.type.get_canonical().argument_types()); public=[]; abi=[]; i=0
             param_hints=hint.get('parameters',{}); buffers=hint.get('buffers',{})
             if (set(param_hints)|set(buffers))-{p.spelling for p in parameters}: raise Unsupported('unknown parameter hint')
             if set(param_hints)&set(buffers): raise Unsupported('conflicting parameter/buffer hints')
             while i < len(parameters):
-                param=parameters[i]; original=param.type.get_canonical()
+                param=parameters[i]; original=canonical_parameters[i]
                 if param.spelling in buffers:
                     b=buffers[param.spelling]
                     if set(b)-{'length','access'}: raise Unsupported('unknown buffer hint')
@@ -248,7 +249,7 @@ def generate(args):
                     if kind is not None:
                         if kind != 'String' or not char_pointer(original) or not original.get_pointee().is_const_qualified():
                             raise Unsupported('String input requires const char pointer storage')
-                    else: kind=type_name(param.type)
+                    else: kind=type_name(original)
                     abi.append(kind); i+=1
                 public.append((kind, ident(param.spelling or f'arg{len(public)}')))
             result=hint.get('result')

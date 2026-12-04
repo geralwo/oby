@@ -540,6 +540,7 @@ function _build_c_test()
 	if [ "$name" = "static_allocation_failure_test" ] || [ "$name" = "image_allocation_failure_test" ] || [ "$name" = "concurrency_handoff_allocation_failure_test" ] || [ "$name" = "worker_allocation_failure_test" ]; then
 		link_flags+=("-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc")
 	fi
+    if [ "$name" = "c_va_list_runtime_test" ]; then link_flags+=("-Wl,--wrap=malloc"); fi
     if [ "$name" = "c_callback_allocation_failure_test" ]; then link_flags+=("-Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=ffi_closure_alloc"); fi
     if [ "$name" = "thread_language_test" ]; then link_flags+=("-Wl,--wrap=pthread_create,--wrap=calloc"); fi
     if [ "$name" = "thread_outcome_test" ]; then link_flags+=("-Wl,--wrap=malloc,--wrap=calloc,--wrap=pthread_mutex_init,--wrap=pthread_join"); fi
@@ -667,6 +668,7 @@ function _run_tests()
     if python3 tests/native_project_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
     if python3 tests/native_ffi_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
     if python3 tests/native_source_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
+    if python3 tests/c_va_list_ffi_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
     if python3 tests/c_callback_ffi_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
     if python3 tests/bool_ffi_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
     if python3 tests/int8_ffi_test.py; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi

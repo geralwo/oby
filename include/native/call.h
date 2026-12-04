@@ -35,4 +35,10 @@ typedef struct NativeCErrorScope {
 } NativeCErrorScope;
 void native_c_error_begin(NativeCErrorScope *scope);
 const char *native_c_error_end(NativeCErrorScope *scope);
+/* Linux x86-64 System V va_list. A borrow is recognized only while its
+   C callback activation is alive on the current thread. Formatting preserves
+   the original list and returns malloc storage with an explicit byte length. */
+bool native_c_va_supported(void);
+bool native_c_va_pointer(const void *borrow, void **pointer, char *error, size_t capacity);
+char *native_c_va_format(const char *format, const void *borrow, size_t *length, char *error, size_t capacity);
 #endif

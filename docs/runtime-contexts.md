@@ -71,7 +71,7 @@ require exclusive ownership or host synchronization.
 The built-in native registry serializes registration and publishes stable catalog
 snapshots; native invocation holds no registry lock. Registered declaration names
 and signatures are copied. Native C argument blocks and frame bases honor natural
-alignment, while ordinary Oby parameters remain packed. Image format 37 preserves
+alignment, while ordinary Oby parameters remain packed. Image format 38 preserves
 the result-size/destruction metadata introduced in format 23 and adds artifact
 concurrency contracts plus worker parameter/capture destruction indices; older
 images must be rebuilt.

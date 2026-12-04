@@ -2536,6 +2536,7 @@ static bool source_c_type(Sema *s, Type *type, bool result, unsigned depth) {
     if (!type || depth > 48) return false;
     if (type_is_storage_reference(type)) return source_c_type(s, type->referent, true, depth + 1);
     if (type->referent) return false;
+    if (type->kind == TYPE_CVALIST) return !result;
     if (type->kind == TYPE_CFUNC) return source_c_signature(s, type->base, depth + 1);
     if (type->kind == TYPE_VOID) return result;
     if (type->kind != TYPE_PACKED) return false;
@@ -6024,7 +6025,24 @@ static Type *check_expr(Sema *s, ASTNode *node, Scope *scope) {
             expand_value_arguments(s, node, scope);
             if (node->sema.builtin >= BUILTIN_THREAD_SPAWN && node->sema.builtin <= BUILTIN_THREAD_OUTCOME_VALUE) return node->type;
             if (node->sema.builtin >= BUILTIN_CALLBACK_NEW && node->sema.builtin <= BUILTIN_CFUNC_CALL) return node->type;
+            if (node->sema.builtin == BUILTIN_CVARARGS_FORMAT) return node->type;
             const char *callback_entry = simple_path_name(node->as.call.callee);
+            if (callback_entry && !strcmp(callback_entry, "__cvarargs_format")) {
+                ProgramUnit *unit = unit_for_file(s, s->diag->file);
+                if (!unit || !unit->is_prelude || array_length(node->as.call.args) != 2) {
+                    sema_error(s, node->token, "C varargs formatting primitive is private to the prelude");
+                    return node->type = s->types.unknown;
+                }
+                Type **parameters = arena_alloc(s->arena, 2 * sizeof *parameters);
+                parameters[0] = type_reference(&s->types, s->types.byte); parameters[1] = s->types.c_va_list;
+                for (size_t i = 0; i < 2; i++) {
+                    Type *actual = check_expr_as(s, *(ASTNode **)array_get(node->as.call.args, i), scope, parameters[i]);
+                    if (!assignable(s, parameters[i], actual)) sema_error(s, node->token, "CVarArgs::format needs a C format string and a borrowed CVaList");
+                }
+                node->sema.builtin = BUILTIN_CVARARGS_FORMAT; node->type = s->types.string;
+                node->as.call.callee->type = type_func(&s->types, parameters, 2, node->type);
+                return node->type;
+            }
             if (callback_entry && (!strcmp(callback_entry, "__callback_new") || !strcmp(callback_entry, "__callback_pointer") || !strcmp(callback_entry, "__callback_error") || !strcmp(callback_entry, "__callback_trace"))) {
                 ProgramUnit *unit = unit_for_file(s, s->diag->file);
                 if (!unit || !unit->is_prelude || array_length(node->as.call.args) != 1) {
@@ -7997,6 +8015,7 @@ void sema_check(Sema *s, ASTNode *program, const char *path) {
     s->defer_inst = true;
 
     scope_define(s->arena, s->global, "byte", s->types.byte, SYM_TYPE, false);
+    scope_define(s->arena, s->global, "CVaList", s->types.c_va_list, SYM_TYPE, false);
     scope_define(s->arena, s->global, "bool", s->types.bool_type, SYM_TYPE, false);
     scope_define(s->arena, s->global, "object", s->types.object, SYM_TYPE, false);
     scope_define(s->arena, s->global, "void", s->types.void_type, SYM_TYPE, false);

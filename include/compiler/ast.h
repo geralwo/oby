@@ -98,6 +98,7 @@ typedef enum {
     BUILTIN_CALLBACK_ERROR,
     BUILTIN_CALLBACK_TRACE,
     BUILTIN_CFUNC_CALL,
+    BUILTIN_CVARARGS_FORMAT,
 } BuiltinId;
 
 /* What sema learned about a node, kept apart from the syntax: a freshly

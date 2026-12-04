@@ -34,6 +34,7 @@ static NativeAbiType *describe(Arena *arena, const Type *type, unsigned depth) {
     case TYPE_ARRAY:
         out->kind = NATIVE_ABI_ARRAY; out->count = type->size;
         out->element = describe(arena, type->base, depth + 1); break;
+    case TYPE_CVALIST: out->kind = NATIVE_ABI_CVALIST; break;
     case TYPE_CFUNC: {
         const Type *signature = type->base;
         if (!signature || signature->kind != TYPE_FUNC) return NULL;

@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdalign.h>
+#include <stdarg.h>
 #include "native/call.h"
 #include "core/arena.h"
 #include "core/context.h"
@@ -26,6 +27,48 @@ struct NativeCClosure {
     NativeCEntry entry;
     void *context;
 };
+typedef struct NativeCVaBorrow {
+    struct NativeCVaBorrow *previous;
+    void *pointer;
+} NativeCVaBorrow;
+static _Thread_local NativeCVaBorrow *current_va;
+bool native_c_va_supported(void) {
+#if defined(__linux__) && defined(__x86_64__) && !defined(_WIN32)
+    _Static_assert(sizeof(va_list) == 24 && _Alignof(va_list) == 8, "System V x86-64 va_list layout");
+    return true;
+#else
+    return false;
+#endif
+}
+bool native_c_va_pointer(const void *borrow, void **pointer, char *error, size_t capacity) {
+    if (!native_c_va_supported()) { snprintf(error, capacity, "CVaList requires a supported target ABI"); return false; }
+    for (NativeCVaBorrow *entry = current_va; entry; entry = entry->previous) if (entry == borrow) {
+        if (!entry->pointer) { snprintf(error, capacity, "null C va_list"); return false; }
+        *pointer = entry->pointer; return true;
+    }
+    snprintf(error, capacity, "CVaList is not active on this callback thread"); return false;
+}
+char *native_c_va_format(const char *format, const void *borrow, size_t *length, char *error, size_t capacity) {
+    void *pointer;
+    if (!format) { snprintf(error, capacity, "null C format string"); return NULL; }
+    if (!native_c_va_pointer(borrow, &pointer, error, capacity)) return NULL;
+#if defined(__linux__) && defined(__x86_64__) && !defined(_WIN32)
+    va_list copy;
+    va_copy(copy, *(va_list *)pointer);
+    int count = vsnprintf(NULL, 0, format, copy);
+    va_end(copy);
+    if (count < 0) { snprintf(error, capacity, "C format conversion failed"); return NULL; }
+    char *result = malloc((size_t)count + 1);
+    if (!result) { snprintf(error, capacity, "out of memory formatting C arguments"); return NULL; }
+    va_copy(copy, *(va_list *)pointer);
+    int written = vsnprintf(result, (size_t)count + 1, format, copy);
+    va_end(copy);
+    if (written != count) { free(result); snprintf(error, capacity, "C format changed while copying arguments"); return NULL; }
+    *length = (size_t)count; return result;
+#else
+    (void)length; return NULL;
+#endif
+}
 static _Thread_local NativeCErrorScope *current_scope;
 void native_c_error_begin(NativeCErrorScope *scope) {
     memset(scope, 0, sizeof *scope); scope->previous = current_scope; current_scope = scope;
@@ -80,7 +123,7 @@ static void *allocate(NativeCSignature *s, size_t size) {
 static NativeAbiType *describe(NativeCSignature *s, Json *value, ffi_type **ffi, unsigned depth) {
     size_t kind, size, alignment;
     if (depth > 48 || ++s->nodes > 16384 || !number(member(value, "kind"), &kind) ||
-        kind > NATIVE_ABI_CFUNCTION || !number(member(value, "size"), &size) ||
+        kind > NATIVE_ABI_CVALIST || !number(member(value, "size"), &size) ||
         !number(member(value, "alignment"), &alignment) || !alignment ||
         alignment > alignof(max_align_t) || (alignment & (alignment - 1))) return NULL;
     NativeAbiType *type = allocate(s, sizeof *type);
@@ -88,6 +131,9 @@ static NativeAbiType *describe(NativeCSignature *s, Json *value, ffi_type **ffi,
     *type = (NativeAbiType){(uint32_t)kind, size, alignment, NULL, 0, NULL};
     switch (kind) {
     case NATIVE_ABI_VOID: *ffi = &ffi_type_void; break;
+    case NATIVE_ABI_CVALIST:
+        if (!native_c_va_supported()) return NULL;
+        *ffi = &ffi_type_pointer; break;
     case NATIVE_ABI_BOOL: if (size != 1) return NULL; *ffi = &ffi_type_uint8; break;
     case NATIVE_ABI_SIGNED:
         *ffi = size == 1 ? &ffi_type_sint8 : size == 2 ? &ffi_type_sint16 :
@@ -204,6 +250,14 @@ bool native_c_call(NativeCSignature *s, void (*pointer)(void), const void *argum
         values[i] = scratch + s->scratch_offsets[i];
         memcpy(values[i], (const unsigned char *)arguments + s->offsets[i], s->types[i]->size);
         normalize(s->types[i], values[i]);
+        if (s->types[i]->kind == NATIVE_ABI_CVALIST) {
+            void *borrow, *pointer; memcpy(&borrow, values[i], sizeof borrow);
+            if (!native_c_va_pointer(borrow, &pointer, error, capacity)) {
+                if (scratch != (unsigned char *)local) free(scratch);
+                return false;
+            }
+            memcpy(values[i], &pointer, sizeof pointer);
+        }
     }
     NativeCErrorScope scope; native_c_error_begin(&scope);
     ffi_call(&s->cif, pointer, scratch + ret_offset, values);
@@ -223,9 +277,15 @@ static void closure_entry(ffi_cif *cif, void *result, void **arguments, void *co
     unsigned char *scratch = bytes <= sizeof local ? (unsigned char *)local : malloc(bytes);
     if (s->result_bytes) memset(result, 0, narrow_integer(s->result_type) ? sizeof(ffi_arg) : s->result_bytes);
     if (!scratch) { record_error("out of memory entering C callback"); return; }
+    NativeCVaBorrow borrows[C_MAX_ARGS], *previous_va = current_va;
     for (unsigned i = 0; i < cif->nargs; i++) {
         memcpy(scratch + s->offsets[i], arguments[i], s->types[i]->size);
         normalize(s->types[i], scratch + s->offsets[i]);
+        if (s->types[i]->kind == NATIVE_ABI_CVALIST) {
+            memcpy(&borrows[i].pointer, arguments[i], sizeof(void *));
+            borrows[i].previous = current_va; current_va = &borrows[i];
+            void *borrow = &borrows[i]; memcpy(scratch + s->offsets[i], &borrow, sizeof borrow);
+        }
     }
     memset(scratch + offset, 0, result_bytes);
     char error[512] = {0};
@@ -246,6 +306,7 @@ static void closure_entry(ffi_cif *cif, void *result, void **arguments, void *co
             memcpy(result, &bits, sizeof bits);
         } else memcpy(result, value, s->result_bytes);
     }
+    current_va = previous_va;
     if (scratch != (unsigned char *)local) free(scratch);
 }
 NativeCClosure *native_c_closure_new(NativeCSignature *s, NativeCEntry entry, void *context, char *error, size_t capacity) {

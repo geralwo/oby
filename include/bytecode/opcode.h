@@ -171,6 +171,7 @@ typedef enum {
     OP_NEWARRAY_WIDE,
     OP_SETGLOBAL_TAGGED_WIDE,
     OP_TEST_WIDE_SKIP, /* A N: TEST with a two-word successor, selected statically */
+    OP_CVARARGS_FORMAT, /* A String result, B C format pointer, C CVaList borrow */
     OP_CALLBACK_NEW, /* A owner destination, B callable, C metadata register block (signature JSON, drop id) */
     OP_CALLBACK_ERROR,
     OP_CALLBACK_TRACE,

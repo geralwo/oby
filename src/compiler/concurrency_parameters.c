@@ -112,6 +112,16 @@ static bool expression(Loans *loans, ASTNode *node) {
             bool related = stored(loans, argument, type);
             if (node->sema.builtin == BUILTIN_REFERENCE) { result |= lender(loans, argument); continue; }
             if (!related) continue;
+            if (node->sema.builtin == BUILTIN_CVARARGS_FORMAT) continue;
+            Symbol *native = node->as.call.callee->sym;
+            const NativeDecl *declaration = native && native->native_id >= 0 ? native_catalog_at(&loans->sema->natives, native->native_id) : NULL;
+            if (type && type->kind == TYPE_CVALIST && declaration && declaration->borrows_arguments &&
+                native->decl && native->decl->kind == AST_EXTERN_DEF && native->decl->as.extern_def.library &&
+                !concurrency_transfer_requirements(node->type)) {
+                /* A direct C declaration promises a call-duration borrow.
+                   Do not infer this for indirect/unreviewed Oby callables. */
+                loans->effects |= CONCURRENCY_PARAMETER_READ; continue;
+            }
             if (array_operation) loans->effects |= CONCURRENCY_PARAMETER_RETAIN;
             else if (node->sema.builtin == BUILTIN_FREE) loans->effects |= CONCURRENCY_PARAMETER_CONSUME;
             else {
